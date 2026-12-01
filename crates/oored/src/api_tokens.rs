@@ -183,6 +183,7 @@ pub(crate) async fn validate_api_token_hash(
             abilities: token_abilities(abilities.as_deref(), &token_role),
             project_ids: decode_project_ids(project_ids.as_deref()),
             approval_abilities: Vec::new(),
+            abilities_chosen: abilities.is_some(),
         };
         Some(SessionInfo {
             user_id: r.get("user_id"),
@@ -1079,6 +1080,7 @@ mod tests {
                     abilities: vec![held],
                     project_ids: vec![],
                     approval_abilities: vec![],
+                    abilities_chosen: true,
                 };
                 let allowed = crate::session::scope_request_grant(Some(Arc::new(grant)), async {
                     check_project_permission(&EffectiveProjectRole::InstanceAdmin, permission)
