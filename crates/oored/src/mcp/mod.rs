@@ -226,10 +226,24 @@ impl OoreMcp {
 /// Whether the caller sees a tool. The API checks every call again; this
 /// only keeps tools a caller can never use out of the list.
 fn visible(spec: &tools::ToolSpec, session: &SessionInfo) -> bool {
+    use crate::session::Ability;
     match spec.kind {
         tools::Kind::Read => true,
-        tools::Kind::Build => session.role != "qa_viewer",
+        tools::Kind::Build => session.role != "qa_viewer" && session.has_ability(Ability::Build),
+        tools::Kind::ReleaseOperate => release_tools_allowed(session, Ability::ReleaseOperate),
+        tools::Kind::ReleaseManage => release_tools_allowed(session, Ability::ReleaseManage),
     }
+}
+
+/// Release tools reach real users, so they are offered only to an API token
+/// whose abilities were chosen and include `ability`. A sign-in session or
+/// a token made before abilities existed never sees them.
+fn release_tools_allowed(session: &SessionInfo, ability: crate::session::Ability) -> bool {
+    session.role != "qa_viewer"
+        && session
+            .token
+            .as_deref()
+            .is_some_and(|grant| grant.abilities_chosen && grant.has_ability(ability))
 }
 
 impl ServerHandler for OoreMcp {
