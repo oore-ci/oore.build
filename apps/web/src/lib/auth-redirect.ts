@@ -57,6 +57,8 @@ export function describeRedirectPath(path: string): string {
       return second ? 'this app' : 'Apps'
     case 'settings':
       return 'Settings'
+    case 'device':
+      return 'the device sign-in'
     default:
       return 'the page you opened'
   }

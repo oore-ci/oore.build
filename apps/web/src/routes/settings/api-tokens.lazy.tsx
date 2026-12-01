@@ -25,10 +25,13 @@ import { useHasPermissions } from '@/hooks/use-permissions'
 import { usePageClamp } from '@/hooks/use-page-clamp'
 import { useProjects } from '@/hooks/use-projects'
 import { useUsers } from '@/hooks/use-auth'
-import { Checkbox } from '@/components/ui/checkbox'
+import {
+  TOKEN_APP_SCOPE_OPTIONS,
+  TokenAbilitiesPicker,
+  TokenAppsPicker,
+} from '@/components/token-scope-fields'
 import {
   DEFAULT_TOKEN_ABILITIES,
-  TOKEN_ABILITIES,
   TOKEN_ABILITY_VALUES,
 } from './-api-token-abilities'
 import {
@@ -98,11 +101,6 @@ const EXPIRY_OPTIONS = {
   '90': '90 days',
   '365': '1 year',
   never: 'No expiry',
-} satisfies Record<string, string>
-
-const APP_SCOPE_OPTIONS = {
-  all: 'Every app I can reach',
-  chosen: 'Only the apps I choose',
 } satisfies Record<string, string>
 
 const createTokenSchema = z
@@ -382,40 +380,10 @@ function CreateTokenDialog({
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>What it can do</FormLabel>
-                  <div className="space-y-2.5">
-                    {TOKEN_ABILITIES.map((ability) => {
-                      const checked = field.value.includes(ability.value)
-                      const locked = ability.value === 'read'
-                      return (
-                        <label
-                          key={ability.value}
-                          className="flex items-start gap-3 text-sm"
-                        >
-                          <Checkbox
-                            checked={checked || locked}
-                            disabled={locked}
-                            onCheckedChange={(next) =>
-                              field.onChange(
-                                next
-                                  ? [...field.value, ability.value]
-                                  : field.value.filter(
-                                      (value) => value !== ability.value,
-                                    ),
-                              )
-                            }
-                          />
-                          <span className="space-y-0.5">
-                            <span className="block font-medium">
-                              {ability.label}
-                            </span>
-                            <span className="block text-muted-foreground">
-                              {ability.description}
-                            </span>
-                          </span>
-                        </label>
-                      )
-                    })}
-                  </div>
+                  <TokenAbilitiesPicker
+                    value={field.value}
+                    onChange={field.onChange}
+                  />
                   <FormDescription>
                     The token can never do more than its role and your own
                     access allow.
@@ -433,7 +401,7 @@ function CreateTokenDialog({
                   <Select
                     value={field.value}
                     onValueChange={(value) => field.onChange(value)}
-                    items={APP_SCOPE_OPTIONS}
+                    items={TOKEN_APP_SCOPE_OPTIONS}
                   >
                     <FormControl>
                       <SelectTrigger className="w-full">
@@ -441,11 +409,13 @@ function CreateTokenDialog({
                       </SelectTrigger>
                     </FormControl>
                     <SelectContent>
-                      {Object.entries(APP_SCOPE_OPTIONS).map(([key, label]) => (
-                        <SelectItem key={key} value={key}>
-                          {label}
-                        </SelectItem>
-                      ))}
+                      {Object.entries(TOKEN_APP_SCOPE_OPTIONS).map(
+                        ([key, label]) => (
+                          <SelectItem key={key} value={key}>
+                            {label}
+                          </SelectItem>
+                        ),
+                      )}
                     </SelectContent>
                   </Select>
                 </FormItem>
@@ -458,36 +428,12 @@ function CreateTokenDialog({
                 name="projectIds"
                 render={({ field }) => (
                   <FormItem>
-                    <div className="max-h-40 space-y-2 overflow-y-auto rounded-md border p-3">
-                      {projects.length === 0 ? (
-                        <p className="text-sm text-muted-foreground">
-                          {projectsQuery.isLoading
-                            ? 'Loading apps…'
-                            : 'No apps yet.'}
-                        </p>
-                      ) : (
-                        projects.map((project) => (
-                          <label
-                            key={project.id}
-                            className="flex items-center gap-3 text-sm"
-                          >
-                            <Checkbox
-                              checked={field.value.includes(project.id)}
-                              onCheckedChange={(next) =>
-                                field.onChange(
-                                  next
-                                    ? [...field.value, project.id]
-                                    : field.value.filter(
-                                        (id) => id !== project.id,
-                                      ),
-                                )
-                              }
-                            />
-                            {project.name}
-                          </label>
-                        ))
-                      )}
-                    </div>
+                    <TokenAppsPicker
+                      value={field.value}
+                      onChange={field.onChange}
+                      projects={projects}
+                      isLoading={projectsQuery.isLoading}
+                    />
                     <FormMessage />
                   </FormItem>
                 )}

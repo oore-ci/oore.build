@@ -339,6 +339,17 @@ const TEMPLATES = new Map<string, Template>(
       (d) => joined([labelled(d, 'reason')]),
     ),
     local_recovery_capability_minted: simple('created a recovery sign-in link'),
+    device_login_approved: (c) => ({
+      say: [plain('signed in '), named(text(c.d, 'client_name'), 'a device')],
+      meta: joined([text(c.d, 'ip'), text(c.d, 'abilities')]),
+    }),
+    device_login_denied: (c) => ({
+      say: [
+        plain('denied sign-in for '),
+        named(text(c.d, 'client_name'), 'a device'),
+      ],
+      meta: joined([text(c.d, 'ip')]),
+    }),
     local_recovery_capability_mint_failed: simple(
       'could not create a recovery sign-in link',
       (d) => joined([labelled(d, 'reason')]),
@@ -397,6 +408,7 @@ const TEMPLATES = new Map<string, Template>(
         text(c.d, 'prefix') && `Starts with ${text(c.d, 'prefix')}`,
         text(c.d, 'service_account') &&
           `For ${c.name(text(c.d, 'service_account')) ?? 'a service account'}`,
+        text(c.d, 'via') && `Through ${text(c.d, 'via')}`,
       ]),
     }),
     api_token_revoked: onResource('revoked the API token', 'a token'),

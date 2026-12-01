@@ -8392,6 +8392,83 @@ pub struct RevokeApiTokenResponse {
     pub revoked: bool,
 }
 
+// ── Sign in from another device ─────────────────────────────────
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct StartDeviceLoginRequest {
+    /// What asks to sign in, such as "oore CLI on build-box". The API token
+    /// is named after it. Shown to the person who approves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StartDeviceLoginResponse {
+    /// Secret the device polls with. Keep it on the device.
+    pub device_code: String,
+    /// Short code the person confirms in the browser, shown as `XXXX-XXXX`.
+    pub user_code: String,
+    /// Web page where a signed-in person approves the code.
+    pub verification_url: String,
+    /// The same page with the code filled in.
+    pub verification_url_complete: String,
+    /// Seconds until the codes stop working.
+    pub expires_in: i64,
+    /// Seconds to wait between polls.
+    pub interval: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DeviceLoginTokenRequest {
+    pub device_code: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceLoginStatus {
+    Pending,
+    Approved,
+    Denied,
+    /// Approved, and the device has picked up its token.
+    Consumed,
+    Expired,
+}
+
+/// A device waiting for a person to approve it, as the approval page shows
+/// it.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DeviceLoginRequestSummary {
+    /// The code, shown as `XXXX-XXXX`.
+    pub user_code: String,
+    /// What asks to sign in. The token is named after it.
+    pub client_name: String,
+    /// The address the request came from, as the daemon saw it.
+    pub requester_ip: Option<String>,
+    pub requester_user_agent: Option<String>,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub status: DeviceLoginStatus,
+    /// The role the token gets: your own.
+    #[schema(value_type = UserRole)]
+    pub role: String,
+    /// Abilities you may give the token.
+    pub available_abilities: Vec<TokenAbility>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct ApproveDeviceLoginRequest {
+    /// What the token may do. Leave out for `read` and `build`. `read` is
+    /// always included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abilities: Option<Vec<TokenAbility>>,
+    /// Apps the token may reach. Leave out or empty for every app you reach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_ids: Option<Vec<String>>,
+    /// Unix time the token stops working. Leave out for 90 days.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ApprovalPolicy, SizeBudget, SizeBudgetMode, TriggerConfig, UpdatePipelineRequest};

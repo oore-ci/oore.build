@@ -1685,6 +1685,354 @@
         ]
       }
     },
+    "/v1/auth/device/requests/{user_code}": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Get a device sign-in request",
+        "description": "Looks up a device sign-in request by the code the device shows, for\nthe approval page. Needs a browser session, not an API token.",
+        "operationId": "get_device_login",
+        "parameters": [
+          {
+            "name": "user_code",
+            "in": "path",
+            "description": "Code the device shows, with or without the dash",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceLoginRequestSummary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signed in with an API token, or not allowed to create tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/device/requests/{user_code}/approve": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Approve a device sign-in request",
+        "description": "Gives the device an API token of yours with the abilities, apps and\nexpiry chosen here, never more than your own. The device receives it\non its next poll. Needs a browser session, not an API token.",
+        "operationId": "approve_device_login",
+        "parameters": [
+          {
+            "name": "user_code",
+            "in": "path",
+            "description": "Code the device shows, with or without the dash",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveDeviceLoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Approved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceLoginRequestSummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid abilities, apps or expiry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signed in with an API token, or asking for more than you have",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already approved, denied or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/device/requests/{user_code}/deny": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Deny a device sign-in request",
+        "description": "The device's next poll answers `access_denied`. Needs a browser\nsession, not an API token.",
+        "operationId": "deny_device_login",
+        "parameters": [
+          {
+            "name": "user_code",
+            "in": "path",
+            "description": "Code the device shows, with or without the dash",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceLoginRequestSummary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signed in with an API token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already approved, denied or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/device/start": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Start sign-in from another device",
+        "description": "Starts the device flow `oore login` uses on a machine without a\nbrowser session. Show `user_code` and `verification_url` to the\nperson, then poll `POST /v1/auth/device/token` every `interval`\nseconds. No sign-in needed. Rate limited per address.",
+        "operationId": "start_device_login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartDeviceLoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Codes issued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartDeviceLoginResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Setup is not complete",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many sign-in requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/device/token": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Poll sign-in from another device",
+        "description": "Answers 400 with code `authorization_pending` until a person approves\nthe code, `slow_down` when polled faster than `interval`,\n`access_denied` when the person denied it and `expired_token` when the\ncode expired or was already used. After approval, the first poll\nanswers the new API token, once. No sign-in needed.",
+        "operationId": "poll_device_login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceLoginTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Approved: the new API token, shown once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateApiTokenResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "authorization_pending, slow_down, access_denied, expired_token or invalid_device_code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many polls from this address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/auth/local/login": {
       "post": {
         "tags": [
@@ -18726,6 +19074,39 @@
         },
         "additionalProperties": false
       },
+      "ApproveDeviceLoginRequest": {
+        "type": "object",
+        "properties": {
+          "abilities": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "What the token may do. Leave out for `read` and `build`. `read` is\nalways included."
+          },
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix time the token stops working. Leave out for 90 days."
+          },
+          "project_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Apps the token may reach. Leave out or empty for every app you reach."
+          }
+        }
+      },
       "ApproverRole": {
         "type": "string",
         "description": "The lowest project role that may approve promotions into an environment.",
@@ -21961,6 +22342,85 @@
         "properties": {
           "deleted": {
             "type": "boolean"
+          }
+        }
+      },
+      "DeviceLoginRequestSummary": {
+        "type": "object",
+        "description": "A device waiting for a person to approve it, as the approval page shows\nit.",
+        "required": [
+          "user_code",
+          "client_name",
+          "created_at",
+          "expires_at",
+          "status",
+          "role",
+          "available_abilities"
+        ],
+        "properties": {
+          "available_abilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "Abilities you may give the token."
+          },
+          "client_name": {
+            "type": "string",
+            "description": "What asks to sign in. The token is named after it."
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "requester_ip": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address the request came from, as the daemon saw it."
+          },
+          "requester_user_agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/UserRole",
+            "description": "The role the token gets: your own."
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeviceLoginStatus"
+          },
+          "user_code": {
+            "type": "string",
+            "description": "The code, shown as `XXXX-XXXX`."
+          }
+        }
+      },
+      "DeviceLoginStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "approved",
+          "denied",
+          "consumed",
+          "expired"
+        ]
+      },
+      "DeviceLoginTokenRequest": {
+        "type": "object",
+        "required": [
+          "device_code"
+        ],
+        "properties": {
+          "device_code": {
+            "type": "string"
           }
         }
       },
@@ -30001,6 +30461,57 @@
             }
           }
         ]
+      },
+      "StartDeviceLoginRequest": {
+        "type": "object",
+        "properties": {
+          "client_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What asks to sign in, such as \"oore CLI on build-box\". The API token\nis named after it. Shown to the person who approves."
+          }
+        }
+      },
+      "StartDeviceLoginResponse": {
+        "type": "object",
+        "required": [
+          "device_code",
+          "user_code",
+          "verification_url",
+          "verification_url_complete",
+          "expires_in",
+          "interval"
+        ],
+        "properties": {
+          "device_code": {
+            "type": "string",
+            "description": "Secret the device polls with. Keep it on the device."
+          },
+          "expires_in": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds until the codes stop working."
+          },
+          "interval": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds to wait between polls."
+          },
+          "user_code": {
+            "type": "string",
+            "description": "Short code the person confirms in the browser, shown as `XXXX-XXXX`."
+          },
+          "verification_url": {
+            "type": "string",
+            "description": "Web page where a signed-in person approves the code."
+          },
+          "verification_url_complete": {
+            "type": "string",
+            "description": "The same page with the code filled in."
+          }
+        }
       },
       "StepPhase": {
         "type": "string",
