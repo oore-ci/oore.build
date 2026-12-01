@@ -10,7 +10,7 @@ export const OPENAPI_CATEGORIES = [
   {
     slug: 'authentication',
     title: 'Authentication',
-    tags: ['Auth', 'API Tokens'],
+    tags: ['Auth', 'API Tokens', 'Approval Requests'],
   },
   { slug: 'builds', title: 'Builds', tags: ['Builds'] },
   { slug: 'releases', title: 'Releases', tags: ['Releases', 'Environments'] },
