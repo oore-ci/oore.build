@@ -35,20 +35,28 @@ use sqlx::{Row, SqlitePool};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UnixStream};
 
+mod admin_api;
 mod api_command;
 mod build_commands;
 mod build_logs;
 mod cli_contract;
 mod command_tree;
+mod device_login;
 mod init_command;
 mod install_lock;
 mod install_manifest;
 mod installer;
 mod managed_services;
+mod mcp_bridge;
 mod notes_commands;
 mod pipeline_credentials;
 mod project_commands;
+mod release_commands;
+mod secret_commands;
 mod setup_journey;
+mod signing_commands;
+mod tester_commands;
+mod token_commands;
 mod uninstaller;
 mod update_supervisor;
 mod update_transaction;
@@ -175,6 +183,21 @@ enum Commands {
     Completions(command_tree::CompletionsArgs),
     /// Read and write the release notes of an app version
     Notes(notes_commands::NotesArgs),
+    /// Create, list and revoke API tokens for agents and scripts
+    Token(token_commands::TokenArgs),
+    /// Set, list and delete secrets for the instance, an app or a pipeline
+    Secret(secret_commands::SecretArgs),
+    /// List, add and remove an app's signing identities
+    Signing(signing_commands::SigningArgs),
+    /// Manage tester groups
+    Tester(tester_commands::TesterArgs),
+    /// Read and drive store releases, tracks and release freezes
+    Release(release_commands::ReleaseArgs),
+    /// Promote a build's release into another track
+    Promote(release_commands::PromoteArgs),
+    /// Bridge an agent's MCP client on standard input and output to the
+    /// daemon's MCP endpoint
+    Mcp(mcp_bridge::McpArgs),
     /// Print the installed oore version
     Version(JsonFlag),
     /// Update oore and oored to the latest release
@@ -640,6 +663,8 @@ async fn handle_install(args: InstallArgs, terminal: Terminal) -> anyhow::Result
     terminal.intro("Install")?;
     let profile = match args.profile {
         Some(profile) => profile,
+        // Linux release builds carry the CLI only, so there is no role to pick.
+        None if !cfg!(target_os = "macos") => InstallProfile::CliOnly,
         None if terminal.is_interactive() => match choose_install_profile(terminal)? {
             Some(profile) => profile,
             None => return Ok(()),
@@ -648,6 +673,13 @@ async fn handle_install(args: InstallArgs, terminal: Terminal) -> anyhow::Result
             "no interactive terminal was detected; choose a device role with --profile\nRun 'oore install --help' to see the available roles."
         ),
     };
+    if !cfg!(target_os = "macos") && profile != InstallProfile::CliOnly {
+        anyhow::bail!(
+            "the {} profile needs macOS. On {}, Oore installs the CLI only: run `oore install --profile cli-only`, or run the control plane, runners and web node on a Mac",
+            installed_profile_name(manifest_profile(profile)),
+            std::env::consts::OS
+        );
+    }
     let plan = profile.plan();
     terminal.note("Installation plan", format_install_plan(&plan))?;
 
@@ -964,6 +996,8 @@ enum BuildSubcommand {
     Artifacts(build_commands::BuildIdArgs),
     /// Print a link to install the build on a phone.
     InstallLink(build_commands::BuildInstallLinkArgs),
+    /// Send a build to a tester group by email.
+    Share(tester_commands::BuildShareArgs),
 }
 
 #[derive(Debug, Args)]
@@ -1495,6 +1529,12 @@ struct LoginArgs {
     #[arg(long)]
     email: Option<String>,
 
+    /// Sign in from another device: print a code, approve it in the web
+    /// app, and save the API token it creates. Used by itself when local
+    /// sign-in is not available.
+    #[arg(long, default_value = "false", conflicts_with_all = ["token", "email"])]
+    device: bool,
+
     #[arg(long, default_value = "false")]
     json: bool,
 }
@@ -1542,6 +1582,8 @@ enum RunnerSubcommand {
     UninstallService(JsonFlag),
     /// Show or change runner settings such as the cache size and VM image
     Config(RunnerConfigArgs),
+    /// List the runners registered with the daemon and their status
+    List(tester_commands::RunnerListArgs),
 }
 
 #[derive(Debug, Args)]
@@ -4300,6 +4342,10 @@ async fn handle_login(args: LoginArgs, quiet: bool) -> anyhow::Result<()> {
         return Ok(());
     }
 
+    if args.device {
+        return device_login::login(&client, &daemon_url, args.json).await;
+    }
+
     let login_url = format!("{}/v1/auth/local/login", daemon_url.trim_end_matches('/'));
     let response = client
         .post(&login_url)
@@ -4314,6 +4360,14 @@ async fn handle_login(args: LoginArgs, quiet: bool) -> anyhow::Result<()> {
     if !response.status().is_success() {
         let status = response.status();
         let msg = extract_error_message(response).await;
+        if device_login::supported(&client, &daemon_url).await {
+            if !args.json && !quiet {
+                eprintln!(
+                    "Local sign-in is not available on {daemon_url}; approve this device in the browser instead."
+                );
+            }
+            return device_login::login(&client, &daemon_url, args.json).await;
+        }
         anyhow::bail!(
             "local login failed at {daemon_url} (HTTP {}): {}",
             status.as_u16(),
@@ -6564,6 +6618,15 @@ fn release_arch() -> anyhow::Result<&'static str> {
         "aarch64" => Ok("arm64"),
         "x86_64" => Ok("x86_64"),
         other => anyhow::bail!("unsupported architecture: {other}"),
+    }
+}
+
+/// The operating system segment of release asset names: `darwin` or `linux`.
+fn release_os() -> anyhow::Result<&'static str> {
+    match std::env::consts::OS {
+        "macos" => Ok("darwin"),
+        "linux" => Ok("linux"),
+        other => anyhow::bail!("unsupported operating system: {other}"),
     }
 }
 
@@ -12275,6 +12338,106 @@ struct ProfileUpdatePlan {
 
 /// The one rule for leaving the installed channel: it needs `--switch-channel`,
 /// except to promote a pre-release to the stable build of the same version.
+/// A bootstrap-only install or the cli-only profile has nothing to update but
+/// the CLI itself, which the signed bootstrap installer already knows how to
+/// replace safely. Linux installs are always this kind.
+fn updates_cli_only(install_root: &Path) -> anyhow::Result<bool> {
+    let manifest_path = install_root.join("install-manifest.json");
+    if install_path_exists(&manifest_path)? {
+        let manifest = install_manifest::InstallManifest::load(&manifest_path)?;
+        return Ok(manifest.profile == install_manifest::InstallProfile::CliOnly);
+    }
+    install_path_exists(&install_root.join("BOOTSTRAP_ARCHIVE"))
+}
+
+const DEFAULT_INSTALLER_URL: &str = "https://oore.build/install";
+
+/// Updates a CLI-only install by rerunning the bootstrap installer for the
+/// exact release the signed channel index names. The installer verifies the
+/// signed checksum manifest, takes the lifecycle lock and rolls back on failure.
+async fn update_cli_only(
+    args: &UpdateArgs,
+    install_root: &Path,
+    repo: &str,
+    channel: ReleaseChannel,
+    installed_channel: ReleaseChannel,
+    current: &semver::Version,
+) -> anyhow::Result<()> {
+    let client = release_http_client()?;
+    let release = fetch_latest_release(&client, repo, channel).await?;
+    let latest = parse_semver_loose(&release.version)
+        .with_context(|| format!("invalid version in release tag: {}", release.tag))?;
+    println!("Channel:         {}", channel.as_str());
+    println!("GitHub repo:     {repo}");
+    println!("Current version: {current}");
+    println!("Latest version:  {latest} ({})", release.tag);
+    if channel != installed_channel {
+        ensure_channel_change_allowed(
+            installed_channel.as_str(),
+            current,
+            channel,
+            &latest,
+            args.switch_channel,
+        )?;
+    }
+    if *current >= latest && !args.force {
+        println!("Already up to date.");
+        return Ok(());
+    }
+    if *current < latest {
+        println!("Update available: {current} -> {latest}");
+    } else {
+        println!("Reinstalling version {latest} (--force).");
+    }
+    if args.check {
+        println!("Run `oore update` without --check to install it.");
+        return Ok(());
+    }
+
+    let installer_url =
+        std::env::var("OORE_INSTALLER_URL").unwrap_or_else(|_| DEFAULT_INSTALLER_URL.to_string());
+    let response = client
+        .get(&installer_url)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .with_context(|| format!("failed to download the Oore installer from {installer_url}"))?;
+    let script = response
+        .bytes()
+        .await
+        .with_context(|| format!("failed to read the Oore installer from {installer_url}"))?;
+    let mut installer = tempfile::Builder::new()
+        .prefix("oore-install.")
+        .suffix(".sh")
+        .tempfile()
+        .context("failed to stage the Oore installer")?;
+    installer
+        .write_all(&script)
+        .context("failed to stage the Oore installer")?;
+    installer
+        .flush()
+        .context("failed to stage the Oore installer")?;
+
+    let status = std::process::Command::new("/bin/bash")
+        .arg(installer.path())
+        .arg("--version")
+        .arg(&release.tag)
+        .arg("--install-root")
+        .arg(install_root)
+        .arg("--no-modify-path")
+        .env("OORE_GITHUB_REPO", repo)
+        .env("OORE_CHANNEL", channel.as_str())
+        .stdin(std::process::Stdio::null())
+        .status()
+        .context("failed to run the Oore installer")?;
+    anyhow::ensure!(
+        status.success(),
+        "the Oore installer could not update the CLI ({status}); the previous CLI is still installed"
+    );
+    println!("Updated the Oore CLI to {latest}.");
+    Ok(())
+}
+
 fn ensure_channel_change_allowed(
     installed_channel: &str,
     installed_version: &semver::Version,
@@ -12836,6 +12999,18 @@ async fn handle_update(args: UpdateArgs) -> anyhow::Result<()> {
         Some(raw) => ReleaseChannel::parse(raw)?,
         None => installed_channel,
     };
+
+    if args.staged_release.is_none() && updates_cli_only(&install_root)? {
+        return update_cli_only(
+            &args,
+            &install_root,
+            &repo,
+            channel,
+            installed_channel,
+            &current,
+        )
+        .await;
+    }
 
     // Download and verify before taking the lifecycle lock, so a slow or
     // stalled network never blocks other install, setup or uninstall commands.
@@ -13604,6 +13779,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             RunnerSubcommand::Config(args) => {
                 prose_command(args.json, "runner config", || handle_runner_config(args))?;
             }
+            RunnerSubcommand::List(args) => admin_api::run(tester_commands::list_runners(args))?,
         },
         Commands::Config(config) => match config.command {
             ConfigSubcommand::Set(args) => {
@@ -13663,6 +13839,13 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 tokio::runtime::Runtime::new().context("failed to create tokio runtime")?;
             runtime.block_on(notes_commands::handle_notes(args))?;
         }
+        Commands::Token(args) => admin_api::run(token_commands::handle(args))?,
+        Commands::Secret(args) => admin_api::run(secret_commands::handle(args))?,
+        Commands::Signing(args) => admin_api::run(signing_commands::handle(args))?,
+        Commands::Tester(args) => admin_api::run(tester_commands::handle(args))?,
+        Commands::Release(args) => admin_api::run(release_commands::handle(args))?,
+        Commands::Promote(args) => admin_api::run(release_commands::promote(args))?,
+        Commands::Mcp(args) => admin_api::run(mcp_bridge::handle(args))?,
         Commands::Build(build) => match build.command {
             BuildSubcommand::Run(args) => {
                 let runtime =
@@ -13689,6 +13872,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             BuildSubcommand::InstallLink(args) => {
                 block_on(build_commands::handle_build_install_link(args))?;
             }
+            BuildSubcommand::Share(args) => admin_api::run(tester_commands::share_build(args))?,
         },
         Commands::Project(project) => match project.command {
             ProjectSubcommand::List(args) => {
