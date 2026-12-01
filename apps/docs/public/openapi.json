@@ -19827,6 +19827,13 @@
           },
           "target_commit": {
             "type": "string"
+          },
+          "target_commit_title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Subject line of `target_commit` when it was resolved from the branch\nhead. Absent when the request named a commit."
           }
         }
       },

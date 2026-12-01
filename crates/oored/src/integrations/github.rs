@@ -1143,7 +1143,7 @@ pub(crate) async fn resolve_branch_commit(
     installation_id: &str,
     full_name: &str,
     branch: &str,
-) -> Result<String, (StatusCode, Json<ApiError>)> {
+) -> Result<super::BranchHead, (StatusCode, Json<ApiError>)> {
     let client = build_http_client().map_err(|e| {
         error!(error = %e, "failed to build GitHub client");
         api_err(
@@ -1199,11 +1199,22 @@ pub(crate) async fn resolve_branch_commit(
     #[derive(Deserialize)]
     struct CommitResponse {
         sha: String,
+        commit: Option<CommitDetail>,
+    }
+    #[derive(Deserialize)]
+    struct CommitDetail {
+        message: String,
     }
     response
         .json::<CommitResponse>()
         .await
-        .map(|response| response.sha)
+        .map(|response| super::BranchHead {
+            sha: response.sha,
+            title: response
+                .commit
+                .and_then(|commit| commit.message.lines().next().map(str::to_string))
+                .filter(|title| !title.trim().is_empty()),
+        })
         .map_err(|e| {
             error!(error = %e, "failed to parse GitHub commit response");
             api_err(

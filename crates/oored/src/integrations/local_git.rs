@@ -111,7 +111,7 @@ pub(crate) fn resolve_default_branch(path: &std::path::Path) -> Option<String> {
 pub(crate) async fn resolve_branch_commit(
     repo_path: &str,
     branch: &str,
-) -> Result<String, (StatusCode, Json<ApiError>)> {
+) -> Result<super::BranchHead, (StatusCode, Json<ApiError>)> {
     let repo_path = repo_path.to_string();
     let branch = branch.to_string();
     tokio::task::spawn_blocking(move || {
@@ -119,9 +119,11 @@ pub(crate) async fn resolve_branch_commit(
             .args([
                 "-C",
                 repo_path.as_str(),
-                "rev-parse",
-                "--verify",
+                "log",
+                "-1",
+                "--format=%H%x1f%s",
                 &format!("refs/heads/{branch}^{{commit}}"),
+                "--",
             ])
             .output()
             .map_err(|e| {
@@ -139,17 +141,13 @@ pub(crate) async fn resolve_branch_commit(
                 format!("Branch '{branch}' was not found in the linked repository"),
             ));
         }
-        String::from_utf8(output.stdout)
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "git_error",
-                    "Git returned an invalid commit identifier",
-                )
-            })
+        parse_branch_head(&String::from_utf8_lossy(&output.stdout)).ok_or_else(|| {
+            api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "git_error",
+                "Git returned an invalid commit identifier",
+            )
+        })
     })
     .await
     .map_err(|e| {
@@ -160,6 +158,20 @@ pub(crate) async fn resolve_branch_commit(
             "Failed to inspect the local repository",
         )
     })?
+}
+
+/// `git log --format=%H%x1f%s` output as a branch head.
+fn parse_branch_head(output: &str) -> Option<super::BranchHead> {
+    let (sha, title) = output.trim_end_matches('\n').split_once('\x1f')?;
+    let sha = sha.trim();
+    if sha.is_empty() {
+        return None;
+    }
+    let title = title.trim();
+    Some(super::BranchHead {
+        sha: sha.to_string(),
+        title: (!title.is_empty()).then(|| title.to_string()),
+    })
 }
 
 pub(crate) async fn compare_commits(
@@ -719,4 +731,23 @@ pub async fn delete_local_git_integration(
     .await;
 
     Ok(Json(OkResponse { ok: true }))
+}
+
+#[cfg(test)]
+mod branch_head_tests {
+    use super::parse_branch_head;
+
+    #[test]
+    fn reads_sha_and_subject() {
+        let head = parse_branch_head("abc123\x1ffix: show the head commit\n").unwrap();
+        assert_eq!(head.sha, "abc123");
+        assert_eq!(head.title.as_deref(), Some("fix: show the head commit"));
+    }
+
+    #[test]
+    fn empty_subject_is_none() {
+        let head = parse_branch_head("abc123\x1f\n").unwrap();
+        assert_eq!(head.title, None);
+        assert!(parse_branch_head("\n").is_none());
+    }
 }

@@ -217,11 +217,15 @@ export const buildHandlers = [
       )
     }
     const url = new URL(request.url)
+    const commitSha = url.searchParams.get('commit_sha')
     return HttpResponse.json({
       base_commit: 'b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1',
-      target_commit:
-        url.searchParams.get('commit_sha') ??
-        'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0',
+      target_commit: commitSha ?? 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0',
+      // Sources list commits oldest first, so the head is the last line.
+      // A named commit has no title, as on the daemon.
+      target_commit_title: commitSha
+        ? undefined
+        : 'Speed up build list loading',
       markdown: [
         '- Faster checkout validation — Alex Morgan',
         '- Clearer payment retry messaging — Priya Shah',
@@ -241,6 +245,7 @@ export const buildHandlers = [
         '- Fixed project role updates — Mina Patel',
         '- Added clearer empty states — Chen Wei',
         '- Improved keyboard navigation — Jordan Kim',
+        '- Speed up build list loading — Jordan Kim',
       ].join('\n'),
     })
   }),
