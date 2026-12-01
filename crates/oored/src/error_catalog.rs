@@ -384,7 +384,7 @@ pub(crate) const CATALOG: &[CodeAdvice] = &[
     advice(
         "approval_request_not_pending",
         false,
-        "Someone already approved or denied it, or it expired. Read it with GET /v1/approval-requests/{id}; ask again with a new call if needed.",
+        "Someone already approved or denied it, or it expired. Read the request again to see what happened; ask again with a new call if needed.",
     ),
     advice(
         "approval_needs_person",
