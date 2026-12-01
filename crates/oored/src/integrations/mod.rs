@@ -105,6 +105,14 @@ pub(crate) struct CommitSummary {
     pub author: String,
 }
 
+/// The commit a branch points at, with its subject line when the source
+/// reports one.
+#[derive(Debug, Clone)]
+pub(crate) struct BranchHead {
+    pub sha: String,
+    pub title: Option<String>,
+}
+
 pub(crate) async fn require_remote_mode(
     pool: &sqlx::SqlitePool,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
@@ -136,6 +144,18 @@ pub(crate) async fn resolve_branch_commit(
     repository_id: &str,
     branch: &str,
 ) -> Result<String, (StatusCode, Json<ApiError>)> {
+    resolve_branch_head(pool, encryption_key, repository_id, branch)
+        .await
+        .map(|head| head.sha)
+}
+
+/// The commit `branch` points at in the linked repository, with its subject.
+pub(crate) async fn resolve_branch_head(
+    pool: &sqlx::SqlitePool,
+    encryption_key: &[u8],
+    repository_id: &str,
+    branch: &str,
+) -> Result<BranchHead, (StatusCode, Json<ApiError>)> {
     let row = sqlx::query(
         "SELECT i.id AS integration_id, i.provider, i.host_url, i.auth_mode, \
                 inst.external_id AS installation_external_id, r.external_id AS repository_external_id, \

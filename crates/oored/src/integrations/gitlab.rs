@@ -830,7 +830,7 @@ pub(crate) async fn resolve_branch_commit(
     auth_mode: &str,
     repository_external_id: &str,
     branch: &str,
-) -> Result<String, (StatusCode, Json<ApiError>)> {
+) -> Result<super::BranchHead, (StatusCode, Json<ApiError>)> {
     let host_url = normalize_gitlab_host_url(host_url)?;
     let token = access_token(pool, encryption_key, integration_id).await?;
     let client = build_http_client().map_err(|e| {
@@ -893,11 +893,15 @@ pub(crate) async fn resolve_branch_commit(
     #[derive(Deserialize)]
     struct CommitResponse {
         id: String,
+        title: Option<String>,
     }
     response
         .json::<CommitResponse>()
         .await
-        .map(|response| response.id)
+        .map(|response| super::BranchHead {
+            sha: response.id,
+            title: response.title.filter(|title| !title.trim().is_empty()),
+        })
         .map_err(|e| {
             error!(error = %e, "failed to parse GitLab commit response");
             api_err(

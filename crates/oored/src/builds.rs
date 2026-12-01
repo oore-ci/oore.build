@@ -1305,10 +1305,13 @@ pub async fn preview_build_changelog(
     let commit_sha = normalize_optional(params.commit_sha);
     let branch = normalize_optional(params.branch)
         .or_else(|| normalize_optional(project.get::<Option<String>, _>("default_branch")));
-    let target_commit = match commit_sha {
-        Some(commit_sha) => commit_sha,
+    // The dialog shows the head commit's subject next to its hash, so read
+    // both from the source. Drafted notes list commits oldest first and skip
+    // some, so their first line is not the head commit.
+    let (target_commit, target_commit_title) = match commit_sha {
+        Some(commit_sha) => (commit_sha, None),
         None => {
-            crate::integrations::resolve_branch_commit(
+            let head = crate::integrations::resolve_branch_head(
                 &pool,
                 &state.encryption_key,
                 &repository_id,
@@ -1320,7 +1323,8 @@ pub async fn preview_build_changelog(
                     )
                 })?,
             )
-            .await?
+            .await?;
+            (head.sha, head.title)
         }
     };
     let base_commit: Option<String> = sqlx::query_scalar(
@@ -1358,6 +1362,7 @@ pub async fn preview_build_changelog(
     Ok(Json(BuildChangelogPreviewResponse {
         base_commit,
         target_commit,
+        target_commit_title,
         markdown,
     }))
 }

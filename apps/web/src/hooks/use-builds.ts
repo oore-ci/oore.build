@@ -228,6 +228,15 @@ export function useCreateBuild() {
   })
 }
 
+/**
+ * The changelog preview, with the head commit's subject. Daemons before
+ * v0.1.54 leave `target_commit_title` out.
+ */
+// TODO: drop the extension once @oore/client types target_commit_title.
+export type ChangelogPreview = BuildChangelogPreviewResponse & {
+  target_commit_title?: string
+}
+
 export function useBuildChangelogPreview(
   projectId: string,
   params: { pipeline_id: string; branch?: string; commit_sha?: string },
@@ -243,7 +252,7 @@ export function useBuildChangelogPreview(
     }),
   )
 
-  return useQuery<BuildChangelogPreviewResponse>({
+  return useQuery<ChangelogPreview>({
     ...query,
     enabled:
       !!baseUrl &&

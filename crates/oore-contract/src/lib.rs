@@ -2039,6 +2039,10 @@ pub struct BuildChangelogPreviewResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_commit: Option<String>,
     pub target_commit: String,
+    /// Subject line of `target_commit` when it was resolved from the branch
+    /// head. Absent when the request named a commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_commit_title: Option<String>,
     pub markdown: String,
 }
 
