@@ -194,7 +194,10 @@ pub(crate) async fn load_diagnosis(
     let skip = lines.len().saturating_sub(tail);
     let log_tail = lines[skip..]
         .iter()
-        .map(|line| shortened(line, MAX_LINE_CHARS))
+        .map(|line| match crate::mcp::logs::readable_marker(line) {
+            Some(words) => words,
+            None => shortened(line, MAX_LINE_CHARS),
+        })
         .collect();
 
     let failed_tests_total: i64 =

@@ -90,6 +90,35 @@ pub async fn read_all(api: &ApiClient, build_id: &str) -> Result<Vec<Line>, ApiF
     Ok(with_steps(raw))
 }
 
+/// A step marker line as short words ("== step started: Build"), or `None`
+/// for any other line.
+pub(crate) fn readable_marker(line: &str) -> Option<String> {
+    marker(line).map(|found| marker_words(found).1)
+}
+
+fn marker_words(found: Marker) -> (String, String) {
+    match found {
+        Marker::Start(name) => {
+            let text = format!("== step started: {name}");
+            (name, text)
+        }
+        Marker::End {
+            name,
+            status,
+            exit_code,
+        } => {
+            let mut text = format!("== step ended: {name}");
+            if let Some(status) = status {
+                text.push_str(&format!(", {status}"));
+            }
+            if let Some(code) = exit_code {
+                text.push_str(&format!(", exit code {code}"));
+            }
+            (name, text)
+        }
+    }
+}
+
 /// Gives each line the step it was written in. Marker lines become short
 /// readable lines.
 pub fn with_steps(raw: Vec<(i64, String)>) -> Vec<Line> {
@@ -99,32 +128,15 @@ pub fn with_steps(raw: Vec<(i64, String)>) -> Vec<Line> {
         for text in content.split('\n') {
             let text = text.trim_end_matches('\r');
             match marker(text) {
-                Some(Marker::Start(name)) => {
-                    lines.push(Line {
-                        sequence,
-                        step: Some(name.clone()),
-                        text: format!("== step started: {name}"),
-                    });
-                    current = Some(name);
-                }
-                Some(Marker::End {
-                    name,
-                    status,
-                    exit_code,
-                }) => {
-                    let mut text = format!("== step ended: {name}");
-                    if let Some(status) = status {
-                        text.push_str(&format!(", {status}"));
-                    }
-                    if let Some(code) = exit_code {
-                        text.push_str(&format!(", exit code {code}"));
-                    }
+                Some(found) => {
+                    let starts = matches!(found, Marker::Start(_));
+                    let (name, words) = marker_words(found);
+                    current = starts.then(|| name.clone());
                     lines.push(Line {
                         sequence,
                         step: Some(name),
-                        text,
+                        text: words,
                     });
-                    current = None;
                 }
                 None => lines.push(Line {
                     sequence,
