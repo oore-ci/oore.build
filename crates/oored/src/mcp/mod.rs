@@ -14,7 +14,7 @@
 
 mod client;
 mod extras;
-mod logs;
+pub(crate) mod logs;
 mod shape;
 mod tools;
 
