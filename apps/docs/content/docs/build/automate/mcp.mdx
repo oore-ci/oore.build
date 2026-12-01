@@ -175,15 +175,15 @@ below. A sign-in session or a token made before abilities existed never sees
 them. Each is marked destructive, so clients ask you before calling it, and
 each call sends an `Idempotency-Key` so a retry acts once.
 
-| Tool               | Ability           | What it does                                                    |
-| ------------------ | ----------------- | --------------------------------------------------------------- |
-| `pause_release`    | `release_operate` | Pauses a Google Play staged rollout where it is.                |
-| `halt_release`     | `release_operate` | Stops a release for good. Needs a reason.                       |
-| `resume_release`   | `release_manage`  | Resumes a paused rollout.                                       |
-| `update_rollout`   | `release_manage`  | Sets the rollout to a share of users, such as `0.2` for 20%.    |
-| `complete_release` | `release_manage`  | Rolls the release out to everyone.                              |
-| `approve_release`  | `release_manage`  | Approves a release that waits for a person.                     |
-| `promote_build`    | `release_manage`  | Promotes a build into an environment, which can publish it.     |
+| Tool               | Ability           | What it does                                                 |
+| ------------------ | ----------------- | ------------------------------------------------------------ |
+| `pause_release`    | `release_operate` | Pauses a Google Play staged rollout where it is.             |
+| `halt_release`     | `release_operate` | Stops a release for good. Needs a reason.                    |
+| `resume_release`   | `release_manage`  | Resumes a paused rollout.                                    |
+| `update_rollout`   | `release_manage`  | Sets the rollout to a share of users, such as `0.2` for 20%. |
+| `complete_release` | `release_manage`  | Rolls the release out to everyone.                           |
+| `approve_release`  | `release_manage`  | Approves a release that waits for a person.                  |
+| `promote_build`    | `release_manage`  | Promotes a build into an environment, which can publish it.  |
 
 `release_manage` is off on new tokens. Turn it on only for an agent you trust
 to change a rollout. When a token must ask a person first, the tool answers
