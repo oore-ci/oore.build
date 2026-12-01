@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as BuildsRouteRouteImport } from './routes/builds/route'
+import { Route as DeviceRouteImport } from './routes/device'
 import { Route as InsightsRouteImport } from './routes/insights'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as ProjectsRouteRouteImport } from './routes/projects/route'
@@ -67,6 +68,11 @@ const IndexRoute = IndexRouteImport.update({
 const BuildsRouteRoute = BuildsRouteRouteImport.update({
   id: '/builds',
   path: '/builds',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DeviceRoute = DeviceRouteImport.update({
+  id: '/device',
+  path: '/device',
   getParentRoute: () => rootRouteImport,
 } as any)
 const InsightsRoute = InsightsRouteImport.update({
@@ -340,6 +346,7 @@ export interface FileRoutesByFullPath {
   '/builds': typeof BuildsRouteRouteWithChildren
   '/projects': typeof ProjectsRouteRouteWithChildren
   '/settings': typeof SettingsRouteRouteWithChildren
+  '/device': typeof DeviceRoute
   '/insights': typeof InsightsRoute
   '/login': typeof LoginRoute
   '/setup': typeof SetupRouteWithChildren
@@ -388,6 +395,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/device': typeof DeviceRoute
   '/insights': typeof InsightsRoute
   '/login': typeof LoginRoute
   '/account/notifications': typeof AccountNotificationsRoute
@@ -435,6 +443,7 @@ export interface FileRoutesById {
   '/builds': typeof BuildsRouteRouteWithChildren
   '/projects': typeof ProjectsRouteRouteWithChildren
   '/settings': typeof SettingsRouteRouteWithChildren
+  '/device': typeof DeviceRoute
   '/insights': typeof InsightsRoute
   '/login': typeof LoginRoute
   '/setup': typeof SetupRouteWithChildren
@@ -488,6 +497,7 @@ export interface FileRouteTypes {
     | '/builds'
     | '/projects'
     | '/settings'
+    | '/device'
     | '/insights'
     | '/login'
     | '/setup'
@@ -536,6 +546,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/device'
     | '/insights'
     | '/login'
     | '/account/notifications'
@@ -582,6 +593,7 @@ export interface FileRouteTypes {
     | '/builds'
     | '/projects'
     | '/settings'
+    | '/device'
     | '/insights'
     | '/login'
     | '/setup'
@@ -634,6 +646,7 @@ export interface RootRouteChildren {
   BuildsRouteRoute: typeof BuildsRouteRouteWithChildren
   ProjectsRouteRoute: typeof ProjectsRouteRouteWithChildren
   SettingsRouteRoute: typeof SettingsRouteRouteWithChildren
+  DeviceRoute: typeof DeviceRoute
   InsightsRoute: typeof InsightsRoute
   LoginRoute: typeof LoginRoute
   SetupRoute: typeof SetupRouteWithChildren
@@ -656,6 +669,13 @@ declare module '@tanstack/react-router' {
       path: '/builds'
       fullPath: '/builds'
       preLoaderRoute: typeof BuildsRouteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/device': {
+      id: '/device'
+      path: '/device'
+      fullPath: '/device'
+      preLoaderRoute: typeof DeviceRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/insights': {
@@ -1159,6 +1179,7 @@ const rootRouteChildren: RootRouteChildren = {
   BuildsRouteRoute: BuildsRouteRouteWithChildren,
   ProjectsRouteRoute: ProjectsRouteRouteWithChildren,
   SettingsRouteRoute: SettingsRouteRouteWithChildren,
+  DeviceRoute: DeviceRoute,
   InsightsRoute: InsightsRoute,
   LoginRoute: LoginRoute,
   SetupRoute: SetupRouteWithChildren,

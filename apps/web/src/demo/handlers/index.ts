@@ -18,6 +18,7 @@ import { notificationHandlers } from './notifications'
 import { retentionHandlers } from './retention'
 import { auditLogHandlers } from './audit-logs'
 import { apiTokenHandlers } from './api-tokens'
+import { deviceLoginHandlers } from './device-login'
 import { secretHandlersList } from './secrets'
 import { storeCredentialHandlers } from './store-credentials'
 import { storeHandlers } from './stores'
@@ -48,6 +49,7 @@ export const allHandlers = [
   ...retentionHandlers,
   ...auditLogHandlers,
   ...apiTokenHandlers,
+  ...deviceLoginHandlers,
   ...secretHandlersList,
   ...storeCredentialHandlers,
   ...storeHandlers,

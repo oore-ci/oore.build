@@ -55,6 +55,11 @@ use utoipa::{
         operations::local_login,
         operations::trusted_proxy_login,
         operations::logout,
+        operations::start_device_login,
+        operations::poll_device_login,
+        operations::get_device_login,
+        operations::approve_device_login,
+        operations::deny_device_login,
         // ── Runtime updates ──
         operations::get_runtime_update_status,
         operations::start_runtime_update,
@@ -855,6 +860,13 @@ use utoipa::{
         oore_contract::ApiTokenSummary,
         oore_contract::ListApiTokensResponse,
         oore_contract::RevokeApiTokenResponse,
+        // Sign in from another device
+        oore_contract::StartDeviceLoginRequest,
+        oore_contract::StartDeviceLoginResponse,
+        oore_contract::DeviceLoginTokenRequest,
+        oore_contract::DeviceLoginStatus,
+        oore_contract::DeviceLoginRequestSummary,
+        oore_contract::ApproveDeviceLoginRequest,
         operations::ReadinessResponse,
     )),
     tags(
@@ -1258,6 +1270,92 @@ mod operations {
         )
     )]
     pub(super) fn logout() {}
+
+    /// Start sign-in from another device
+    ///
+    /// Starts the device flow `oore login` uses on a machine without a
+    /// browser session. Show `user_code` and `verification_url` to the
+    /// person, then poll `POST /v1/auth/device/token` every `interval`
+    /// seconds. No sign-in needed. Rate limited per address.
+    #[utoipa::path(post, path = "/v1/auth/device/start", tag = "Auth",
+        request_body = StartDeviceLoginRequest,
+        responses(
+            (status = 200, description = "Codes issued", body = StartDeviceLoginResponse),
+            (status = 409, description = "Setup is not complete", body = ApiError),
+            (status = 429, description = "Too many sign-in requests", body = ApiError),
+        )
+    )]
+    pub(super) fn start_device_login() {}
+
+    /// Poll sign-in from another device
+    ///
+    /// Answers 400 with code `authorization_pending` until a person approves
+    /// the code, `slow_down` when polled faster than `interval`,
+    /// `access_denied` when the person denied it and `expired_token` when the
+    /// code expired or was already used. After approval, the first poll
+    /// answers the new API token, once. No sign-in needed.
+    #[utoipa::path(post, path = "/v1/auth/device/token", tag = "Auth",
+        request_body = DeviceLoginTokenRequest,
+        responses(
+            (status = 200, description = "Approved: the new API token, shown once", body = CreateApiTokenResponse),
+            (status = 400, description = "authorization_pending, slow_down, access_denied, expired_token or invalid_device_code", body = ApiError),
+            (status = 429, description = "Too many polls from this address", body = ApiError),
+        )
+    )]
+    pub(super) fn poll_device_login() {}
+
+    /// Get a device sign-in request
+    ///
+    /// Looks up a device sign-in request by the code the device shows, for
+    /// the approval page. Needs a browser session, not an API token.
+    #[utoipa::path(get, path = "/v1/auth/device/requests/{user_code}", tag = "Auth",
+        params(("user_code" = String, Path, description = "Code the device shows, with or without the dash")),
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "The request", body = DeviceLoginRequestSummary),
+            (status = 401, description = "Unauthorized", body = ApiError),
+            (status = 403, description = "Signed in with an API token, or not allowed to create tokens", body = ApiError),
+            (status = 404, description = "No such code", body = ApiError),
+        )
+    )]
+    pub(super) fn get_device_login() {}
+
+    /// Approve a device sign-in request
+    ///
+    /// Gives the device an API token of yours with the abilities, apps and
+    /// expiry chosen here, never more than your own. The device receives it
+    /// on its next poll. Needs a browser session, not an API token.
+    #[utoipa::path(post, path = "/v1/auth/device/requests/{user_code}/approve", tag = "Auth",
+        params(("user_code" = String, Path, description = "Code the device shows, with or without the dash")),
+        request_body = ApproveDeviceLoginRequest,
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Approved", body = DeviceLoginRequestSummary),
+            (status = 400, description = "Invalid abilities, apps or expiry", body = ApiError),
+            (status = 401, description = "Unauthorized", body = ApiError),
+            (status = 403, description = "Signed in with an API token, or asking for more than you have", body = ApiError),
+            (status = 404, description = "No such code", body = ApiError),
+            (status = 409, description = "Already approved, denied or expired", body = ApiError),
+        )
+    )]
+    pub(super) fn approve_device_login() {}
+
+    /// Deny a device sign-in request
+    ///
+    /// The device's next poll answers `access_denied`. Needs a browser
+    /// session, not an API token.
+    #[utoipa::path(post, path = "/v1/auth/device/requests/{user_code}/deny", tag = "Auth",
+        params(("user_code" = String, Path, description = "Code the device shows, with or without the dash")),
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Denied", body = DeviceLoginRequestSummary),
+            (status = 401, description = "Unauthorized", body = ApiError),
+            (status = 403, description = "Signed in with an API token", body = ApiError),
+            (status = 404, description = "No such code", body = ApiError),
+            (status = 409, description = "Already approved, denied or expired", body = ApiError),
+        )
+    )]
+    pub(super) fn deny_device_login() {}
 
     // ── Runtime updates ──
 

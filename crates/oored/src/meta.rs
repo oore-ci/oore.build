@@ -28,6 +28,7 @@ const FEATURES: &[&str] = &[
     "error_hints",
     "idempotency",
     "event_replay",
+    "device_login",
 ];
 
 /// `GET /v1/openapi.json` — the API contract this daemon serves.

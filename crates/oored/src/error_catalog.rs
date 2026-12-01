@@ -346,6 +346,41 @@ pub(crate) const CATALOG: &[CodeAdvice] = &[
         false,
         "Retention removed this file. Run the build again to get a new one.",
     ),
+    advice(
+        "authorization_pending",
+        true,
+        "Nobody has approved the code yet. Poll again after `interval` seconds.",
+    ),
+    advice(
+        "slow_down",
+        true,
+        "Polled too soon. Wait 5 seconds longer between polls.",
+    ),
+    advice(
+        "access_denied",
+        false,
+        "The person denied the sign-in. Start again if that was a mistake.",
+    ),
+    advice(
+        "expired_token",
+        false,
+        "The code expired or was already used. Run `oore login` again.",
+    ),
+    advice(
+        "invalid_device_code",
+        false,
+        "Start a new sign-in with `POST /v1/auth/device/start`.",
+    ),
+    advice(
+        "session_required",
+        false,
+        "Do this in the web app, signed in as yourself. API tokens cannot.",
+    ),
+    advice(
+        "device_login_not_pending",
+        false,
+        "The code was already approved, denied or expired. Ask for a new code on the device.",
+    ),
 ];
 
 pub(crate) fn advice_for(code: &str) -> Option<&'static CodeAdvice> {

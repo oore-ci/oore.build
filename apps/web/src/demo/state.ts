@@ -4,6 +4,7 @@ import type {
   ArtifactStorageSettings,
   AuditLogEntry,
   Build,
+  DeviceLoginRequestSummary,
   BuildEvent,
   BuildFeedback,
   BuildLogChunk,
@@ -159,6 +160,8 @@ interface DemoState {
   notificationDeliveries: Array<NotificationDelivery>
   auditLogs: Array<AuditLogEntry>
   apiTokens: Array<ApiTokenSummary>
+  /** Devices waiting at `/device`, keyed by the code they show. */
+  deviceLogins: Array<DemoDeviceLogin>
   artifactStorage: ArtifactStorageSettings
   preferences: InstancePreferences
   externalAccessNetwork: ExternalAccessNetworkSettings
@@ -474,6 +477,34 @@ function makeExtraBuilds(): Array<Build> {
       queued_at: ago(600),
       created_at: ago(600),
       updated_at: ago(600),
+    },
+  ]
+}
+
+export type DemoDeviceLogin = Omit<
+  DeviceLoginRequestSummary,
+  'role' | 'available_abilities'
+>
+
+function makeDeviceLogins(): Array<DemoDeviceLogin> {
+  return [
+    {
+      user_code: 'ABCD-EFGH',
+      client_name: 'oore CLI on build-box',
+      requester_ip: '203.0.113.24',
+      requester_user_agent: 'oore/0.1.60 (linux; x86_64)',
+      created_at: ago(40),
+      expires_at: ago(40 - 600),
+      status: 'pending',
+    },
+    {
+      user_code: 'BCDF-GHJK',
+      client_name: 'oore CLI on ci-runner-3',
+      requester_ip: '198.51.100.7',
+      requester_user_agent: 'oore/0.1.60 (linux; aarch64)',
+      created_at: ago(95),
+      expires_at: ago(95 - 600),
+      status: 'pending',
     },
   ]
 }
@@ -930,6 +961,7 @@ export function createDemoState(
     notificationDeliveries,
     auditLogs: clone(demoAuditLogs),
     apiTokens: makeApiTokens(),
+    deviceLogins: makeDeviceLogins(),
     artifactStorage: clone(demoArtifactStorageSettings),
     preferences: clone(demoInstancePreferences),
     externalAccessNetwork: {

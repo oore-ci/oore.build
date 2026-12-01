@@ -54,6 +54,7 @@ API sends. CI fails when it is stale.
 | Code                                          | Status              | Retry | What to do                                                                                                       |
 | --------------------------------------------- | ------------------- | ----- | ---------------------------------------------------------------------------------------------------------------- |
 | `ability_escalation`                          | `403`               | no    |                                                                                                                  |
+| `access_denied`                               | `400`               | no    | The person denied the sign-in. Start again if that was a mistake.                                                |
 | `active_builds`                               | `409`               | no    | Wait for the running builds to finish, or cancel them first.                                                     |
 | `already_configured`                          | `409`               | no    | Setup is already complete. Sign in instead.                                                                      |
 | `already_exists`                              | `409`               | no    | It already exists. Use the existing one or choose another name.                                                  |
@@ -69,6 +70,7 @@ API sends. CI fails when it is stale.
 | `audit_error`                                 | `500`               | yes   |                                                                                                                  |
 | `auth_expired`                                | `400`               | no    |                                                                                                                  |
 | `authorization_error`                         | `500`               | yes   |                                                                                                                  |
+| `authorization_pending`                       | `400`               | yes   | Nobody has approved the code yet. Poll again after `interval` seconds.                                           |
 | `build_not_succeeded`                         | `409`               | no    | Only a build that succeeded can do this. Run the build again first.                                              |
 | `build_not_terminal`                          | `409`               | no    | Wait until the build has finished, then try again.                                                               |
 | `cannot_change_owner`                         | `403`               | no    |                                                                                                                  |
@@ -80,17 +82,20 @@ API sends. CI fails when it is stale.
 | `checkout_not_found`                          | `404`               | no    |                                                                                                                  |
 | `checkout_path_forbidden`                     | `403`               | no    |                                                                                                                  |
 | `code`                                        | `429`               | yes   |                                                                                                                  |
+| `code_unavailable`                            | `503`               | yes   |                                                                                                                  |
 | `concurrent_modification`                     | `409`               | yes   | Someone changed this at the same time. Load it again and retry.                                                  |
 | `data_error`                                  | `500`               | yes   |                                                                                                                  |
 | `db_error`                                    | `500`               | yes   | The daemon could not read or write its database. Try again; if it persists, check the daemon log.                |
 | `decryption_error`                            | `500`               | yes   |                                                                                                                  |
 | `decryption_failed`                           | `500`               | yes   |                                                                                                                  |
 | `deserialization_error`                       | `500`               | yes   |                                                                                                                  |
+| `device_login_not_pending`                    | `409`               | no    | The code was already approved, denied or expired. Ask for a new code on the device.                              |
 | `device_registration_unavailable`             | `409`               | no    |                                                                                                                  |
 | `email_exists`                                | `409`               | no    |                                                                                                                  |
 | `email_required`                              | `400`               | no    |                                                                                                                  |
 | `email_unavailable`                           | `409`               | no    |                                                                                                                  |
 | `encryption_error`                            | `500`               | yes   |                                                                                                                  |
+| `expired_token`                               | `400`               | no    | The code expired or was already used. Run `oore login` again.                                                    |
 | `external_access_https_required`              | `400`               | no    |                                                                                                                  |
 | `external_access_invalid`                     | `412`               | no    |                                                                                                                  |
 | `external_access_loopback_required`           | `403`               | no    |                                                                                                                  |
@@ -134,6 +139,7 @@ API sends. CI fails when it is stale.
 | `invalid_certificate`                         | `400`               | no    |                                                                                                                  |
 | `invalid_concurrency`                         | `400`               | no    |                                                                                                                  |
 | `invalid_config_path`                         | `400`               | no    |                                                                                                                  |
+| `invalid_device_code`                         | `400`               | no    | Start a new sign-in with `POST /v1/auth/device/start`.                                                           |
 | `invalid_email`                               | `400`               | no    |                                                                                                                  |
 | `invalid_execution_config`                    | `400`               | no    |                                                                                                                  |
 | `invalid_expiry`                              | `400`               | no    |                                                                                                                  |
@@ -259,9 +265,11 @@ API sends. CI fails when it is stale.
 | `service_account_not_found`                   | `404`               | no    |                                                                                                                  |
 | `session_error`                               | `500`               | yes   | Try again; if it persists, check the daemon log.                                                                 |
 | `session_expired`                             | `401`               | no    | Sign in again to get a new session.                                                                              |
+| `session_required`                            | `403`               | no    | Do this in the web app, signed in as yourself. API tokens cannot.                                                |
 | `setup_incomplete`                            | `409`               | no    | Finish setting up the instance first.                                                                            |
 | `signing_grant_required`                      | `401`               | no    |                                                                                                                  |
 | `signing_identity_missing`                    | `409`               | no    | Add the signing identity the pipeline uses, then try again.                                                      |
+| `slow_down`                                   | `400`               | yes   | Polled too soon. Wait 5 seconds longer between polls.                                                            |
 | `smtp_password_required_for_authority_change` | `400`               | no    |                                                                                                                  |
 | `source_api_error`                            | `502`               | yes   | The code host did not answer as expected. Try again in a moment.                                                 |
 | `source_changed`                              | `409`               | yes   | The source changed while you worked. Load it again and retry.                                                    |

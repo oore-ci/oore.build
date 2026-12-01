@@ -71,14 +71,17 @@ pub struct CreatedApiToken {
     pub created_at: i64,
 }
 
-pub async fn create_api_token(
-    pool: &SqlitePool,
+pub async fn create_api_token<'e, E>(
+    executor: E,
     created_by: &str,
     name: &str,
     role: &str,
     expires_at: Option<i64>,
     limits: &TokenLimits,
-) -> Result<CreatedApiToken, sqlx::Error> {
+) -> Result<CreatedApiToken, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
     let id = Uuid::new_v4().to_string();
     let token = generate_api_token();
     let hashed = hash_token(&token);
@@ -105,7 +108,7 @@ pub async fn create_api_token(
     .bind(now)
     .bind(abilities)
     .bind(project_ids)
-    .execute(pool)
+    .execute(executor)
     .await?;
 
     Ok(CreatedApiToken {
@@ -116,13 +119,13 @@ pub async fn create_api_token(
     })
 }
 
-fn encode_list<'a>(items: impl Iterator<Item = &'a str>) -> String {
+pub(crate) fn encode_list<'a>(items: impl Iterator<Item = &'a str>) -> String {
     serde_json::to_string(&items.collect::<Vec<_>>()).unwrap_or_else(|_| "[]".to_string())
 }
 
 /// Abilities stored on a token, or `None` for a token made before abilities
 /// existed. An unreadable list grants nothing rather than everything.
-fn decode_abilities(raw: Option<&str>) -> Option<Vec<Ability>> {
+pub(crate) fn decode_abilities(raw: Option<&str>) -> Option<Vec<Ability>> {
     let raw = raw?;
     let names: Vec<String> = serde_json::from_str(raw).unwrap_or_default();
     let mut abilities: Vec<Ability> = names.iter().filter_map(|n| n.parse().ok()).collect();
@@ -131,7 +134,7 @@ fn decode_abilities(raw: Option<&str>) -> Option<Vec<Ability>> {
     Some(abilities)
 }
 
-fn decode_project_ids(raw: Option<&str>) -> Vec<String> {
+pub(crate) fn decode_project_ids(raw: Option<&str>) -> Vec<String> {
     raw.and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
         .unwrap_or_default()
 }

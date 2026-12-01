@@ -29,6 +29,27 @@ You need the Owner, Admin or Developer role. QA Viewers cannot create tokens.
 From a terminal, `oore token create --name release-bot --role developer`
 does the same and prints the token once.
 
+## Sign in from another device
+
+On a server, a container or any machine without your browser, run
+`oore login --url <instance>`. It shows a code such as `WDJB-MJHT` and a link
+to **/device** in the web app, and waits.
+
+1. Open the link, signed in as yourself. Without the link, open **/device**
+   and type the code.
+2. Check that the device name, address and code match the machine you are
+   signing in. Approve only a code you started yourself: the device gets a
+   token that acts as you.
+3. Choose what it can do, its apps and when it expires (90 days unless you
+   pick another), then select **Approve**, or **Deny**.
+
+The CLI receives an API token named after the device, such as
+`oore CLI on build-box`, with your role at most and the abilities you chose.
+It shows in **Settings > API tokens** like any other token and is revoked
+there. Codes work for 10 minutes and only once, and only a person signed in
+to the web app can approve one: an API token cannot. The audit log records
+each approval and denial.
+
 ## What a token may do
 
 A token acts as the person who created it, limited by the role you chose.

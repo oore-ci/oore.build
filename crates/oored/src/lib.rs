@@ -21,6 +21,7 @@ pub mod build_trends;
 pub mod builds;
 pub mod commit_checks;
 pub mod crypto;
+pub mod device_login;
 pub mod device_registration;
 pub mod environments;
 pub mod error_catalog;
@@ -163,6 +164,8 @@ pub struct AppState {
     pub recovery_capabilities: local_recovery::RecoveryCapabilityStore,
     /// Outbound store client for release rollout changes and health.
     pub release_store: Arc<dyn releases::ReleaseStoreClient>,
+    /// Rate limits on sign-in from another device.
+    pub device_login: device_login::DeviceLoginLimiter,
 }
 
 // ── Constants ────────────────────────────────────────────────────
@@ -2497,6 +2500,7 @@ pub async fn build_router_with_recovery(
             ),
             Arc::new(release_store),
         )),
+        device_login: device_login::DeviceLoginLimiter::default(),
     });
 
     // Start background tasks (lease timeout, build timeout, heartbeat monitor)
@@ -2633,6 +2637,20 @@ pub async fn build_router_with_recovery(
             post(auth::trusted_proxy_login),
         )
         .route("/v1/auth/logout", post(auth::logout))
+        .route("/v1/auth/device/start", post(device_login::start))
+        .route("/v1/auth/device/token", post(device_login::poll))
+        .route(
+            "/v1/auth/device/requests/{user_code}",
+            get(device_login::get_request),
+        )
+        .route(
+            "/v1/auth/device/requests/{user_code}/approve",
+            post(device_login::approve),
+        )
+        .route(
+            "/v1/auth/device/requests/{user_code}/deny",
+            post(device_login::deny),
+        )
         // User management endpoints
         .route("/v1/users/me", get(users::get_me))
         .route(
