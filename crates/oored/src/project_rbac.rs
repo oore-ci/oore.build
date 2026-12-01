@@ -4,7 +4,10 @@ use oore_contract::{ApiError, ProjectRole};
 use sqlx::Row;
 use tracing::error;
 
-use crate::session::{Ability, AuthSource, current_allows_project, current_has_ability};
+use crate::session::{
+    Ability, AbilityCheck, AuthSource, GateCheck, current_ability_check, current_allows_project,
+    last_project, note_project, record_gated,
+};
 use crate::util::api_err;
 
 // ── Effective project role ──────────────────────────────────────
@@ -43,6 +46,31 @@ pub enum ProjectPermission {
 }
 
 impl ProjectPermission {
+    pub const ALL: [Self; 13] = [
+        Self::Read,
+        Self::Write,
+        Self::Delete,
+        Self::ManageMembers,
+        Self::ManagePipelines,
+        Self::TriggerBuild,
+        Self::CancelBuild,
+        Self::ReadArtifacts,
+        Self::WriteArtifacts,
+        Self::DeleteArtifacts,
+        Self::OperateRelease,
+        Self::ManageReleases,
+        Self::ApproveBuild,
+    ];
+
+    /// A stable name, kept on approval requests.
+    pub fn name(self) -> String {
+        format!("{self:?}")
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.name() == name)
+    }
+
     /// The token ability this permission needs.
     pub fn ability(self) -> Ability {
         match self {
@@ -103,6 +131,7 @@ pub async fn resolve_effective_project_role(
     if !current_allows_project(project_id) {
         return Ok(EffectiveProjectRole::None);
     }
+    note_project(project_id);
     if instance_role == "owner" || instance_role == "admin" {
         return Ok(EffectiveProjectRole::InstanceAdmin);
     }
@@ -147,10 +176,29 @@ pub fn check_project_permission(
     effective_role: &EffectiveProjectRole,
     permission: ProjectPermission,
 ) -> bool {
-    // An API token also needs the ability behind the permission.
-    if !current_has_ability(permission.ability()) {
+    if !role_allows(effective_role, permission) {
         return false;
     }
+    // An API token also needs the ability behind the permission.
+    let ability = permission.ability();
+    match current_ability_check(ability) {
+        AbilityCheck::Allowed => true,
+        AbilityCheck::Denied => false,
+        AbilityCheck::Gated => {
+            record_gated(
+                ability,
+                GateCheck::Project {
+                    project_id: last_project(),
+                    permission: permission.name(),
+                },
+            );
+            false
+        }
+    }
+}
+
+/// The role check alone, without the request's token.
+pub fn role_allows(effective_role: &EffectiveProjectRole, permission: ProjectPermission) -> bool {
     match effective_role {
         EffectiveProjectRole::InstanceAdmin => true,
         EffectiveProjectRole::Member(role) => role_has_permission(role, permission),

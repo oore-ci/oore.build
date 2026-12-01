@@ -234,7 +234,7 @@ export function useCreateBuild() {
  */
 // TODO: drop the extension once @oore/client types target_commit_title.
 export type ChangelogPreview = BuildChangelogPreviewResponse & {
-  target_commit_title?: string
+  target_commit_title?: string | null
 }
 
 export function useBuildChangelogPreview(

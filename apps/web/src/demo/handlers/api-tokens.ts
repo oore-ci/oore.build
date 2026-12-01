@@ -93,6 +93,11 @@ export const apiTokenHandlers = [
           .optional(),
         project_ids: z.array(z.string()).optional(),
         service_account_id: z.string().optional(),
+        approval_abilities: z
+          .array(
+            z.enum(['build', 'release_operate', 'release_manage', 'manage']),
+          )
+          .optional(),
       })
       .parse(await request.json())
     const serviceAccount = body.service_account_id
@@ -127,6 +132,9 @@ export const apiTokenHandlers = [
       ...new Set(['read' as const, ...(body.abilities ?? ['read', 'build'])]),
     ]
     const projectIds = body.project_ids ?? []
+    const approvalAbilities = (body.approval_abilities ?? []).filter(
+      (ability) => abilities.includes(ability),
+    )
     const id = `token-demo-new-${Date.now()}`
     const createdAt = ago(0)
     demoState.apiTokens.unshift({
@@ -145,6 +153,7 @@ export const apiTokenHandlers = [
       is_revoked: false,
       abilities,
       abilities_chosen: true,
+      approval_abilities: approvalAbilities,
       project_ids: projectIds,
     })
     return HttpResponse.json({
@@ -155,6 +164,7 @@ export const apiTokenHandlers = [
       created_at: createdAt,
       expires_at: body.expires_at ?? null,
       abilities,
+      approval_abilities: approvalAbilities,
       project_ids: projectIds,
       token: `oore_demo_${crypto.randomUUID().replaceAll('-', '')}`,
     })

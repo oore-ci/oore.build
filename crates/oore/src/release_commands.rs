@@ -139,6 +139,11 @@ pub(crate) struct WriteArgs {
     #[arg(long)]
     reason: Option<String>,
 
+    /// When the token must ask a person first, wait for their answer
+    /// instead of exiting 2.
+    #[arg(long, default_value = "false")]
+    wait: bool,
+
     #[command(flatten)]
     connection: ApiConnectionArgs,
 
@@ -520,6 +525,7 @@ async fn act(
     write: WriteArgs,
 ) -> anyhow::Result<()> {
     let id = release_id.trim();
+    crate::approval_wait::wait_for_approval(write.wait);
     let api = Api::connect(&write.connection)?;
     let body = action_body(fraction, write.reason.as_deref());
     let path = format!("/v1/releases/{id}/{}", action.route);
@@ -639,6 +645,7 @@ async fn set_freeze(args: FreezeSetArgs) -> anyhow::Result<()> {
         args.write.yes,
         &format!("Freeze store releases for {scope}?"),
     )?;
+    crate::approval_wait::wait_for_approval(args.write.wait);
     let api = Api::connect(&args.write.connection)?;
     let saved = call(
         &api,
@@ -673,6 +680,7 @@ async fn clear_freeze(args: FreezeClearArgs) -> anyhow::Result<()> {
         );
     }
     confirm(args.write.yes, &format!("Lift release freeze {id}?"))?;
+    crate::approval_wait::wait_for_approval(args.write.wait);
     let api = Api::connect(&args.write.connection)?;
     call(
         &api,
@@ -731,6 +739,7 @@ fn find_environment<'a>(
 
 pub(crate) async fn promote(args: PromoteArgs) -> anyhow::Result<()> {
     let build_id = args.build_id.trim();
+    crate::approval_wait::wait_for_approval(args.write.wait);
     let api = Api::connect(&args.write.connection)?;
     let build = get(&api, api_url(&api, &["builds", build_id])?, "build lookup").await?;
     let project_id = build["build"]["project_id"]

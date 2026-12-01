@@ -412,6 +412,21 @@ pub const TOOLS: &[ToolSpec] = &[
             )
         },
     },
+    ToolSpec {
+        name: "get_approval_request",
+        title: "Get an approval request",
+        description: "Whether a call that waits for a person's approval was approved, denied or \
+                      expired, and once approved, the call's answer.",
+        kind: Kind::Read,
+        destructive: false,
+        idempotent: true,
+        schema: || {
+            object(
+                json!({"approval_request_id": {"type": "string", "description": "The id a tool returned while waiting for approval."}}),
+                &["approval_request_id"],
+            )
+        },
+    },
 ];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
@@ -532,6 +547,10 @@ fn output_schema(name: &str) -> Value {
             &["done", "status"],
         ),
         "cancel_build" => (json!({"build": build}), &[]),
+        "get_approval_request" => (
+            json!({"id": {"type": "string"}, "status": {"type": "string", "description": "pending, running, approved, failed, denied or expired."}, "result": {"type": "object"}, "next": {"type": "string"}}),
+            &["id", "status"],
+        ),
         "share_build_with_testers" => (
             json!({"share_id": {"type": "string"}, "group_name": {"type": "string"}, "recipients": {"type": "integer"}}),
             &[],
@@ -548,6 +567,8 @@ pub struct ToolError {
     pub code: String,
     pub status: Option<u16>,
     pub hint: Option<String>,
+    /// The call waits for a person's approval; not a failure.
+    pub approval: Option<Value>,
 }
 
 impl ToolError {
@@ -557,10 +578,14 @@ impl ToolError {
             code: "invalid_arguments".into(),
             status: None,
             hint: None,
+            approval: None,
         }
     }
 
     pub fn into_result(self) -> CallToolResult {
+        if let Some(approval) = self.approval {
+            return waiting_for_approval(&approval);
+        }
         let mut body = json!({"error": self.message, "code": self.code});
         if let Some(status) = self.status {
             body["status"] = json!(status);
@@ -587,11 +612,28 @@ impl From<ApiFailure> for ToolError {
             code: failure.code,
             status: Some(failure.status.as_u16()),
             hint,
+            approval: failure.approval,
         }
     }
 }
 
 type ToolResult = Result<Value, ToolError>;
+
+/// A call held for a person's approval, told to the agent plainly. Not an
+/// error: the call may still run once a person approves it.
+fn waiting_for_approval(approval: &Value) -> CallToolResult {
+    let id = approval.get("id").and_then(Value::as_str).unwrap_or("");
+    let mut text = format!("Waiting for a person to approve. Approval request {id}");
+    if let Some(url) = approval.get("url").and_then(Value::as_str) {
+        text.push_str(&format!(", {url}"));
+    }
+    text.push_str(". Ask again with get_approval_request.");
+    let body = json!({"waiting_for_approval": shape::approval(approval), "next": text});
+    CallToolResult::success(vec![
+        ContentBlock::text(text),
+        ContentBlock::text(body.to_string()),
+    ])
+}
 
 /// Arguments of one call.
 struct Args<'a>(&'a JsonObject);
@@ -681,12 +723,14 @@ async fn resolve_app(api: &ApiClient, value: &str) -> Result<Value, ToolError> {
             code: "not_found".into(),
             status: Some(404),
             hint: Some("Call list_apps to see the apps you can reach.".into()),
+            approval: None,
         }),
         _ => Err(ToolError {
             message: format!("More than one app is named {value:?}."),
             code: "ambiguous".into(),
             status: None,
             hint: Some("Pass the app ID from list_apps.".into()),
+            approval: None,
         }),
     }
 }
@@ -716,6 +760,7 @@ async fn resolve_pipeline(
                         code: "not_found".into(),
                         status: Some(404),
                         hint: Some("Call list_pipelines for the app.".into()),
+                        approval: None,
                     });
                 }
             }
@@ -730,6 +775,7 @@ async fn resolve_pipeline(
             code: "not_found".into(),
             status: Some(404),
             hint: Some("To find a pipeline by name, also pass app.".into()),
+            approval: None,
         });
     };
     let app_id = resolve_app_id(api, app).await?;
@@ -760,12 +806,14 @@ async fn resolve_pipeline(
             code: "not_found".into(),
             status: Some(404),
             hint: Some("Call list_pipelines to see the app's pipelines.".into()),
+            approval: None,
         }),
         _ => Err(ToolError {
             message: format!("More than one pipeline is named {value:?}."),
             code: "ambiguous".into(),
             status: None,
             hint: Some("Pass the pipeline ID from list_pipelines.".into()),
+            approval: None,
         }),
     }
 }
@@ -1109,6 +1157,25 @@ pub async fn call(
                 "recipients": recipients,
                 "sent_at": share.get("sent_at"),
             }))
+        }
+        "get_approval_request" => {
+            let found = api
+                .get(&format!(
+                    "/v1/approval-requests/{}",
+                    enc(&args.str("approval_request_id")?)
+                ))
+                .await?;
+            let mut out = shape::approval(&found);
+            let next = match found.get("status").and_then(Value::as_str) {
+                Some("pending") => "Still waiting for a person. Ask again in a minute or two.",
+                Some("running") => "Approved and running now. Ask again in a few seconds.",
+                Some("approved") => "Approved. result holds the call's answer.",
+                Some("failed") => "Approved, but the call could not run. result says why.",
+                Some("denied") => "A person said no. Do not send the call again unless asked.",
+                _ => "Nobody answered in time. Send the call again to ask again.",
+            };
+            out["next"] = json!(next);
+            Ok(out)
         }
         other => Err(ToolError::usage(format!("Unknown tool {other}"))),
     }

@@ -73,7 +73,8 @@ pub(crate) struct BuildRunArgs {
     rehearsal: bool,
 
     /// Follow the build to its result, like `oore build watch`, with the same
-    /// exit codes.
+    /// exit codes. When the token must ask a person first, also wait for
+    /// their answer instead of exiting 2.
     #[arg(long)]
     wait: bool,
 
@@ -238,6 +239,9 @@ impl Api {
     ) -> anyhow::Result<T> {
         let response = self.execute(request).await?;
         let status = response.status();
+        if status == reqwest::StatusCode::ACCEPTED {
+            return self.settle_accepted(response, what).await;
+        }
         if status.is_success() {
             return response
                 .json()
@@ -245,6 +249,28 @@ impl Api {
                 .with_context(|| format!("failed to parse the {what} response"));
         }
         Err(api_failure(response, what).await.into())
+    }
+
+    /// A 202 answer: an approval request ("ask a person first") waits for a
+    /// person, or exits 2; anything else is parsed as usual.
+    async fn settle_accepted<T: serde::de::DeserializeOwned>(
+        &self,
+        response: reqwest::Response,
+        what: &str,
+    ) -> anyhow::Result<T> {
+        let text = response
+            .text()
+            .await
+            .with_context(|| format!("failed to read the {what} response"))?;
+        let (status, text) = match crate::approval_wait::pending_approval(202, &text) {
+            Some(approval) => crate::approval_wait::settle(self, approval).await?,
+            None => (202, text),
+        };
+        if (200..300).contains(&status) {
+            return serde_json::from_str(&text)
+                .with_context(|| format!("failed to parse the {what} response"));
+        }
+        Err(CliError::from_api(status, what, &text).into())
     }
 
     /// Like `send`, but `None` when the daemon answers 404 or 405, for an
@@ -256,6 +282,9 @@ impl Api {
     ) -> anyhow::Result<Option<T>> {
         let response = self.execute(request).await?;
         let status = response.status();
+        if status == reqwest::StatusCode::ACCEPTED {
+            return self.settle_accepted(response, what).await.map(Some);
+        }
         if status.is_success() {
             return response
                 .json()
@@ -365,6 +394,7 @@ fn create_build_request(args: &BuildRunArgs) -> anyhow::Result<CreateBuildReques
 
 pub(crate) async fn handle_build_run(args: BuildRunArgs) -> anyhow::Result<()> {
     let mut request = create_build_request(&args)?;
+    crate::approval_wait::wait_for_approval(args.wait);
     let api = Api::connect(&args.connection)?;
     // Builds are created under the pipeline's project.
     let pipeline = crate::project_commands::resolve_pipeline(

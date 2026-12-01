@@ -37,6 +37,7 @@ use tokio::net::{TcpListener, UnixStream};
 
 mod admin_api;
 mod api_command;
+mod approval_wait;
 mod build_commands;
 mod build_logs;
 mod cli_contract;

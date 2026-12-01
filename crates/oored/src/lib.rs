@@ -5,6 +5,7 @@ pub mod app_store_connect;
 pub mod app_store_connect_keys;
 pub mod app_store_publish;
 pub mod apple_api;
+pub mod approval_requests;
 pub mod artifact_install;
 pub mod artifact_sizes;
 pub mod artifact_tokens;
@@ -166,6 +167,9 @@ pub struct AppState {
     pub release_store: Arc<dyn releases::ReleaseStoreClient>,
     /// Rate limits on sign-in from another device.
     pub device_login: device_login::DeviceLoginLimiter,
+    /// The finished API router, for running an approved call through every
+    /// layer (`approval_requests`). Set once the router is built.
+    pub api_router: std::sync::OnceLock<Router>,
 }
 
 // ── Constants ────────────────────────────────────────────────────
@@ -2501,6 +2505,7 @@ pub async fn build_router_with_recovery(
             Arc::new(release_store),
         )),
         device_login: device_login::DeviceLoginLimiter::default(),
+        api_router: std::sync::OnceLock::new(),
     });
 
     // Start background tasks (lease timeout, build timeout, heartbeat monitor)
@@ -3052,6 +3057,22 @@ pub async fn build_router_with_recovery(
             "/v1/projects/{project_id}/builds/changelog-preview",
             get(builds::preview_build_changelog),
         )
+        .route(
+            "/v1/approval-requests",
+            get(approval_requests::list_approval_requests),
+        )
+        .route(
+            "/v1/approval-requests/{approval_request_id}",
+            get(approval_requests::get_approval_request),
+        )
+        .route(
+            "/v1/approval-requests/{approval_request_id}/approve",
+            post(approval_requests::approve_approval_request),
+        )
+        .route(
+            "/v1/approval-requests/{approval_request_id}/deny",
+            post(approval_requests::deny_approval_request),
+        )
         .route("/v1/builds", get(builds::list_builds))
         .route("/v1/builds/actors", get(builds::list_build_actors))
         .route(
@@ -3385,6 +3406,11 @@ pub async fn build_router_with_recovery(
                 .put(retention::update_project_retention)
                 .delete(retention::delete_project_retention),
         )
+        // Inside the auth scope: hold calls that wait for a person.
+        .layer(axum_mw::from_fn_with_state(
+            shared_state.clone(),
+            approval_requests::hold_gated_calls,
+        ))
         .layer(axum_mw::from_fn_with_state(
             shared_state.clone(),
             extractors::scope_request_auth,
@@ -3406,6 +3432,8 @@ pub async fn build_router_with_recovery(
         // Request metrics middleware wraps all routes (including /metrics)
         .layer(axum_mw::from_fn(observability::track_http_metrics));
 
+    // An approved call runs through every layer above, like an MCP tool.
+    let _ = shared_state.api_router.set(router.clone());
     // MCP goes last: its tools call the API through every layer above.
     Ok(mcp::mount(router, shared_state))
 }

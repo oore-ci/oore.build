@@ -113,15 +113,106 @@ impl SessionInfo {
 // Code outside a request (background jobs) has no grant and is unaffected.
 
 #[derive(Debug, Clone)]
-struct RequestGrant(Option<Arc<TokenGrant>>);
+struct RequestGrant {
+    grant: Option<Arc<TokenGrant>>,
+    gate: Arc<RequestGate>,
+}
 
 tokio::task_local! {
     static REQUEST_GRANT: RequestGrant;
 }
 
-/// Run `fut` with `grant` as the current request's token grant.
+// ── "Ask a person first" (T7) ───────────────────────────────────
+//
+// A token may mark abilities as needing a person's approval. The permission
+// helpers ask `current_ability_check`; for a gated ability on a mutating
+// request it answers `Gated`, the helper records what a person would need
+// to approve the call (`GateCheck`) and refuses. The approval layer
+// (`approval_requests::hold_gated_calls`) then keeps the request and answers
+// 202 instead of the refusal.
+
+/// What a person needs to hold to approve a gated call: the check the
+/// token was stopped at, made again with the person's own role.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GateCheck {
+    /// A permission on one app. `project_id` is the app the request
+    /// resolved last; without one only the owner or an admin may approve.
+    Project {
+        project_id: Option<String>,
+        permission: String,
+    },
+    /// An instance-level permission (`rbac`).
+    Instance { resource: String, action: String },
+    /// One of these instance roles (`AuthUser::require_role`).
+    Role { roles: Vec<String> },
+}
+
+/// A permission check that stopped at a gated ability.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GatedCall {
+    pub ability: Ability,
+    pub check: GateCheck,
+}
+
+/// Per-request state for approval gates.
+#[derive(Debug, Default)]
+pub struct RequestGate {
+    /// Whether gated abilities stop the request: a mutating request signed
+    /// in with a token that has gates, and not an approved replay.
+    enforce: bool,
+    gated: std::sync::Mutex<Option<GatedCall>>,
+    last_project: std::sync::Mutex<Option<String>>,
+}
+
+impl RequestGate {
+    pub fn new(enforce: bool) -> Self {
+        Self {
+            enforce,
+            ..Self::default()
+        }
+    }
+
+    pub fn enforced(&self) -> bool {
+        self.enforce
+    }
+
+    /// The first gated check this request stopped at, if any.
+    pub fn gated(&self) -> Option<GatedCall> {
+        self.gated.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn record(&self, ability: Ability, check: GateCheck) {
+        if let Ok(mut gated) = self.gated.lock()
+            && gated.is_none()
+        {
+            *gated = Some(GatedCall { ability, check });
+        }
+    }
+}
+
+/// The answer of an ability check inside a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbilityCheck {
+    Allowed,
+    Denied,
+    /// The token holds the ability but must ask a person first.
+    Gated,
+}
+
+/// Run `fut` with `grant` as the current request's token grant. Gates are
+/// not enforced; see [`scope_request`].
 pub async fn scope_request_grant<F: Future>(grant: Option<Arc<TokenGrant>>, fut: F) -> F::Output {
-    REQUEST_GRANT.scope(RequestGrant(grant), fut).await
+    scope_request(grant, Arc::new(RequestGate::default()), fut).await
+}
+
+/// Run `fut` as a request with `grant` and its approval gate state.
+pub async fn scope_request<F: Future>(
+    grant: Option<Arc<TokenGrant>>,
+    gate: Arc<RequestGate>,
+    fut: F,
+) -> F::Output {
+    REQUEST_GRANT.scope(RequestGrant { grant, gate }, fut).await
 }
 
 /// Whether the caller runs inside a request scope set by the auth layer.
@@ -131,10 +222,59 @@ pub fn in_request_scope() -> bool {
 
 /// The token grant of the request being served, if it used an API token.
 pub fn current_grant() -> Option<Arc<TokenGrant>> {
-    REQUEST_GRANT.try_with(|g| g.0.clone()).ok().flatten()
+    REQUEST_GRANT.try_with(|g| g.grant.clone()).ok().flatten()
+}
+
+/// The approval gate state of the request being served.
+pub fn current_gate() -> Option<Arc<RequestGate>> {
+    REQUEST_GRANT.try_with(|g| g.gate.clone()).ok()
+}
+
+/// Check `ability` for `grant` against the current request's gates.
+pub fn ability_check(grant: Option<&TokenGrant>, ability: Ability) -> AbilityCheck {
+    let Some(grant) = grant else {
+        return AbilityCheck::Allowed;
+    };
+    if !grant.has_ability(ability) {
+        return AbilityCheck::Denied;
+    }
+    if grant.approval_abilities.contains(&ability) && current_gate().is_some_and(|g| g.enforce) {
+        return AbilityCheck::Gated;
+    }
+    AbilityCheck::Allowed
+}
+
+/// Check `ability` for the current request's token.
+pub fn current_ability_check(ability: Ability) -> AbilityCheck {
+    ability_check(current_grant().as_deref(), ability)
+}
+
+/// Record that the current request stopped at a gated `ability`.
+pub fn record_gated(ability: Ability, check: GateCheck) {
+    if let Some(gate) = current_gate() {
+        gate.record(ability, check);
+    }
+}
+
+/// Remember the app the current request resolved a role on, so a gated
+/// project permission knows which app a person must be able to act on.
+pub fn note_project(project_id: &str) {
+    if let Some(gate) = current_gate()
+        && gate.enforce
+        && let Ok(mut last) = gate.last_project.lock()
+    {
+        *last = Some(project_id.to_string());
+    }
+}
+
+/// The app the current request resolved a role on last.
+pub fn last_project() -> Option<String> {
+    current_gate().and_then(|g| g.last_project.lock().ok().and_then(|p| p.clone()))
 }
 
 /// Whether the current request may use `ability`. True outside API tokens.
+/// A gated ability counts as held; permission helpers use
+/// [`current_ability_check`] so gates apply.
 pub fn current_has_ability(ability: Ability) -> bool {
     current_grant().is_none_or(|grant| grant.has_ability(ability))
 }

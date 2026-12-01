@@ -302,6 +302,21 @@ async fn send_to_users(
     Ok(())
 }
 
+/// Push `message` to every browser these people subscribed, and wait.
+pub async fn push_now(
+    pool: &SqlitePool,
+    encryption_key: &[u8],
+    user_ids: &[String],
+    message: &PushMessage,
+) {
+    if user_ids.is_empty() {
+        return;
+    }
+    if let Err(error) = send_to_users(pool, encryption_key, user_ids, message).await {
+        warn!(%error, "failed to send web push notifications");
+    }
+}
+
 /// Push `message` to every browser these people subscribed, in the
 /// background.
 pub fn push_to_users(state: &AppState, user_ids: &[String], message: &PushMessage) {

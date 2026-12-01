@@ -797,6 +797,298 @@
         ]
       }
     },
+    "/v1/approval-requests": {
+      "get": {
+        "tags": [
+          "Approval Requests"
+        ],
+        "summary": "List approval requests",
+        "description": "Waiting requests first, then the newest. An API token sees its own\nrequests; a person sees requests on their own tokens and on apps they\nare a member of, and the owner and admins see every request.",
+        "operationId": "list_approval_requests",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "description": "pending, running, approved, failed, denied, expired or all",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size (1-100, default 50)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Page offset",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Approval requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListApprovalRequestsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/approval-requests/{approval_request_id}": {
+      "get": {
+        "tags": [
+          "Approval Requests"
+        ],
+        "summary": "Get an approval request",
+        "description": "Pending, running, approved (with the call's answer in `result`),\nfailed, denied or expired. The token that asked may read it.",
+        "operationId": "get_approval_request",
+        "parameters": [
+          {
+            "name": "approval_request_id",
+            "in": "path",
+            "description": "Approval request ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Approval request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalRequest"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/approval-requests/{approval_request_id}/approve": {
+      "post": {
+        "tags": [
+          "Approval Requests"
+        ],
+        "summary": "Approve an approval request",
+        "description": "Runs the call once, as the token that asked, and keeps its answer.\nOnly a signed-in person who could make the call themselves may\napprove; API tokens cannot.",
+        "operationId": "approve_approval_request",
+        "parameters": [
+          {
+            "name": "approval_request_id",
+            "in": "path",
+            "description": "Approval request ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Approved; the call ran and `result` holds its answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalRequest"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API token, or a person without the right to make the call",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No longer pending, or the token was revoked or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/approval-requests/{approval_request_id}/deny": {
+      "post": {
+        "tags": [
+          "Approval Requests"
+        ],
+        "summary": "Deny an approval request",
+        "description": "The call never runs. A person who could approve it, or the owner of\nthe token that asked, may deny it.",
+        "operationId": "deny_approval_request",
+        "parameters": [
+          {
+            "name": "approval_request_id",
+            "in": "path",
+            "description": "Approval request ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalRequest"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed to decide",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No longer pending",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/v1/artifact-tokens/{token_id}": {
       "delete": {
         "tags": [
@@ -18716,6 +19008,13 @@
             "type": "boolean",
             "description": "Whether `abilities` was chosen when the token was made, rather than\nimplied by its role."
           },
+          "approval_abilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "Abilities whose calls wait for a person to approve them."
+          },
           "created_at": {
             "type": "integer",
             "format": "int64"
@@ -19074,6 +19373,143 @@
         },
         "additionalProperties": false
       },
+      "ApprovalRequest": {
+        "type": "object",
+        "description": "A call an API token made that waits for a person to approve it (\"ask a\nperson first\"). A gated call answers 202 with this.",
+        "required": [
+          "id",
+          "status",
+          "ability",
+          "method",
+          "path",
+          "summary",
+          "token_id",
+          "token_name",
+          "requested_by_email",
+          "created_at",
+          "expires_at"
+        ],
+        "properties": {
+          "ability": {
+            "$ref": "#/components/schemas/TokenAbility",
+            "description": "The ability the call needs."
+          },
+          "can_decide": {
+            "type": "boolean",
+            "description": "Whether the caller may approve or deny it."
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "decided_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "decided_by_email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "Path and query of the call."
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "request_body": {
+            "description": "The JSON body of the call, with secret-looking values hidden."
+          },
+          "requested_by_email": {
+            "type": "string",
+            "description": "Email of the person who owns the token."
+          },
+          "result": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ApprovalRequestResult"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ApprovalRequestStatus"
+          },
+          "summary": {
+            "type": "string",
+            "description": "What the call does, in a few words."
+          },
+          "token_id": {
+            "type": "string"
+          },
+          "token_name": {
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The page in Oore where a person approves or denies it, when the\ninstance has a public web address."
+          }
+        }
+      },
+      "ApprovalRequestResult": {
+        "type": "object",
+        "description": "The answer of an approved call, as the API gave it.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "body": {
+            "description": "The JSON body it answered with, when it was JSON."
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The HTTP status the call answered with.",
+            "minimum": 0
+          }
+        }
+      },
+      "ApprovalRequestStatus": {
+        "type": "string",
+        "description": "Where an approval request stands.",
+        "enum": [
+          "pending",
+          "running",
+          "approved",
+          "failed",
+          "denied",
+          "expired"
+        ]
+      },
       "ApproveDeviceLoginRequest": {
         "type": "object",
         "properties": {
@@ -19086,6 +19522,16 @@
               "$ref": "#/components/schemas/TokenAbility"
             },
             "description": "What the token may do. Leave out for `read` and `build`. `read` is\nalways included."
+          },
+          "approval_abilities": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "Abilities whose calls wait for a person to approve them (\"ask a\nperson first\"): any of `build`, `release_operate`, `release_manage`\nand `manage` the token holds."
           },
           "expires_at": {
             "type": [
@@ -21483,6 +21929,16 @@
             },
             "description": "What the token may do. Leave out for `read` and `build`. `read` is\nalways included."
           },
+          "approval_abilities": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "Abilities whose calls wait for a person to approve them (\"ask a\nperson first\"): any of `build`, `release_operate`, `release_manage`\nand `manage` the token holds. A token made with a token keeps that\ntoken's list."
+          },
           "expires_at": {
             "type": [
               "integer",
@@ -21533,6 +21989,13 @@
               "$ref": "#/components/schemas/TokenAbility"
             },
             "description": "Abilities the token holds."
+          },
+          "approval_abilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "Abilities whose calls wait for a person to approve them."
           },
           "created_at": {
             "type": "integer",
@@ -24509,6 +24972,25 @@
             "items": {
               "$ref": "#/components/schemas/AppStoreConnectKeySummary"
             }
+          }
+        }
+      },
+      "ListApprovalRequestsResponse": {
+        "type": "object",
+        "required": [
+          "approval_requests",
+          "total"
+        ],
+        "properties": {
+          "approval_requests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApprovalRequest"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -32683,6 +33165,10 @@
     {
       "name": "API Tokens",
       "description": "API token management — create, list, and revoke tokens for programmatic access."
+    },
+    {
+      "name": "Approval Requests",
+      "description": "Calls that wait for a person (\"ask a person first\"). A token can mark abilities with `approval_abilities`. A POST, PUT, PATCH or DELETE that needs one of them does not run: it answers 202 with an `ApprovalRequest` and a `Location` header. After a person approves it, the call runs once as the token and its answer is kept on the request."
     },
     {
       "name": "Webhooks",

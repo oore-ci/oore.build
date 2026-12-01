@@ -113,6 +113,7 @@ const createTokenSchema = z
     role: z.string().min(1, 'Role is required'),
     expiry: z.string(),
     abilities: z.array(z.enum(TOKEN_ABILITY_VALUES)),
+    approvalAbilities: z.array(z.enum(TOKEN_ABILITY_VALUES)),
     appScope: z.enum(['all', 'chosen']),
     projectIds: z.array(z.string()),
     actsAs: z.string(),
@@ -179,6 +180,7 @@ function CreateTokenDialog({
       role: defaultRole,
       expiry: '90',
       abilities: DEFAULT_TOKEN_ABILITIES,
+      approvalAbilities: [],
       appScope: 'all',
       projectIds: [],
       actsAs: serviceAccountId ?? ACTS_AS_ME,
@@ -206,6 +208,10 @@ function CreateTokenDialog({
       )
     }
   }, [availableRoles, chosenRole, form])
+  const approvalAbilities = useWatch({
+    control: form.control,
+    name: 'approvalAbilities',
+  })
 
   function handleClose(nextOpen: boolean) {
     if (!nextOpen) {
@@ -226,6 +232,10 @@ function CreateTokenDialog({
         role: values.role,
         expires_at: expiresAt,
         abilities: values.abilities,
+        // Only abilities the token holds can ask first.
+        approval_abilities: values.approvalAbilities.filter((ability) =>
+          values.abilities.includes(ability),
+        ),
         project_ids: values.appScope === 'chosen' ? values.projectIds : [],
         service_account_id:
           values.actsAs === ACTS_AS_ME ? undefined : values.actsAs,
@@ -383,10 +393,15 @@ function CreateTokenDialog({
                   <TokenAbilitiesPicker
                     value={field.value}
                     onChange={field.onChange}
+                    askFirst={approvalAbilities}
+                    onAskFirstChange={(next) =>
+                      form.setValue('approvalAbilities', next)
+                    }
                   />
                   <FormDescription>
                     The token can never do more than its role and your own
-                    access allow.
+                    access allow. With Ask a person first, its calls wait until
+                    someone approves them.
                   </FormDescription>
                 </FormItem>
               )}

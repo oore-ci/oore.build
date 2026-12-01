@@ -17,6 +17,26 @@ fn pick(source: &Value, fields: &[&str]) -> Map<String, Value> {
     out
 }
 
+/// An approval request: what waits, where to approve it, and once decided
+/// the answer of the call.
+pub fn approval(request: &Value) -> Value {
+    Value::Object(pick(
+        request,
+        &[
+            "id",
+            "status",
+            "summary",
+            "ability",
+            "method",
+            "path",
+            "url",
+            "expires_at",
+            "decided_by_email",
+            "result",
+        ],
+    ))
+}
+
 pub fn is_terminal(status: &str) -> bool {
     matches!(
         status,

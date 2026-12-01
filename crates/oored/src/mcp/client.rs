@@ -48,6 +48,9 @@ pub struct ApiFailure {
     /// Whether the body was an Oore API error. A bare 404 without one means
     /// the route does not exist on this daemon.
     pub from_api: bool,
+    /// The call waits for a person: the API answered 202 with this
+    /// approval request ("ask a person first").
+    pub approval: Option<Value>,
 }
 
 impl ApiFailure {
@@ -58,6 +61,7 @@ impl ApiFailure {
             message: message.into(),
             hint: None,
             from_api: false,
+            approval: None,
         }
     }
 
@@ -137,6 +141,7 @@ impl ApiClient {
                     message: "idempotency_key must be printable ASCII".to_string(),
                     hint: None,
                     from_api: false,
+                    approval: None,
                 })?;
                 headers.insert(HeaderName::from_static("idempotency-key"), value);
             }
@@ -169,6 +174,20 @@ impl ApiClient {
             .await
             .map_err(|_| ApiFailure::internal("The API answer was too large to read."))?;
 
+        if status == StatusCode::ACCEPTED
+            && let Ok(body) = serde_json::from_slice::<Value>(&bytes)
+            && body.get("token_id").is_some()
+            && body.get("ability").is_some()
+        {
+            return Err(ApiFailure {
+                status,
+                code: "approval_required".to_string(),
+                message: "Waiting for a person to approve this call".to_string(),
+                hint: None,
+                from_api: true,
+                approval: Some(body),
+            });
+        }
         if status.is_success() {
             if bytes.is_empty() {
                 return Ok(Value::Null);
@@ -198,6 +217,7 @@ impl ApiClient {
                     .to_string()
             }),
             hint: field("hint").or_else(|| field("details")),
+            approval: None,
         })
     }
 }

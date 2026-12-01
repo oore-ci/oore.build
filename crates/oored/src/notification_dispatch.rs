@@ -53,6 +53,9 @@ const SLACK_API_TIMEOUT: Duration = Duration::from_secs(15);
 const SIGNING_EXPIRY_SCAN_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const SIGNING_CATEGORY: &str = "signing";
 const SIGNING_EXPIRING_EVENT: &str = "signing_expiring";
+/// An API token's call waits for a person ("ask a person first").
+const APPROVAL_CATEGORY: &str = "approval";
+const APPROVAL_REQUESTED_EVENT: &str = "approval_requested";
 
 fn notification_addresses_allowed(host: &str, addresses: &[std::net::SocketAddr]) -> bool {
     !addresses.is_empty()
@@ -404,6 +407,111 @@ pub async fn dispatch_build_feedback(
         tokio::spawn(deliver(pool.clone(), encryption_key.into(), deliveries));
     }
     Ok(())
+}
+
+/// Notify channels that an agent's call waits for a person's approval.
+pub async fn dispatch_approval_requested(
+    pool: &SqlitePool,
+    encryption_key: &[u8],
+    approval: &oore_contract::ApprovalRequest,
+) -> anyhow::Result<()> {
+    let notification = Notification {
+        event_type: APPROVAL_REQUESTED_EVENT.to_string(),
+        category: APPROVAL_CATEGORY.to_string(),
+        project_id: approval.project_id.clone(),
+        build_id: None,
+        runner_id: None,
+        release_id: None,
+        actor_email: None,
+        actor_login: None,
+        payload: approval_notification_payload(approval),
+    };
+    let deliveries = enqueue(pool, &notification).await?;
+    deliver(pool.clone(), encryption_key.into(), deliveries).await;
+    Ok(())
+}
+
+/// The webhook payload of an approval request.
+pub(crate) fn approval_notification_payload(
+    approval: &oore_contract::ApprovalRequest,
+) -> serde_json::Value {
+    serde_json::json!({
+        "event": "approval.requested",
+        "project_id": approval.project_id,
+        "project_name": approval.project_name,
+        "approval_request": {
+            "id": approval.id,
+            "summary": approval.summary,
+            "ability": approval.ability.as_str(),
+            "method": approval.method,
+            "path": approval.path,
+            "token_id": approval.token_id,
+            "token_name": approval.token_name,
+            "requested_by_email": approval.requested_by_email,
+            "expires_at": approval.expires_at,
+            "web_path": format!("/approvals/{}", approval.id),
+        },
+        "timestamp": approval.created_at,
+    })
+}
+
+/// "An agent is waiting for approval: Raise a store release (FlutterShop, via token ci-agent)".
+fn approval_summary(payload: &serde_json::Value, bold: &str, escape: fn(&str) -> String) -> String {
+    let approval = &payload["approval_request"];
+    let mut detail = Vec::new();
+    if let Some(project) = payload["project_name"].as_str() {
+        detail.push(escape(project));
+    }
+    detail.push(format!(
+        "via token {}",
+        escape(approval["token_name"].as_str().unwrap_or("unknown"))
+    ));
+    format!(
+        "{bold}An agent is waiting for approval{bold}: {} ({})",
+        escape(approval["summary"].as_str().unwrap_or("a call")),
+        detail.join(", ")
+    )
+}
+
+fn approval_mattermost_payload(
+    payload: &serde_json::Value,
+    link: Option<&str>,
+) -> serde_json::Value {
+    let mut text = format!(
+        ":raising_hand: {}",
+        approval_summary(payload, "**", |value| value.to_string())
+    );
+    if let Some(link) = link {
+        text.push_str(&format!(" [Review it]({link})"));
+    }
+    serde_json::json!({
+        "text": text,
+        "username": "Oore CI",
+        "icon_url": "https://static.oore.build/logo-avatar-192.png",
+    })
+}
+
+fn approval_email_html(payload: &serde_json::Value, link: Option<&str>) -> (String, String) {
+    let subject = approval_summary(payload, "", |value| value.to_string());
+    let summary = html_escape(&subject);
+    let button = link.map_or_default(|link| {
+        format!(
+            r#"<p><a href="{}" style="display: inline-block; background: #111827; color: white; padding: 8px 16px; border-radius: 6px; text-decoration: none;">Review it</a></p>"#,
+            html_escape(link)
+        )
+    });
+    let html = format!(
+        r#"<!DOCTYPE html>
+<html><body style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 600px; margin: 0 auto;">
+<div style="padding: 24px; border: 1px solid #e5e7eb; border-radius: 8px;">
+  <p><strong>{summary}</strong></p>
+  <p>It runs only after someone who could do it themselves approves it. It expires in 24 hours.</p>
+  {button}
+</div>
+<p style="color: #9ca3af; font-size: 12px; text-align: center; margin-top: 16px;">Sent by Oore CI</p>
+</body></html>"#
+    );
+    (subject, html)
 }
 
 /// Record a reminder for each certificate or profile that reached 30 days,
@@ -905,6 +1013,7 @@ async fn send(
                     "runner" => runner_email_html(payload),
                     "release" => release_email_html(payload),
                     SIGNING_CATEGORY => signing_email_html(payload, link),
+                    APPROVAL_CATEGORY => approval_email_html(payload, link),
                     FEEDBACK_CATEGORY => feedback_email_html(payload, link),
                     _ => build_email_html(payload),
                 },
@@ -927,6 +1036,7 @@ async fn send(
                 "runner" => runner_mattermost_payload(payload),
                 "release" => release_mattermost_payload(payload),
                 SIGNING_CATEGORY => signing_mattermost_payload(payload, link),
+                APPROVAL_CATEGORY => approval_mattermost_payload(payload, link),
                 FEEDBACK_CATEGORY => feedback_mattermost_payload(payload),
                 _ => build_mattermost_payload(payload),
             };
@@ -964,6 +1074,11 @@ fn event_filter_matches(filter_json: Option<&str>, event_type: &str) -> bool {
 /// no public URL is configured.
 fn notification_link(public_url: Option<&str>, notification: &Notification) -> Option<String> {
     let base = public_url?.trim_end_matches('/');
+    if notification.category == APPROVAL_CATEGORY {
+        return notification.payload["approval_request"]["web_path"]
+            .as_str()
+            .map(|path| format!("{base}{path}"));
+    }
     if notification.category == SIGNING_CATEGORY {
         return notification.payload["signing"]["path"]
             .as_str()
@@ -1386,6 +1501,14 @@ fn slack_message(
     let mut body = None;
     let (mut headline, context, button) = match category {
         "runner" => (runner_summary(payload, "*"), Vec::new(), None),
+        APPROVAL_CATEGORY => (
+            format!(
+                ":raising_hand: {}",
+                approval_summary(payload, "*", slack_escape)
+            ),
+            vec!["It runs only after someone who could do it themselves approves it.".to_string()],
+            Some("Review it"),
+        ),
         SIGNING_CATEGORY => (
             signing_summary(payload, "*", slack_escape),
             vec![signing_advice(payload).to_string()],

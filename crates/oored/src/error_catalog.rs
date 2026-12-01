@@ -381,6 +381,36 @@ pub(crate) const CATALOG: &[CodeAdvice] = &[
         false,
         "The code was already approved, denied or expired. Ask for a new code on the device.",
     ),
+    advice(
+        "approval_request_not_pending",
+        false,
+        "Someone already approved or denied it, or it expired. Read it with GET /v1/approval-requests/{id}; ask again with a new call if needed.",
+    ),
+    advice(
+        "approval_needs_person",
+        false,
+        "Approve or deny it while signed in to Oore as a person, in the web app or from the notification link.",
+    ),
+    advice(
+        "approval_not_allowed",
+        false,
+        "Only someone who could make this call themselves may approve it. Ask an app maintainer or an instance admin.",
+    ),
+    advice(
+        "approval_token_invalid",
+        false,
+        "The token that asked was revoked or expired, so the call did not run. Make a new token and send the call again.",
+    ),
+    advice(
+        "approval_request_too_large",
+        false,
+        "This call needs a person's approval, and bodies over 1 MB cannot be kept for it. Use a token without \"ask a person first\" for this ability, or send a smaller body.",
+    ),
+    advice(
+        "invalid_approval_abilities",
+        false,
+        "\"Ask a person first\" works for build, release_operate, release_manage and manage, and only for abilities the token holds.",
+    ),
 ];
 
 pub(crate) fn advice_for(code: &str) -> Option<&'static CodeAdvice> {

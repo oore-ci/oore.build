@@ -370,3 +370,59 @@ async fn build_tools_go_through_the_api_checks() {
             .contains("invalid_arguments")
     );
 }
+
+#[tokio::test]
+async fn a_call_that_waits_for_a_person_says_so() {
+    let d = daemon().await;
+    enable(&d.pool).await;
+    sqlx::query(
+        "INSERT INTO builds (id, project_id, pipeline_id, build_number, status, trigger_type, \
+           queued_at, created_at, updated_at) \
+         VALUES ('b3', 'p1', 'pl1', 13, 'running', 'manual', 0, 0, 0)",
+    )
+    .execute(&d.pool)
+    .await
+    .unwrap();
+    let created: Value = reqwest::Client::new()
+        .post(format!("{}/v1/api-tokens", d.base))
+        .bearer_auth(&d.dev)
+        .json(&json!({"name": "agent", "role": "developer", "abilities": ["build"], "approval_abilities": ["build"]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = created["token"].as_str().unwrap();
+
+    let waiting = call(&d, token, "cancel_build", json!({"build_id": "b3"})).await;
+    assert_ne!(waiting["isError"], true, "{waiting}");
+    let text = waiting["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("Waiting for a person to approve. Approval request "),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("Ask again with get_approval_request."),
+        "{text}"
+    );
+    let status: String = sqlx::query_scalar("SELECT status FROM builds WHERE id = 'b3'")
+        .fetch_one(&d.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "running");
+
+    let id: String = sqlx::query_scalar("SELECT id FROM approval_requests")
+        .fetch_one(&d.pool)
+        .await
+        .unwrap();
+    let read = call(
+        &d,
+        token,
+        "get_approval_request",
+        json!({"approval_request_id": id}),
+    )
+    .await;
+    assert_eq!(read["structuredContent"]["status"], "pending", "{read}");
+    assert_eq!(read["structuredContent"]["summary"], "Cancel a build");
+}

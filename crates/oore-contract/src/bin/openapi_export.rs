@@ -284,6 +284,11 @@ use utoipa::{
         operations::list_api_tokens,
         operations::create_api_token,
         operations::revoke_api_token,
+        // ── Approval Requests ──
+        operations::list_approval_requests,
+        operations::get_approval_request,
+        operations::approve_approval_request,
+        operations::deny_approval_request,
         // ── Runners ──
         operations::register_runner,
         operations::list_runners,
@@ -867,6 +872,11 @@ use utoipa::{
         oore_contract::DeviceLoginStatus,
         oore_contract::DeviceLoginRequestSummary,
         oore_contract::ApproveDeviceLoginRequest,
+        // Approval Requests
+        oore_contract::ApprovalRequestStatus,
+        oore_contract::ApprovalRequestResult,
+        oore_contract::ApprovalRequest,
+        oore_contract::ListApprovalRequestsResponse,
         operations::ReadinessResponse,
     )),
     tags(
@@ -895,6 +905,7 @@ use utoipa::{
         (name = "Notification Channels", description = "Outbound notification channel configuration — webhook, Mattermost."),
         (name = "Audit Logs", description = "Read-only audit trail of all user and system actions."),
         (name = "API Tokens", description = "API token management — create, list, and revoke tokens for programmatic access."),
+        (name = "Approval Requests", description = "Calls that wait for a person (\"ask a person first\"). A token can mark abilities with `approval_abilities`. A POST, PUT, PATCH or DELETE that needs one of them does not run: it answers 202 with an `ApprovalRequest` and a `Location` header. After a person approves it, the call runs once as the token and its answer is kept on the request."),
         (name = "Webhooks", description = "Incoming webhook receivers for GitHub and GitLab."),
         (name = "System", description = "Daemon runtime and metrics."),
         (name = "Testers", description = "Getting builds to testers: latest-build install links, tester groups, sends, installs, feedback, device registration and browser push."),
@@ -5304,6 +5315,78 @@ mod operations {
         )
     )]
     pub(super) fn revoke_api_token() {}
+
+    // ── Approval Requests ──
+
+    /// List approval requests
+    ///
+    /// Waiting requests first, then the newest. An API token sees its own
+    /// requests; a person sees requests on their own tokens and on apps they
+    /// are a member of, and the owner and admins see every request.
+    #[utoipa::path(get, path = "/v1/approval-requests", tag = "Approval Requests",
+        params(
+            ("status" = Option<String>, Query, description = "pending, running, approved, failed, denied, expired or all"),
+            ("limit" = Option<i64>, Query, description = "Page size (1-100, default 50)"),
+            ("offset" = Option<i64>, Query, description = "Page offset"),
+        ),
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Approval requests", body = ListApprovalRequestsResponse),
+            (status = 400, description = "Invalid status", body = ApiError),
+            (status = 401, description = "Unauthorized", body = ApiError),
+        )
+    )]
+    pub(super) fn list_approval_requests() {}
+
+    /// Get an approval request
+    ///
+    /// Pending, running, approved (with the call's answer in `result`),
+    /// failed, denied or expired. The token that asked may read it.
+    #[utoipa::path(get, path = "/v1/approval-requests/{approval_request_id}", tag = "Approval Requests",
+        params(("approval_request_id" = String, Path, description = "Approval request ID")),
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Approval request", body = ApprovalRequest),
+            (status = 401, description = "Unauthorized", body = ApiError),
+            (status = 404, description = "Not found", body = ApiError),
+        )
+    )]
+    pub(super) fn get_approval_request() {}
+
+    /// Approve an approval request
+    ///
+    /// Runs the call once, as the token that asked, and keeps its answer.
+    /// Only a signed-in person who could make the call themselves may
+    /// approve; API tokens cannot.
+    #[utoipa::path(post, path = "/v1/approval-requests/{approval_request_id}/approve", tag = "Approval Requests",
+        params(("approval_request_id" = String, Path, description = "Approval request ID")),
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Approved; the call ran and `result` holds its answer", body = ApprovalRequest),
+            (status = 401, description = "Unauthorized", body = ApiError),
+            (status = 403, description = "An API token, or a person without the right to make the call", body = ApiError),
+            (status = 404, description = "Not found", body = ApiError),
+            (status = 409, description = "No longer pending, or the token was revoked or expired", body = ApiError),
+        )
+    )]
+    pub(super) fn approve_approval_request() {}
+
+    /// Deny an approval request
+    ///
+    /// The call never runs. A person who could approve it, or the owner of
+    /// the token that asked, may deny it.
+    #[utoipa::path(post, path = "/v1/approval-requests/{approval_request_id}/deny", tag = "Approval Requests",
+        params(("approval_request_id" = String, Path, description = "Approval request ID")),
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Denied", body = ApprovalRequest),
+            (status = 401, description = "Unauthorized", body = ApiError),
+            (status = 403, description = "Not allowed to decide", body = ApiError),
+            (status = 404, description = "Not found", body = ApiError),
+            (status = 409, description = "No longer pending", body = ApiError),
+        )
+    )]
+    pub(super) fn deny_approval_request() {}
 
     // ── Notification Channels ──
 
