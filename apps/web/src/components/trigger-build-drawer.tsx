@@ -331,16 +331,6 @@ export function changelogPreview(markdown: string) {
   }
 }
 
-/** The newest commit title in drafted notes, which list newest first. */
-export function latestCommitTitle(markdown: string | undefined) {
-  const first = markdown?.split('\n')[0]?.trim()
-  if (!first?.startsWith('- ') || first.startsWith('- …')) return undefined
-  return first
-    .slice(2)
-    .replace(/ — [^—]*$/, '')
-    .replace(/\\(.)/g, '$1')
-}
-
 function DraftedChangelog({
   markdown,
   onEdit,
@@ -1093,9 +1083,8 @@ export default function TriggerBuildDrawer({
                       title={
                         commitSha?.trim()
                           ? undefined
-                          : latestCommitTitle(
-                              changelogPreviewQuery.data?.markdown,
-                            )
+                          : (changelogPreviewQuery.data?.target_commit_title ??
+                            undefined)
                       }
                       commit={changelogPreviewQuery.data?.target_commit}
                     />

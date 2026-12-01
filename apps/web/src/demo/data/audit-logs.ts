@@ -45,11 +45,12 @@ type Row = [
 
 /** Demo API tokens that show up in the log, matching `makeApiTokens`. */
 const TOKENS = {
+  'token-demo-svc-001': 'GitHub Actions',
   'token-demo-002': 'Release automation',
   'token-demo-003': 'Local CLI',
 } as const
 
-const { owner, admin, developer, qaViewer } = USER_IDS
+const { owner, admin, developer, qaViewer, deployBot } = USER_IDS
 
 const signIn = (secondsAgo: number, user: string, ip = '10.4.2.18'): Row => [
   secondsAgo,
@@ -122,6 +123,38 @@ const ROWS: Array<Row> = [
     { failed_checks: [], ready: true },
   ],
   signIn(9 * MINUTE, owner),
+  withToken(
+    started(
+      26 * MINUTE,
+      deployBot,
+      BUILD_IDS.running1,
+      PROJECT_IDS.flutterShop,
+      PIPELINE_IDS.shopAndroid,
+      142,
+    ),
+    'token-demo-svc-001',
+  ),
+  [
+    4 * DAY + 2 * HOUR,
+    admin,
+    'api_token_created',
+    'api_token',
+    'token-demo-svc-001',
+    {
+      name: 'GitHub Actions',
+      role: 'developer',
+      prefix: 'oore_gha7c02f',
+      service_account: deployBot,
+    },
+  ],
+  [
+    4 * DAY + 3 * HOUR,
+    admin,
+    'service_account_created',
+    'user',
+    deployBot,
+    { name: 'deploy-bot', role: 'developer' },
+  ],
   withToken(
     started(
       22 * MINUTE,

@@ -34,7 +34,10 @@ import PageHeader from '@/components/page-header'
 import { useDataTable } from '@/components/data-table'
 import { PageMeta } from '@/lib/seo'
 import { GrantProjectAccessDialog } from './-grant-project-access-dialog'
-import { InviteUserAction } from './-invite-user-action'
+import {
+  InviteUserAction,
+  NewServiceAccountAction,
+} from './-invite-user-action'
 import { UserCsvActions } from './-user-csv-actions'
 import { UsersEmptyState } from './-users-empty-state'
 import { UsersCollection } from './-users-collection'
@@ -92,6 +95,8 @@ interface ConfirmAction {
 
 function UsersSettingsPage() {
   const authUser = useAuthStore((state) => state.user)
+  const canManageServiceAccounts =
+    authUser?.role === 'owner' || authUser?.role === 'admin'
   const updateRoleMutation = useUpdateUserRole()
   const deleteMutation = useDeleteUser()
   const reEnableMutation = useReEnableUser()
@@ -274,6 +279,7 @@ function UsersSettingsPage() {
         actions={
           <div className="flex flex-wrap gap-2">
             <UserCsvActions users={users} />
+            {canManageServiceAccounts ? <NewServiceAccountAction /> : null}
             <InviteUserAction />
           </div>
         }

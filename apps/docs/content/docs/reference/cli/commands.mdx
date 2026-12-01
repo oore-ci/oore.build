@@ -586,6 +586,7 @@ Create an API token. It is printed once and never again.
 | `--expires <DURATION>` | How long the token lives, such as 30d or 12h, or `never`. Default `90d`. |
 | `--app <PROJECT_ID>` | Limit the token to this app. Repeat for several. Without it the token reaches every app you can. |
 | `--ability <ABILITY>` | What the token may do. Repeat for several. Without it the token may read and build. `read` is always included. One of `read`, `build`, `release-operate`, `release-manage`, `manage`. |
+| `--service-account <NAME_OR_ID>` | Make the token for this service account, by name or ID, so it acts as the account rather than you. Owners and admins only. |
 | `--url <DAEMON_URL>, --daemon-url` | Daemon URL. Falls back to OORE_URL, OORE_DAEMON_URL, the URL saved by `oore login`, then http://127.0.0.1:8787. Env `OORE_URL`. |
 | `--token <TOKEN>` | API or session token. Falls back to OORE_TOKEN, OORE_SESSION_TOKEN, then the session saved by `oore login`. Env `OORE_TOKEN`. |
 | `--json` | Print the new token and its details as JSON. |

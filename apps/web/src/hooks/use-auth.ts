@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter } from '@tanstack/react-router'
 import {
+  createServiceAccount,
   deleteUser,
   inviteUser,
   logout,
@@ -9,6 +10,7 @@ import {
 } from '@oore/client/operations'
 import { listUsersOptions, listUsersQueryKey } from '@oore/client/react-query'
 import type {
+  CreateServiceAccountRequest,
   InviteUserRequest,
   ListUsersData,
   UpdateUserRoleRequest,
@@ -44,6 +46,24 @@ export function useInviteUser() {
       if (!baseUrl || !token)
         return Promise.reject(new Error('Not authenticated'))
       return inviteUser({ body: data, client })
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: scopeOoreQueryKey(instanceId, listUsersQueryKey({ client })),
+      })
+    },
+  })
+}
+
+export function useCreateServiceAccount() {
+  const queryClient = useQueryClient()
+  const { baseUrl, client, instanceId, token } = useApiContext()
+
+  return useMutation({
+    mutationFn: async (data: CreateServiceAccountRequest) => {
+      if (!baseUrl || !token) throw new Error('Not authenticated')
+      const response = await createServiceAccount({ body: data, client })
+      return response.user
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({

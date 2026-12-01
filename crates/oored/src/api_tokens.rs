@@ -261,7 +261,7 @@ pub async fn list_api_tokens_handler(
     }
     if let Some(search) = search {
         count
-            .push(" AND lower(t.name || ' ' || t.prefix || ' ' || t.role || ' ' || u.email || ' ' || ")
+            .push(" AND lower(t.name || ' ' || t.prefix || ' ' || t.role || ' ' || u.email || ' ' || COALESCE(u.display_name, '') || ' ' || ")
             .push(&status_sql)
             .push(") LIKE ")
             .push_bind(format!("%{}%", search.to_lowercase()));
@@ -280,7 +280,7 @@ pub async fn list_api_tokens_handler(
         })?;
 
     let mut query = QueryBuilder::<Sqlite>::new(
-        "SELECT t.id, t.name, t.prefix, t.role, t.created_by, t.created_at, t.expires_at, t.last_used_at, t.revoked_at, t.abilities, t.project_ids, u.email AS created_by_email FROM api_tokens t JOIN users u ON u.id = t.created_by WHERE 1 = 1",
+        "SELECT t.id, t.name, t.prefix, t.role, t.created_by, t.created_at, t.expires_at, t.last_used_at, t.revoked_at, t.abilities, t.project_ids, CASE WHEN u.kind = 'service' THEN COALESCE(u.display_name, u.email) ELSE u.email END AS created_by_email, u.kind AS created_by_kind, ib.email AS issued_by_email FROM api_tokens t JOIN users u ON u.id = t.created_by LEFT JOIN users ib ON ib.id = t.issued_by WHERE 1 = 1",
     );
     if !is_admin {
         query
@@ -289,7 +289,7 @@ pub async fn list_api_tokens_handler(
     }
     if let Some(search) = search {
         query
-            .push(" AND lower(t.name || ' ' || t.prefix || ' ' || t.role || ' ' || u.email || ' ' || ")
+            .push(" AND lower(t.name || ' ' || t.prefix || ' ' || t.role || ' ' || u.email || ' ' || COALESCE(u.display_name, '') || ' ' || ")
             .push(&status_sql)
             .push(") LIKE ")
             .push_bind(format!("%{}%", search.to_lowercase()));
@@ -333,6 +333,8 @@ pub async fn list_api_tokens_handler(
                 role,
                 created_by: r.get("created_by"),
                 created_by_email: r.get("created_by_email"),
+                service_account: r.get::<String, _>("created_by_kind") == "service",
+                issued_by_email: r.get("issued_by_email"),
                 created_at: r.get("created_at"),
                 expires_at,
                 last_used_at: r.get("last_used_at"),
@@ -394,6 +396,56 @@ pub async fn create_api_token_handler(
     }
 
     let pool = state.db.clone();
+
+    // A token for a service account acts as that account. Only owners and
+    // admins make them, and the token's role is capped by the account's.
+    let service_account = match req.service_account_id.as_deref() {
+        Some(account_id) => {
+            auth.require_admin_or_above()?;
+            let row = sqlx::query(
+                "SELECT id, role, status FROM users WHERE id = ?1 AND kind = 'service'",
+            )
+            .bind(account_id)
+            .fetch_optional(&pool)
+            .await
+            .map_err(|e| {
+                error!(error = %e, "failed to look up service account");
+                api_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "db_error",
+                    "Failed to create API token",
+                )
+            })?
+            .ok_or_else(|| {
+                api_err(
+                    StatusCode::NOT_FOUND,
+                    "service_account_not_found",
+                    "Service account not found",
+                )
+            })?;
+            let status: String = row.get("status");
+            if status != "active" {
+                return Err(api_err(
+                    StatusCode::CONFLICT,
+                    "service_account_disabled",
+                    "This service account is disabled. Re-enable it before making tokens for it.",
+                ));
+            }
+            let account_role: String = row.get("role");
+            if role_level(&req.role) > role_level(&account_role) {
+                return Err(api_err(
+                    StatusCode::BAD_REQUEST,
+                    "role_escalation",
+                    format!(
+                        "The service account's role is {account_role}, so its token cannot have a higher role"
+                    ),
+                ));
+            }
+            Some(row.get::<String, _>("id"))
+        }
+        None => None,
+    };
+
     let limits = resolve_token_limits(
         &pool,
         &auth.0,
@@ -404,7 +456,7 @@ pub async fn create_api_token_handler(
 
     let created = create_api_token(
         &pool,
-        &auth.0.user_id,
+        service_account.as_deref().unwrap_or(&auth.0.user_id),
         name,
         &req.role,
         req.expires_at,
@@ -419,6 +471,15 @@ pub async fn create_api_token_handler(
             "Failed to create API token",
         )
     })?;
+    if service_account.is_some()
+        && let Err(e) = sqlx::query("UPDATE api_tokens SET issued_by = ?1 WHERE id = ?2")
+            .bind(&auth.0.user_id)
+            .bind(&created.id)
+            .execute(&pool)
+            .await
+    {
+        error!(error = %e, "failed to record who made a service account token");
+    }
     let abilities = limits
         .abilities
         .clone()
@@ -438,6 +499,9 @@ pub async fn create_api_token_handler(
     );
     if !limits.project_ids.is_empty() {
         details.push_str(&format!(", projects={}", limits.project_ids.join(" ")));
+    }
+    if let Some(account_id) = &service_account {
+        details.push_str(&format!(", service_account={account_id}"));
     }
     if let Err(e) = write_audit_log(
         &pool,

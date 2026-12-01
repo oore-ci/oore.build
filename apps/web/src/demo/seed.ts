@@ -89,4 +89,6 @@ export const USER_IDS = {
   developer: 'usr-demo-dev-003',
   qaViewer: 'usr-demo-qa-004',
   invited: 'usr-demo-invited-005',
+  deployBot: 'usr-demo-svc-deploy-006',
+  releaseAgent: 'usr-demo-svc-agent-007',
 } as const

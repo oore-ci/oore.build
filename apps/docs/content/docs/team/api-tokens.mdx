@@ -66,6 +66,22 @@ narrow it. Tokens made before abilities existed keep what their role implied:
 Owners and Admins all abilities, Developers `read`, `build`,
 `release_operate` and `manage`, QA Viewers `read`.
 
+## Tokens for CI jobs and agents: service accounts
+
+A token you make acts as you. If you leave or lose access, every job that uses it stops, and until then its work shows up as yours. For a CI job or an agent, make a service account instead and give the token to it.
+
+A service account has a name, a role and app access like a person, but it cannot sign in and has no email or password.
+
+1. In **Settings > Users**, choose **New service account**. Give it a name, such as `deploy-bot`, and a role. Owners and admins can do this; only the owner can make an admin.
+2. Use **Give app access** on its row to add it to the apps it works on.
+3. Choose **Create token** on its row, or pick it under **Acts as** when you create a token.
+
+The token acts as the service account. It can do no more than the account's role and apps, its own abilities and apps, and your own rights. The audit log names the account, with a robot icon, rather than a person.
+
+**Disable** a service account to stop all its tokens at once. Disabling revokes them, so make new tokens if you enable it again.
+
+From the API, `POST /v1/service-accounts` creates one and `POST /v1/api-tokens` with `service_account_id` makes its token. `GET /v1/users?kind=service` lists them.
+
 ## See what a token did
 
 **Settings > API tokens** lists every token with its prefix, role, creator,

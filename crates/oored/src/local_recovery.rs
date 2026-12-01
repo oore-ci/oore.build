@@ -612,14 +612,14 @@ async fn try_mint_capability(
 
     let row = if let Some(email) = requested_email {
         sqlx::query(
-            "SELECT id, email FROM users WHERE lower(email) = ?1 AND status = 'active' LIMIT 1",
+            "SELECT id, email FROM users WHERE lower(email) = ?1 AND status = 'active' AND kind = 'person' LIMIT 1",
         )
         .bind(email)
         .fetch_optional(pool)
         .await
         .map_err(|_| ("store_error", "Failed to look up recovery account"))?
     } else {
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE status = 'active'")
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE status = 'active' AND kind = 'person'")
             .fetch_one(pool)
             .await
             .map_err(|_| ("store_error", "Failed to look up recovery accounts"))?;
@@ -629,7 +629,7 @@ async fn try_mint_capability(
                 "Specify --email when multiple active users exist",
             ));
         }
-        sqlx::query("SELECT id, email FROM users WHERE status = 'active' LIMIT 1")
+        sqlx::query("SELECT id, email FROM users WHERE status = 'active' AND kind = 'person' LIMIT 1")
             .fetch_optional(pool)
             .await
             .map_err(|_| ("store_error", "Failed to look up recovery account"))?

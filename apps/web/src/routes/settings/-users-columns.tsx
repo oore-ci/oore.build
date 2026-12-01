@@ -70,10 +70,20 @@ export function getColumns(
     {
       accessorKey: 'email',
       header: ({ column }) => (
-        <DataTableColumnHeader column={column} title="Email" />
+        <DataTableColumnHeader column={column} title="User" />
       ),
       cell: ({ row }) => {
         const isSelf = row.original.id === authUserId
+        if (row.original.kind === 'service') {
+          return (
+            <span className="flex items-center gap-2">
+              {row.original.display_name ?? row.original.email}
+              <Badge variant="outline" className="text-xs">
+                Service account
+              </Badge>
+            </span>
+          )
+        }
         return (
           <span>
             {row.original.email}

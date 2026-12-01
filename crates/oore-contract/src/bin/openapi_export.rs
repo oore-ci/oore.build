@@ -63,6 +63,7 @@ use utoipa::{
         operations::get_me,
         operations::list_users,
         operations::invite_user,
+        operations::create_service_account,
         operations::update_user_role,
         operations::delete_user,
         operations::re_enable_user,
@@ -392,7 +393,10 @@ use utoipa::{
         // Users
         oore_contract::UserRole,
         oore_contract::UserStatus,
+        oore_contract::UserKind,
         oore_contract::User,
+        oore_contract::CreateServiceAccountRequest,
+        oore_contract::CreateServiceAccountResponse,
         oore_contract::InviteUserRequest,
         oore_contract::InviteUserResponse,
         oore_contract::UpdateUserRoleRequest,
@@ -1325,6 +1329,7 @@ mod operations {
             ("direction" = Option<String>, Query, description = "Sort direction"),
             ("limit" = Option<i64>, Query, description = "Page size"),
             ("offset" = Option<i64>, Query, description = "Page offset"),
+            ("kind" = Option<UserKind>, Query, description = "Only people, or only service accounts"),
         ),
         security(("bearer_auth" = [])),
         responses(
@@ -1348,6 +1353,25 @@ mod operations {
         )
     )]
     pub(super) fn invite_user() {}
+
+    /// Create service account
+    ///
+    /// Creates a service account: an account that cannot sign in, owns API
+    /// tokens and has a role and app memberships like a person. Change its
+    /// role, disable or re-enable it with the user endpoints. Disabling it
+    /// revokes all its tokens. Requires `owner` or `admin`; only the owner
+    /// can make an admin.
+    #[utoipa::path(post, path = "/v1/service-accounts", tag = "Users",
+        request_body = CreateServiceAccountRequest,
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 201, description = "Service account created", body = CreateServiceAccountResponse),
+            (status = 400, description = "Invalid input", body = ApiError),
+            (status = 403, description = "Forbidden", body = ApiError),
+            (status = 409, description = "A service account with this name exists", body = ApiError),
+        )
+    )]
+    pub(super) fn create_service_account() {}
 
     /// Update user role
     ///

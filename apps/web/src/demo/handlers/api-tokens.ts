@@ -92,8 +92,24 @@ export const apiTokenHandlers = [
           )
           .optional(),
         project_ids: z.array(z.string()).optional(),
+        service_account_id: z.string().optional(),
       })
       .parse(await request.json())
+    const serviceAccount = body.service_account_id
+      ? demoState.users.find(
+          (user) =>
+            user.id === body.service_account_id && user.kind === 'service',
+        )
+      : undefined
+    if (body.service_account_id && !serviceAccount) {
+      return HttpResponse.json(
+        {
+          error: 'Service account not found',
+          code: 'service_account_not_found',
+        },
+        { status: 404 },
+      )
+    }
     if (
       persona.role === 'developer' &&
       body.role !== 'developer' &&
@@ -118,8 +134,10 @@ export const apiTokenHandlers = [
       name: body.name,
       prefix: `oore_${id.slice(-8)}`,
       role: body.role,
-      created_by: persona.userId,
-      created_by_email: persona.email,
+      created_by: serviceAccount?.id ?? persona.userId,
+      created_by_email: serviceAccount?.display_name ?? persona.email,
+      service_account: Boolean(serviceAccount),
+      issued_by_email: serviceAccount ? persona.email : undefined,
       created_at: createdAt,
       expires_at: body.expires_at ?? null,
       last_used_at: null,

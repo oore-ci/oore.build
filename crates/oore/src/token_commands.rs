@@ -100,6 +100,11 @@ pub(crate) struct TokenCreateArgs {
     #[arg(long = "ability", value_enum, value_name = "ABILITY")]
     abilities: Vec<TokenAbility>,
 
+    /// Make the token for this service account, by name or ID, so it acts
+    /// as the account rather than you. Owners and admins only.
+    #[arg(long = "service-account", value_name = "NAME_OR_ID")]
+    service_account: Option<String>,
+
     #[command(flatten)]
     connection: ApiConnectionArgs,
 
@@ -196,8 +201,16 @@ fn create_body(args: &TokenCreateArgs, name: &str, now: i64) -> anyhow::Result<V
 async fn create(args: TokenCreateArgs) -> anyhow::Result<()> {
     let name = args.name.trim();
     anyhow::ensure!(!name.is_empty(), "--name must not be empty");
-    let body = create_body(&args, name, now())?;
+    let mut body = create_body(&args, name, now())?;
     let api = Api::connect(&args.connection)?;
+    if let Some(account) = args
+        .service_account
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+    {
+        body["service_account_id"] = json!(resolve_service_account(&api, account).await?);
+    }
     let created = call(
         &api,
         reqwest::Method::POST,
@@ -224,6 +237,43 @@ async fn create(args: TokenCreateArgs) -> anyhow::Result<()> {
     // Only the token goes to stdout, so `$(oore token create ...)` captures it.
     println!("{}", token.token);
     Ok(())
+}
+
+/// The ID of the service account named `wanted` (or with that ID).
+async fn resolve_service_account(api: &Api, wanted: &str) -> anyhow::Result<String> {
+    let mut url = api_url(api, &["users"])?;
+    url.query_pairs_mut()
+        .append_pair("kind", "service")
+        .append_pair("limit", "100");
+    let listed = call(
+        api,
+        reqwest::Method::GET,
+        url,
+        None,
+        "service account lookup",
+    )
+    .await?;
+    let accounts = listed["users"].as_array().cloned().unwrap_or_default();
+    pick_service_account(&accounts, wanted).ok_or_else(|| {
+        admin_api::UsageError(format!(
+            "no service account named or with ID {wanted}; create one in Settings > Users"
+        ))
+        .into()
+    })
+}
+
+fn pick_service_account(accounts: &[Value], wanted: &str) -> Option<String> {
+    accounts
+        .iter()
+        .find(|a| a["id"].as_str() == Some(wanted))
+        .or_else(|| {
+            accounts.iter().find(|a| {
+                a["display_name"]
+                    .as_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(wanted))
+            })
+        })
+        .and_then(|a| a["id"].as_str().map(str::to_string))
 }
 
 async fn list(args: TokenListArgs) -> anyhow::Result<()> {
@@ -345,6 +395,7 @@ mod tests {
             expires: "never".into(),
             apps: apps.into_iter().map(str::to_string).collect(),
             abilities,
+            service_account: None,
             connection: ApiConnectionArgs::default(),
             json: false,
         };
@@ -370,6 +421,17 @@ mod tests {
             "read, build on 2 apps"
         );
         assert_eq!(access_label(&json!({})), "role");
+
+        let accounts = [
+            json!({"id": "u1", "display_name": "deploy-bot"}),
+            json!({"id": "u2", "display_name": "release-agent"}),
+        ];
+        assert_eq!(
+            pick_service_account(&accounts, "Deploy-Bot").as_deref(),
+            Some("u1")
+        );
+        assert_eq!(pick_service_account(&accounts, "u2").as_deref(), Some("u2"));
+        assert_eq!(pick_service_account(&accounts, "nobody"), None);
     }
 
     #[test]

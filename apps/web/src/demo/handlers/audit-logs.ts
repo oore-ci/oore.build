@@ -113,6 +113,7 @@ function withNames(entry: AuditLogEntry): AuditLogEntry {
   return {
     ...entry,
     actor_name: actor?.display_name ?? null,
+    actor_kind: actor?.kind,
     category: category(entry),
     project_id: project?.id ?? null,
     project_name: project?.name ?? null,
