@@ -174,11 +174,7 @@ impl ApiClient {
             .await
             .map_err(|_| ApiFailure::internal("The API answer was too large to read."))?;
 
-        if status == StatusCode::ACCEPTED
-            && let Ok(body) = serde_json::from_slice::<Value>(&bytes)
-            && body.get("token_id").is_some()
-            && body.get("ability").is_some()
-        {
+        if let Some(body) = held_for_approval(status, &bytes) {
             return Err(ApiFailure {
                 status,
                 code: "approval_required".to_string(),
@@ -237,3 +233,14 @@ fn default_code(status: StatusCode) -> &'static str {
 /// How long a tool may wait in one call before it answers. Clients give
 /// up on a tool call after about a minute.
 pub const MAX_WAIT: Duration = Duration::from_secs(50);
+
+/// The approval request in a 202 answer, when the call was held for a
+/// person's approval ("ask a person first"). Other 202 answers, such as an
+/// accepted release action, are ordinary successes.
+pub(super) fn held_for_approval(status: StatusCode, bytes: &[u8]) -> Option<Value> {
+    if status != StatusCode::ACCEPTED {
+        return None;
+    }
+    let body: Value = serde_json::from_slice(bytes).ok()?;
+    (body.get("token_id").is_some() && body.get("ability").is_some()).then_some(body)
+}

@@ -35,6 +35,9 @@ pub struct TokenGrant {
     pub project_ids: Vec<String>,
     /// Abilities whose calls wait for a person to approve them (T7).
     pub approval_abilities: Vec<Ability>,
+    /// Whether `abilities` were chosen when the token was made, rather than
+    /// implied by the role of a token made before abilities existed.
+    pub abilities_chosen: bool,
 }
 
 impl TokenGrant {
