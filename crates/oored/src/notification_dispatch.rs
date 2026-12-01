@@ -68,7 +68,7 @@ fn notification_addresses_allowed(host: &str, addresses: &[std::net::SocketAddr]
         }
 }
 
-fn is_public_notification_ip(ip: std::net::IpAddr) -> bool {
+pub(crate) fn is_public_notification_ip(ip: std::net::IpAddr) -> bool {
     static NON_PUBLIC_NETWORKS: OnceLock<Vec<IpNet>> = OnceLock::new();
     let networks = NON_PUBLIC_NETWORKS.get_or_init(|| {
         [

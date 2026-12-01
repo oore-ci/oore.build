@@ -89,13 +89,13 @@ struct LimiterState {
     source_polls: HashMap<IpAddr, VecDeque<i64>>,
 }
 
-fn prune(times: &mut VecDeque<i64>, cutoff: i64) {
+pub(crate) fn prune(times: &mut VecDeque<i64>, cutoff: i64) {
     while times.front().is_some_and(|at| *at <= cutoff) {
         times.pop_front();
     }
 }
 
-fn admit(
+pub(crate) fn admit(
     map: &mut HashMap<IpAddr, VecDeque<i64>>,
     source: IpAddr,
     now: i64,

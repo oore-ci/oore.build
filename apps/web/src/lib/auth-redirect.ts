@@ -59,6 +59,8 @@ export function describeRedirectPath(path: string): string {
       return 'Settings'
     case 'device':
       return 'the device sign-in'
+    case 'connect':
+      return 'connecting the app'
     default:
       return 'the page you opened'
   }

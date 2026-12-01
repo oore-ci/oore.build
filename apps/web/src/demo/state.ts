@@ -6,6 +6,7 @@ import type {
   AuditLogEntry,
   Build,
   DeviceLoginRequestSummary,
+  McpOAuthRequestSummary,
   BuildEvent,
   BuildFeedback,
   BuildLogChunk,
@@ -165,6 +166,8 @@ interface DemoState {
   /** Devices waiting at `/device`, keyed by the code they show. */
   deviceLogins: Array<DemoDeviceLogin>
   approvalRequests: Array<ApprovalRequest>
+  /** Chat clients waiting at `/connect`, keyed by the id in the link. */
+  mcpOAuthRequests: Array<DemoMcpOAuthRequest>
   artifactStorage: ArtifactStorageSettings
   preferences: InstancePreferences
   externalAccessNetwork: ExternalAccessNetworkSettings
@@ -512,8 +515,68 @@ function makeDeviceLogins(): Array<DemoDeviceLogin> {
   ]
 }
 
+export type DemoMcpOAuthRequest = Omit<
+  McpOAuthRequestSummary,
+  'role' | 'available_abilities'
+> & { request: string; state: string }
+
+function makeMcpOAuthRequests(): Array<DemoMcpOAuthRequest> {
+  return [
+    {
+      request: 'demo-chat',
+      client_id: 'https://chat.example.com/oauth/client-metadata.json',
+      client_host: 'chat.example.com',
+      client_name: 'Example Chat',
+      client_uri: 'https://chat.example.com/',
+      logo_uri: null,
+      redirect_uri: 'https://chat.example.com/api/mcp/auth_callback',
+      redirect_host: 'chat.example.com',
+      redirect_is_local: false,
+      requested_abilities: ['read', 'build'],
+      requester_ip: '203.0.113.80',
+      created_at: ago(30),
+      expires_at: ago(30 - 600),
+      status: 'pending',
+      state: 'demo-state',
+    },
+    {
+      request: 'demo-local',
+      client_id: 'https://tools.example.dev/mcp/client.json',
+      client_host: 'tools.example.dev',
+      client_name: 'Example Desktop Agent',
+      client_uri: null,
+      logo_uri: null,
+      redirect_uri: 'http://127.0.0.1:33418/callback',
+      redirect_host: '127.0.0.1:33418',
+      redirect_is_local: true,
+      requested_abilities: ['read', 'build', 'release_operate'],
+      requester_ip: '198.51.100.12',
+      created_at: ago(70),
+      expires_at: ago(70 - 600),
+      status: 'pending',
+      state: 'demo-state',
+    },
+  ]
+}
+
 function makeApiTokens(): Array<ApiTokenSummary> {
   return [
+    {
+      id: 'token-demo-mcp-001',
+      name: 'Example Chat (MCP)',
+      prefix: 'oore_chat7e21',
+      role: 'owner',
+      created_by: USER_IDS.owner,
+      created_by_email: 'demo+owner@oore.build',
+      created_at: ago(86400 * 2),
+      expires_at: ago(-86400 * 88),
+      last_used_at: ago(60 * 25),
+      is_expired: false,
+      is_revoked: false,
+      abilities: ['read', 'build'],
+      abilities_chosen: true,
+      project_ids: [],
+    },
     {
       id: 'token-demo-svc-001',
       name: 'GitHub Actions',
@@ -968,6 +1031,7 @@ export function createDemoState(
     apiTokens: makeApiTokens(),
     deviceLogins: makeDeviceLogins(),
     approvalRequests: clone(demoApprovalRequests),
+    mcpOAuthRequests: makeMcpOAuthRequests(),
     artifactStorage: clone(demoArtifactStorageSettings),
     preferences: clone(demoInstancePreferences),
     externalAccessNetwork: {

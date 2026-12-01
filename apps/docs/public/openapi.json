@@ -6003,6 +6003,250 @@
         ]
       }
     },
+    "/v1/mcp/oauth/requests/{request}": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Get a chat client's request to connect",
+        "description": "Looks up a request a chat client made through OAuth to connect to\nthe MCP server, for the consent page. `request` comes from the\nconsent page link. Needs a browser session, not an API token, and\nMCP turned on.",
+        "operationId": "get_mcp_oauth_request",
+        "parameters": [
+          {
+            "name": "request",
+            "in": "path",
+            "description": "Request id from the consent page link",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpOAuthRequestSummary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signed in with an API token, or not allowed to create tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such request, or MCP is off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/mcp/oauth/requests/{request}/approve": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Approve a chat client's request to connect",
+        "description": "Gives the client a single-use authorization code, which it trades\nfor an API token of yours with the abilities, apps and expiry chosen\nhere, never more than your own. Send the browser to `redirect_to`.\nNeeds a browser session, not an API token.",
+        "operationId": "approve_mcp_oauth_request",
+        "parameters": [
+          {
+            "name": "request",
+            "in": "path",
+            "description": "Request id from the consent page link",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveMcpOAuthRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Approved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpOAuthDecision"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid abilities, apps or expiry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signed in with an API token, or asking for more than you have",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such request, or MCP is off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already approved, denied or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/mcp/oauth/requests/{request}/deny": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Deny a chat client's request to connect",
+        "description": "Send the browser to `redirect_to`, which tells the client\n`access_denied`. Needs a browser session, not an API token.",
+        "operationId": "deny_mcp_oauth_request",
+        "parameters": [
+          {
+            "name": "request",
+            "in": "path",
+            "description": "Request id from the consent page link",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpOAuthDecision"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signed in with an API token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such request, or MCP is off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already approved, denied or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/v1/meta": {
       "get": {
         "tags": [
@@ -19553,6 +19797,49 @@
           }
         }
       },
+      "ApproveMcpOAuthRequest": {
+        "type": "object",
+        "properties": {
+          "abilities": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "What the token may do. Leave out for `read` and `build`. `read` is\nalways included."
+          },
+          "approval_abilities": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "Abilities whose calls wait for a person to approve them (\"ask a\nperson first\"): any of `build`, `release_operate`, `release_manage`\nand `manage` the token holds."
+          },
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix time the token stops working. Leave out for 90 days."
+          },
+          "project_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Apps the token may reach. Leave out or empty for every app you reach."
+          }
+        }
+      },
       "ApproverRole": {
         "type": "string",
         "description": "The lowest project role that may approve promotions into an environment.",
@@ -25636,6 +25923,127 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          }
+        }
+      },
+      "McpOAuthDecision": {
+        "type": "object",
+        "description": "The outcome of approving or denying a client.",
+        "required": [
+          "status",
+          "redirect_to"
+        ],
+        "properties": {
+          "redirect_to": {
+            "type": "string",
+            "description": "Send the browser here: the client's redirect URI with the\nauthorization code, or with `error=access_denied`."
+          },
+          "status": {
+            "$ref": "#/components/schemas/McpOAuthRequestStatus"
+          }
+        }
+      },
+      "McpOAuthRequestStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "approved",
+          "denied",
+          "consumed",
+          "expired"
+        ]
+      },
+      "McpOAuthRequestSummary": {
+        "type": "object",
+        "description": "A chat client asking to connect to Oore's MCP server, as the consent\npage shows it.",
+        "required": [
+          "client_id",
+          "client_host",
+          "client_name",
+          "redirect_uri",
+          "redirect_host",
+          "redirect_is_local",
+          "requested_abilities",
+          "created_at",
+          "expires_at",
+          "status",
+          "role",
+          "available_abilities"
+        ],
+        "properties": {
+          "available_abilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "Abilities you may give the token."
+          },
+          "client_host": {
+            "type": "string",
+            "description": "The host of `client_id`, the part people can check."
+          },
+          "client_id": {
+            "type": "string",
+            "description": "The client's identifier: the HTTPS URL of its metadata document."
+          },
+          "client_name": {
+            "type": "string",
+            "description": "The name the client gives itself. The token is named after it."
+          },
+          "client_uri": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The client's home page, from its metadata document."
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "logo_uri": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The client's logo, from its metadata document."
+          },
+          "redirect_host": {
+            "type": "string",
+            "description": "The host of `redirect_uri`."
+          },
+          "redirect_is_local": {
+            "type": "boolean",
+            "description": "The browser returns to a program on this computer (`localhost`),\nwhich any app on it could pretend to be."
+          },
+          "redirect_uri": {
+            "type": "string",
+            "description": "Where the browser goes after you decide."
+          },
+          "requested_abilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "Abilities the client asked for. Only a suggestion: you decide."
+          },
+          "requester_ip": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address the request came from, as the daemon saw it."
+          },
+          "role": {
+            "$ref": "#/components/schemas/UserRole",
+            "description": "The role the token gets: your own."
+          },
+          "status": {
+            "$ref": "#/components/schemas/McpOAuthRequestStatus"
           }
         }
       },

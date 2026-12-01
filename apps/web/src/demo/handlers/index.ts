@@ -20,6 +20,7 @@ import { auditLogHandlers } from './audit-logs'
 import { apiTokenHandlers } from './api-tokens'
 import { deviceLoginHandlers } from './device-login'
 import { approvalRequestHandlers } from './approval-requests'
+import { mcpOAuthHandlers } from './mcp-oauth'
 import { secretHandlersList } from './secrets'
 import { storeCredentialHandlers } from './store-credentials'
 import { storeHandlers } from './stores'
@@ -52,6 +53,7 @@ export const allHandlers = [
   ...apiTokenHandlers,
   ...deviceLoginHandlers,
   ...approvalRequestHandlers,
+  ...mcpOAuthHandlers,
   ...secretHandlersList,
   ...storeCredentialHandlers,
   ...storeHandlers,

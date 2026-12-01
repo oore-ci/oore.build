@@ -170,6 +170,8 @@ pub struct AppState {
     /// The finished API router, for running an approved call through every
     /// layer (`approval_requests`). Set once the router is built.
     pub api_router: std::sync::OnceLock<Router>,
+    /// Rate limits and client metadata cache for MCP sign-in with OAuth.
+    pub mcp_oauth: mcp::oauth::OAuthState,
 }
 
 // ── Constants ────────────────────────────────────────────────────
@@ -2506,6 +2508,7 @@ pub async fn build_router_with_recovery(
         )),
         device_login: device_login::DeviceLoginLimiter::default(),
         api_router: std::sync::OnceLock::new(),
+        mcp_oauth: mcp::oauth::OAuthState::default(),
     });
 
     // Start background tasks (lease timeout, build timeout, heartbeat monitor)
@@ -2655,6 +2658,18 @@ pub async fn build_router_with_recovery(
         .route(
             "/v1/auth/device/requests/{user_code}/deny",
             post(device_login::deny),
+        )
+        .route(
+            "/v1/mcp/oauth/requests/{request}",
+            get(mcp::oauth::get_request),
+        )
+        .route(
+            "/v1/mcp/oauth/requests/{request}/approve",
+            post(mcp::oauth::approve),
+        )
+        .route(
+            "/v1/mcp/oauth/requests/{request}/deny",
+            post(mcp::oauth::deny),
         )
         // User management endpoints
         .route("/v1/users/me", get(users::get_me))

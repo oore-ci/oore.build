@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ApprovalsRouteRouteImport } from './routes/approvals/route'
 import { Route as BuildsRouteRouteImport } from './routes/builds/route'
+import { Route as ConnectRouteImport } from './routes/connect'
 import { Route as DeviceRouteImport } from './routes/device'
 import { Route as InsightsRouteImport } from './routes/insights'
 import { Route as LoginRouteImport } from './routes/login'
@@ -76,6 +77,11 @@ const ApprovalsRouteRoute = ApprovalsRouteRouteImport.update({
 const BuildsRouteRoute = BuildsRouteRouteImport.update({
   id: '/builds',
   path: '/builds',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ConnectRoute = ConnectRouteImport.update({
+  id: '/connect',
+  path: '/connect',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DeviceRoute = DeviceRouteImport.update({
@@ -365,6 +371,7 @@ export interface FileRoutesByFullPath {
   '/builds': typeof BuildsRouteRouteWithChildren
   '/projects': typeof ProjectsRouteRouteWithChildren
   '/settings': typeof SettingsRouteRouteWithChildren
+  '/connect': typeof ConnectRoute
   '/device': typeof DeviceRoute
   '/insights': typeof InsightsRoute
   '/login': typeof LoginRoute
@@ -416,6 +423,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/connect': typeof ConnectRoute
   '/device': typeof DeviceRoute
   '/insights': typeof InsightsRoute
   '/login': typeof LoginRoute
@@ -467,6 +475,7 @@ export interface FileRoutesById {
   '/builds': typeof BuildsRouteRouteWithChildren
   '/projects': typeof ProjectsRouteRouteWithChildren
   '/settings': typeof SettingsRouteRouteWithChildren
+  '/connect': typeof ConnectRoute
   '/device': typeof DeviceRoute
   '/insights': typeof InsightsRoute
   '/login': typeof LoginRoute
@@ -524,6 +533,7 @@ export interface FileRouteTypes {
     | '/builds'
     | '/projects'
     | '/settings'
+    | '/connect'
     | '/device'
     | '/insights'
     | '/login'
@@ -575,6 +585,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/connect'
     | '/device'
     | '/insights'
     | '/login'
@@ -625,6 +636,7 @@ export interface FileRouteTypes {
     | '/builds'
     | '/projects'
     | '/settings'
+    | '/connect'
     | '/device'
     | '/insights'
     | '/login'
@@ -681,6 +693,7 @@ export interface RootRouteChildren {
   BuildsRouteRoute: typeof BuildsRouteRouteWithChildren
   ProjectsRouteRoute: typeof ProjectsRouteRouteWithChildren
   SettingsRouteRoute: typeof SettingsRouteRouteWithChildren
+  ConnectRoute: typeof ConnectRoute
   DeviceRoute: typeof DeviceRoute
   InsightsRoute: typeof InsightsRoute
   LoginRoute: typeof LoginRoute
@@ -711,6 +724,13 @@ declare module '@tanstack/react-router' {
       path: '/builds'
       fullPath: '/builds'
       preLoaderRoute: typeof BuildsRouteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/connect': {
+      id: '/connect'
+      path: '/connect'
+      fullPath: '/connect'
+      preLoaderRoute: typeof ConnectRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/device': {
@@ -1250,6 +1270,7 @@ const rootRouteChildren: RootRouteChildren = {
   BuildsRouteRoute: BuildsRouteRouteWithChildren,
   ProjectsRouteRoute: ProjectsRouteRouteWithChildren,
   SettingsRouteRoute: SettingsRouteRouteWithChildren,
+  ConnectRoute: ConnectRoute,
   DeviceRoute: DeviceRoute,
   InsightsRoute: InsightsRoute,
   LoginRoute: LoginRoute,
