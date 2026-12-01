@@ -1083,7 +1083,8 @@ export default function TriggerBuildDrawer({
                       title={
                         commitSha?.trim()
                           ? undefined
-                          : changelogPreviewQuery.data?.target_commit_title
+                          : (changelogPreviewQuery.data?.target_commit_title ??
+                            undefined)
                       }
                       commit={changelogPreviewQuery.data?.target_commit}
                     />
