@@ -222,6 +222,7 @@ async fn load_token_session(
         let abilities: Option<String> = r.get("abilities");
         let project_ids: Option<String> = r.get("project_ids");
         let approval_abilities: Option<String> = r.get("approval_abilities");
+        let abilities_chosen = abilities.is_some();
         let abilities = token_abilities(abilities.as_deref(), &token_role);
         let grant = TokenGrant {
             id: r.get("id"),
@@ -232,6 +233,7 @@ async fn load_token_session(
             ),
             abilities,
             project_ids: decode_project_ids(project_ids.as_deref()),
+            abilities_chosen,
         };
         Some(SessionInfo {
             user_id: r.get("user_id"),
@@ -1182,6 +1184,7 @@ mod tests {
                     abilities: vec![held],
                     project_ids: vec![],
                     approval_abilities: vec![],
+                    abilities_chosen: true,
                 };
                 let allowed = crate::session::scope_request_grant(Some(Arc::new(grant)), async {
                     check_project_permission(&EffectiveProjectRole::InstanceAdmin, permission)

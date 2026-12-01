@@ -157,7 +157,8 @@ Read tools change nothing:
 | `list_workflows`               | Workflows a pipeline can run at a branch or commit.                      |
 | `list_tester_groups`           | Tester groups a build can be sent to.                                    |
 
-Build tools need a role that may run builds. QA viewers do not see them:
+Build tools need a role that may run builds and a token with the `build`
+ability. QA viewers do not see them:
 
 | Tool                       | What it does                                                       |
 | -------------------------- | ------------------------------------------------------------------ |
@@ -167,6 +168,33 @@ Build tools need a role that may run builds. QA viewers do not see them:
 | `retry_step`               | Runs an earlier build again from one step, such as a store upload. |
 | `set_release_notes`        | Saves an app version's release notes.                              |
 | `share_build_with_testers` | Sends a build to a tester group.                                   |
+
+Release tools change what real users get, so they are listed only for an API
+token whose abilities were chosen when it was made and include the one named
+below. A sign-in session or a token made before abilities existed never sees
+them. Each is marked destructive, so clients ask you before calling it, and
+each call sends an `Idempotency-Key` so a retry acts once.
+
+| Tool               | Ability           | What it does                                                 |
+| ------------------ | ----------------- | ------------------------------------------------------------ |
+| `pause_release`    | `release_operate` | Pauses a Google Play staged rollout where it is.             |
+| `halt_release`     | `release_operate` | Stops a release for good. Needs a reason.                    |
+| `resume_release`   | `release_manage`  | Resumes a paused rollout.                                    |
+| `update_rollout`   | `release_manage`  | Sets the rollout to a share of users, such as `0.2` for 20%. |
+| `complete_release` | `release_manage`  | Rolls the release out to everyone.                           |
+| `approve_release`  | `release_manage`  | Approves a release that waits for a person.                  |
+| `promote_build`    | `release_manage`  | Promotes a build into an environment, which can publish it.  |
+
+`release_manage` is off on new tokens. Turn it on only for an agent you trust
+to change a rollout.
+
+When a token must [ask a person first](/team/api-tokens#ask-a-person-first),
+any tool that acts (builds as well as releases) answers
+`waiting_for_approval: true` with the `approval_request` (its `id`, `summary`
+and `url`) and does nothing yet. The call runs once, as the token, when a
+person approves it in Oore. Follow it with `get_approval_request`: `approved`
+carries the call's answer in `result`; `denied` and `expired` mean it never
+ran.
 
 Apps and pipelines can be given by name or ID. Results are kept small: builds
 leave out their full configuration, and log tools say when lines were left
