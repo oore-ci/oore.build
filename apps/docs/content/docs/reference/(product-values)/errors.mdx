@@ -239,7 +239,7 @@ API sends. CI fails when it is stale.
 | `repository_yaml_too_large`                   | `400`               | no    |                                                                                                                  |
 | `response_error`                              | `500`               | yes   |                                                                                                                  |
 | `retry_in_progress`                           | `409`               | no    | A retry of this step is already running. Wait for it to finish.                                                  |
-| `role_escalation`                             | `403`               | no    | You cannot give someone a higher role than your own.                                                             |
+| `role_escalation`                             | `400`, `403`        | no    | You cannot give someone a higher role than your own.                                                             |
 | `runner_delete_conflict`                      | `409`               | no    |                                                                                                                  |
 | `runner_has_builds`                           | `409`               | no    |                                                                                                                  |
 | `runner_mismatch`                             | `403`               | no    |                                                                                                                  |
@@ -254,6 +254,9 @@ API sends. CI fails when it is stale.
 | `secret_exists`                               | `409`               | no    |                                                                                                                  |
 | `secret_in_use`                               | `409`               | no    |                                                                                                                  |
 | `serialization_error`                         | `500`               | yes   |                                                                                                                  |
+| `service_account_disabled`                    | `409`               | no    |                                                                                                                  |
+| `service_account_exists`                      | `409`               | no    |                                                                                                                  |
+| `service_account_not_found`                   | `404`               | no    |                                                                                                                  |
 | `session_error`                               | `500`               | yes   | Try again; if it persists, check the daemon log.                                                                 |
 | `session_expired`                             | `401`               | no    | Sign in again to get a new session.                                                                              |
 | `setup_incomplete`                            | `409`               | no    | Finish setting up the instance first.                                                                            |

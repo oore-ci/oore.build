@@ -865,7 +865,7 @@ pub async fn queue_for_audience(
     let rows = sqlx::query(
         "SELECT u.id, u.email, u.role, p.preferences_json \
          FROM user_notification_preferences p JOIN users u ON u.id = p.user_id \
-         WHERE u.status = 'active'",
+         WHERE u.status = 'active' AND u.kind = 'person'",
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -990,7 +990,7 @@ async fn queue_due_digests(pool: &SqlitePool) -> anyhow::Result<()> {
     let rows = sqlx::query(
         "SELECT u.id, u.role, p.preferences_json, p.last_digest_at \
          FROM user_notification_preferences p JOIN users u ON u.id = p.user_id \
-         WHERE u.status = 'active' AND (p.last_digest_at IS NULL OR p.last_digest_at < ?1)",
+         WHERE u.status = 'active' AND u.kind = 'person' AND (p.last_digest_at IS NULL OR p.last_digest_at < ?1)",
     )
     .bind(due_since)
     .fetch_all(pool)

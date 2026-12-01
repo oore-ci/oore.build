@@ -323,7 +323,7 @@ async fn subscribers_for_project(
 ) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT DISTINCT s.user_id FROM web_push_subscriptions s JOIN users u ON u.id = s.user_id \
-         WHERE u.status = 'active' AND (u.role IN ('owner', 'admin') OR EXISTS ( \
+         WHERE u.status = 'active' AND u.kind = 'person' AND (u.role IN ('owner', 'admin') OR EXISTS ( \
            SELECT 1 FROM project_members pm WHERE pm.user_id = u.id AND pm.project_id = ?1))",
     )
     .bind(project_id)

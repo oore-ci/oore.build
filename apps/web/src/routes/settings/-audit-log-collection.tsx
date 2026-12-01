@@ -6,6 +6,7 @@ import {
   ArrowRight01Icon,
   Copy01Icon,
   FilterHorizontalIcon,
+  BotIcon,
   SecurityBlockIcon,
   Settings02Icon,
 } from '@hugeicons/core-free-icons'
@@ -83,6 +84,17 @@ function ActorAvatar({ description }: { description: AuditDescription }) {
           {auditInitials(description.actor)}
         </AvatarFallback>
       </Avatar>
+    )
+  }
+  if (description.actorKind === 'service') {
+    return (
+      <span
+        aria-hidden
+        title="Service account"
+        className="flex size-7 items-center justify-center rounded-full bg-muted text-foreground"
+      >
+        <HugeiconsIcon icon={BotIcon} className="size-3.5" />
+      </span>
     )
   }
   const blocked = description.actorKind === 'unknown'

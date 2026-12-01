@@ -264,7 +264,7 @@ async fn query_audit_logs(
     let total = count.fetch_one(pool).await?;
 
     let list_query = format!(
-        "SELECT a.*, u.email AS actor_email, NULLIF(u.display_name, '') AS actor_name \
+        "SELECT a.*, u.email AS actor_email, NULLIF(u.display_name, '') AS actor_name, u.kind AS actor_kind \
          {from} {where_clause} ORDER BY {order_by} LIMIT ?{} OFFSET ?{}",
         binds.len() + 1,
         binds.len() + 2
@@ -342,6 +342,9 @@ fn row_to_audit_log_entry(row: &sqlx::sqlite::SqliteRow) -> AuditLogEntry {
         actor_id: row.get("actor_id"),
         actor_email: row.get("actor_email"),
         actor_name: row.get("actor_name"),
+        actor_kind: row
+            .get::<Option<String>, _>("actor_kind")
+            .map(|kind| oore_contract::UserKind::from_db(&kind)),
         token_id: row.try_get("token_id").ok().flatten(),
         token_name: row.try_get("token_name").ok().flatten(),
         category: audit_category(&action, &resource_type),

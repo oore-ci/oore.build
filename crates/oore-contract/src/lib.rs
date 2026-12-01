@@ -821,9 +821,39 @@ impl std::fmt::Display for UserStatus {
     }
 }
 
+/// Whether an account is a person or a service account. Service accounts
+/// cannot sign in; they own API tokens for CI jobs and agents.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UserKind {
+    #[default]
+    Person,
+    Service,
+}
+
+impl UserKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Person => "person",
+            Self::Service => "service",
+        }
+    }
+
+    /// Reads the stored kind. Anything unknown is a person.
+    pub fn from_db(value: &str) -> Self {
+        if value == "service" {
+            Self::Service
+        } else {
+            Self::Person
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct User {
     pub id: String,
+    /// A person's email. Service accounts get a placeholder address that
+    /// cannot receive mail.
     pub email: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
@@ -833,8 +863,24 @@ pub struct User {
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar_url: Option<String>,
+    /// A person, or a service account that cannot sign in.
+    #[serde(default)]
+    pub kind: UserKind,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct CreateServiceAccountRequest {
+    /// Shown wherever the account acts, such as "deploy-bot".
+    pub name: String,
+    /// `admin`, `developer` or `qa_viewer`. Only the owner can make an admin.
+    pub role: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct CreateServiceAccountResponse {
+    pub user: User,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -6859,6 +6905,9 @@ pub struct AuditLogEntry {
     /// That token's name when it acted, shown as "via token <name>".
     #[serde(default)]
     pub token_name: Option<String>,
+    /// Whether the actor is a person or a service account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_kind: Option<UserKind>,
     pub action: String,
     #[serde(default)]
     pub category: AuditLogCategory,
@@ -8270,6 +8319,10 @@ pub struct CreateApiTokenRequest {
     /// Apps the token may reach. Leave out or empty for every app you reach.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_ids: Option<Vec<String>>,
+    /// Make the token for this service account instead of yourself. The
+    /// token acts as the service account. Owners and admins only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_account_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -8315,6 +8368,13 @@ pub struct ApiTokenSummary {
     /// Apps the token may reach. Empty means every app its creator reaches.
     #[serde(default)]
     pub project_ids: Vec<String>,
+    /// Whether the token acts as a service account (`created_by`) rather
+    /// than a person.
+    #[serde(default)]
+    pub service_account: bool,
+    /// The person who made a service account's token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issued_by_email: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

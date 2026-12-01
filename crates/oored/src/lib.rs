@@ -2697,6 +2697,7 @@ pub async fn build_router_with_recovery(
         )
         .route("/v1/users", get(users::list_users))
         .route("/v1/users/invite", post(users::invite_user))
+        .route("/v1/service-accounts", post(users::create_service_account))
         .route(
             "/v1/users/{user_id}/role",
             axum::routing::patch(users::update_user_role),

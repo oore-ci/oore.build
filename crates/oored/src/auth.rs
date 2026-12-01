@@ -821,7 +821,7 @@ pub async fn oidc_callback(
     let pool = &state.db;
 
     let user_row = sqlx::query(
-        "SELECT id, email, role, avatar_url FROM users WHERE oidc_subject = ?1 AND status = 'active'",
+        "SELECT id, email, role, avatar_url FROM users WHERE oidc_subject = ?1 AND status = 'active' AND kind = 'person'",
     )
     .bind(&subject)
     .fetch_optional(pool)
@@ -859,7 +859,7 @@ pub async fn oidc_callback(
 
         // Check for invited user by email
         let invited = sqlx::query(
-            "SELECT id, email, role FROM users WHERE lower(email) = lower(?1) AND status = 'invited'",
+            "SELECT id, email, role FROM users WHERE lower(email) = lower(?1) AND status = 'invited' AND kind = 'person'",
         )
         .bind(&email)
         .fetch_optional(pool)
@@ -1123,7 +1123,7 @@ pub async fn local_login(
     let row = if let Some(user_id) = bound_user_id {
         sqlx::query(
             "SELECT id, email, role, oidc_subject, avatar_url \
-             FROM users WHERE id = ?1 AND status = 'active' LIMIT 1",
+             FROM users WHERE id = ?1 AND status = 'active' AND kind = 'person' LIMIT 1",
         )
         .bind(user_id)
         .fetch_optional(&pool)
@@ -1139,7 +1139,7 @@ pub async fn local_login(
     } else if let Some(email) = requested_email {
         sqlx::query(
             "SELECT id, email, role, oidc_subject, avatar_url \
-             FROM users WHERE lower(email) = ?1 AND status = 'active' LIMIT 1",
+             FROM users WHERE lower(email) = ?1 AND status = 'active' AND kind = 'person' LIMIT 1",
         )
         .bind(&email)
         .fetch_optional(&pool)
@@ -1153,18 +1153,19 @@ pub async fn local_login(
             )
         })?
     } else {
-        let active_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE status = 'active'")
-                .fetch_one(&pool)
-                .await
-                .map_err(|e| {
-                    error!(error = %e, "failed to count active users");
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "store_error",
-                        "Failed to look up users",
-                    )
-                })?;
+        let active_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM users WHERE status = 'active' AND kind = 'person'",
+        )
+        .fetch_one(&pool)
+        .await
+        .map_err(|e| {
+            error!(error = %e, "failed to count active users");
+            api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "store_error",
+                "Failed to look up users",
+            )
+        })?;
 
         if active_count != 1 {
             return Err(api_err(
@@ -1176,7 +1177,7 @@ pub async fn local_login(
 
         sqlx::query(
             "SELECT id, email, role, oidc_subject, avatar_url \
-             FROM users WHERE status = 'active' LIMIT 1",
+             FROM users WHERE status = 'active' AND kind = 'person' LIMIT 1",
         )
         .fetch_optional(&pool)
         .await
@@ -1426,7 +1427,7 @@ pub async fn trusted_proxy_login(
 
     let row = sqlx::query(
         "SELECT id, email, role, status, oidc_subject, avatar_url \
-         FROM users WHERE lower(email) = lower(?1) LIMIT 1",
+         FROM users WHERE lower(email) = lower(?1) AND kind = 'person' LIMIT 1",
     )
     .bind(&email)
     .fetch_optional(pool)

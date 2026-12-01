@@ -481,6 +481,24 @@ function makeExtraBuilds(): Array<Build> {
 function makeApiTokens(): Array<ApiTokenSummary> {
   return [
     {
+      id: 'token-demo-svc-001',
+      name: 'GitHub Actions',
+      prefix: 'oore_gha7c02f',
+      role: 'developer',
+      created_by: USER_IDS.deployBot,
+      created_by_email: 'deploy-bot',
+      service_account: true,
+      issued_by_email: 'demo+admin@oore.build',
+      created_at: ago(86400 * 4 + 3600 * 2),
+      expires_at: ago(-86400 * 86),
+      last_used_at: ago(60 * 25),
+      is_expired: false,
+      is_revoked: false,
+      abilities: ['read', 'build'],
+      abilities_chosen: true,
+      project_ids: [PROJECT_IDS.flutterShop],
+    },
+    {
       id: 'token-demo-001',
       name: 'Production deploys',
       prefix: 'oore_prod4a1c',

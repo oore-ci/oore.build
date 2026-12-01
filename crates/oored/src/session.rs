@@ -218,7 +218,7 @@ impl SessionStore {
             "SELECT u.id, u.email, u.oidc_subject, u.role, s.expires_at \
              FROM sessions s \
              JOIN users u ON u.id = s.user_id \
-             WHERE s.token_hash = ?1 AND s.expires_at > ?2 AND u.status = 'active'",
+             WHERE s.token_hash = ?1 AND s.expires_at > ?2 AND u.status = 'active' AND u.kind = 'person'",
         )
         .bind(&hashed)
         .bind(now)

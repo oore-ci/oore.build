@@ -119,8 +119,26 @@ function getApiTokenColumns({
     },
     {
       accessorKey: 'created_by_email',
-      header: 'Created by',
+      header: 'Acts as',
       enableSorting: false,
+      cell: ({ row }) =>
+        row.original.service_account ? (
+          <span className="space-y-0.5">
+            <span className="flex items-center gap-1.5">
+              {row.original.created_by_email}
+              <Badge variant="outline" className="text-xs">
+                Service account
+              </Badge>
+            </span>
+            {row.original.issued_by_email ? (
+              <span className="block text-xs text-muted-foreground">
+                Made by {row.original.issued_by_email}
+              </span>
+            ) : null}
+          </span>
+        ) : (
+          row.original.created_by_email
+        ),
     },
     {
       accessorKey: 'created_at',

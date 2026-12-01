@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   createLazyFileRoute,
   useNavigate,
@@ -24,6 +24,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { useHasPermissions } from '@/hooks/use-permissions'
 import { usePageClamp } from '@/hooks/use-page-clamp'
 import { useProjects } from '@/hooks/use-projects'
+import { useUsers } from '@/hooks/use-auth'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
   DEFAULT_TOKEN_ABILITIES,
@@ -116,6 +117,7 @@ const createTokenSchema = z
     abilities: z.array(z.enum(TOKEN_ABILITY_VALUES)),
     appScope: z.enum(['all', 'chosen']),
     projectIds: z.array(z.string()),
+    actsAs: z.string(),
   })
   .refine(
     (values) => values.appScope === 'all' || values.projectIds.length > 0,
@@ -128,23 +130,47 @@ interface CreateTokenDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   onCreated: (response: CreateApiTokenResponse) => void
+  /** Service account to make the token for, when opened from Users. */
+  serviceAccountId?: string
 }
+
+/** The token is the signed-in person's own. */
+const ACTS_AS_ME = 'me'
 
 function CreateTokenDialog({
   open,
   onOpenChange,
   onCreated,
+  serviceAccountId,
 }: CreateTokenDialogProps) {
   const authUser = useAuthStore((s) => s.user)
   const createMutation = useCreateApiToken()
   const projectsQuery = useProjects({ limit: 200 }, { enabled: open })
   const projects = projectsQuery.data?.projects ?? []
+  const isAdmin = authUser?.role === 'owner' || authUser?.role === 'admin'
+  const serviceAccountsQuery = useUsers(
+    isAdmin && open ? { kind: 'service', limit: 100 } : undefined,
+  )
+  const serviceAccounts = isAdmin
+    ? (serviceAccountsQuery.data?.users ?? []).filter(
+        (user) => user.kind === 'service' && user.status === 'active',
+      )
+    : []
+  const actsAsOptions = Object.fromEntries([
+    [ACTS_AS_ME, 'Me'],
+    ...serviceAccounts.map(
+      (account) =>
+        [
+          account.id,
+          `${account.display_name ?? account.email} (service account)`,
+        ] as const,
+    ),
+  ])
 
   const userRoleIndex = ROLE_HIERARCHY.indexOf(authUser?.role ?? 'qa_viewer')
-  const availableRoles = ROLE_HIERARCHY.slice(userRoleIndex)
   // Developer is the least privileged role that can trigger builds, which is
   // what most tokens are for. Users below it can only mint their own role.
-  const defaultRole = availableRoles.includes('developer')
+  const defaultRole = ROLE_HIERARCHY.slice(userRoleIndex).includes('developer')
     ? 'developer'
     : (authUser?.role ?? 'qa_viewer')
 
@@ -157,11 +183,31 @@ function CreateTokenDialog({
       abilities: DEFAULT_TOKEN_ABILITIES,
       appScope: 'all',
       projectIds: [],
+      actsAs: serviceAccountId ?? ACTS_AS_ME,
     },
     mode: 'onBlur',
   })
 
   const appScope = useWatch({ control: form.control, name: 'appScope' })
+  const actsAs = useWatch({ control: form.control, name: 'actsAs' })
+  const actingAccount = serviceAccounts.find((user) => user.id === actsAs)
+  // A service account's token cannot outrank the account.
+  const roleCeiling = actingAccount
+    ? Math.max(
+        userRoleIndex,
+        ROLE_HIERARCHY.indexOf(actingAccount.role ?? 'qa_viewer'),
+      )
+    : userRoleIndex
+  const availableRoles = ROLE_HIERARCHY.slice(roleCeiling)
+  const chosenRole = useWatch({ control: form.control, name: 'role' })
+  useEffect(() => {
+    if (!availableRoles.includes(chosenRole)) {
+      form.setValue(
+        'role',
+        availableRoles.includes('developer') ? 'developer' : availableRoles[0],
+      )
+    }
+  }, [availableRoles, chosenRole, form])
 
   function handleClose(nextOpen: boolean) {
     if (!nextOpen) {
@@ -183,6 +229,8 @@ function CreateTokenDialog({
         expires_at: expiresAt,
         abilities: values.abilities,
         project_ids: values.appScope === 'chosen' ? values.projectIds : [],
+        service_account_id:
+          values.actsAs === ACTS_AS_ME ? undefined : values.actsAs,
       },
       {
         onSuccess: (response) => {
@@ -230,6 +278,41 @@ function CreateTokenDialog({
                 </FormItem>
               )}
             />
+
+            {serviceAccounts.length > 0 ? (
+              <FormField
+                control={form.control}
+                name="actsAs"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Acts as</FormLabel>
+                    <Select
+                      value={field.value}
+                      onValueChange={(value) => field.onChange(value)}
+                      items={actsAsOptions}
+                    >
+                      <FormControl>
+                        <SelectTrigger className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                      </FormControl>
+                      <SelectContent>
+                        {Object.entries(actsAsOptions).map(([key, label]) => (
+                          <SelectItem key={key} value={key}>
+                            {label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <FormDescription>
+                      {actingAccount
+                        ? 'The token acts as the service account, so it keeps working when people leave. It can do no more than the account and you.'
+                        : 'The token acts as you and stops working if your account is disabled.'}
+                    </FormDescription>
+                  </FormItem>
+                )}
+              />
+            ) : null}
 
             <FormField
               control={form.control}
@@ -614,9 +697,14 @@ function ApiTokensPage() {
       ) : null}
 
       <CreateTokenDialog
-        open={createOpen}
-        onOpenChange={setCreateOpen}
+        key={search.for ?? 'me'}
+        open={createOpen || Boolean(search.for && canWrite)}
+        onOpenChange={(open) => {
+          setCreateOpen(open)
+          if (!open && search.for) updateSearch({ for: undefined })
+        }}
         onCreated={handleTokenCreated}
+        serviceAccountId={search.for}
       />
 
       <TokenCreatedDialog

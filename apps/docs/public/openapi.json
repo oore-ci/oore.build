@@ -14936,6 +14936,73 @@
         ]
       }
     },
+    "/v1/service-accounts": {
+      "post": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Create service account",
+        "description": "Creates a service account: an account that cannot sign in, owns API\ntokens and has a role and app memberships like a person. Change its\nrole, disable or re-enable it with the user endpoints. Disabling it\nrevokes all its tokens. Requires `owner` or `admin`; only the owner\ncan make an admin.",
+        "operationId": "create_service_account",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateServiceAccountRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Service account created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateServiceAccountResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A service account with this name exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/v1/settings/artifact-storage": {
       "get": {
         "tags": [
@@ -17137,6 +17204,15 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Only people, or only service accounts",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/UserKind"
+            }
           }
         ],
         "responses": {
@@ -18318,6 +18394,13 @@
           "is_revoked": {
             "type": "boolean"
           },
+          "issued_by_email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The person who made a service account's token."
+          },
           "last_used_at": {
             "type": [
               "integer",
@@ -18340,6 +18423,10 @@
           },
           "role": {
             "$ref": "#/components/schemas/UserRole"
+          },
+          "service_account": {
+            "type": "boolean",
+            "description": "Whether the token acts as a service account (`created_by`) rather\nthan a person."
           }
         }
       },
@@ -19075,6 +19162,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "actor_kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UserKind",
+                "description": "Whether the actor is a person or a service account."
+              }
             ]
           },
           "actor_name": {
@@ -21020,6 +21118,13 @@
           },
           "role": {
             "type": "string"
+          },
+          "service_account_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Make the token for this service account instead of yourself. The\ntoken acts as the service account. Owners and admins only."
           }
         }
       },
@@ -21776,6 +21881,34 @@
           }
         },
         "additionalProperties": false
+      },
+      "CreateServiceAccountRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "role"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Shown wherever the account acts, such as \"deploy-bot\"."
+          },
+          "role": {
+            "type": "string",
+            "description": "`admin`, `developer` or `qa_viewer`. Only the owner can make an admin."
+          }
+        }
+      },
+      "CreateServiceAccountResponse": {
+        "type": "object",
+        "required": [
+          "user"
+        ],
+        "properties": {
+          "user": {
+            "$ref": "#/components/schemas/User"
+          }
+        }
       },
       "CreateSigningIdentityRequest": {
         "type": "object",
@@ -31592,10 +31725,15 @@
             ]
           },
           "email": {
-            "type": "string"
+            "type": "string",
+            "description": "A person's email. Service accounts get a placeholder address that\ncannot receive mail."
           },
           "id": {
             "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/UserKind",
+            "description": "A person, or a service account that cannot sign in."
           },
           "role": {
             "$ref": "#/components/schemas/UserRole"
@@ -31608,6 +31746,14 @@
             "format": "int64"
           }
         }
+      },
+      "UserKind": {
+        "type": "string",
+        "description": "Whether an account is a person or a service account. Service accounts\ncannot sign in; they own API tokens for CI jobs and agents.",
+        "enum": [
+          "person",
+          "service"
+        ]
       },
       "UserProfileResponse": {
         "type": "object",
