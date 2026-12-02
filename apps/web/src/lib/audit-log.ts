@@ -339,6 +339,25 @@ const TEMPLATES = new Map<string, Template>(
       (d) => joined([labelled(d, 'reason')]),
     ),
     local_recovery_capability_minted: simple('created a recovery sign-in link'),
+    mcp_oauth_approved: (c) => ({
+      say: [plain('connected '), named(text(c.d, 'client_name'), 'an app')],
+      meta: joined([text(c.d, 'redirect_host'), text(c.d, 'abilities')]),
+    }),
+    mcp_oauth_denied: (c) => ({
+      say: [
+        plain('refused to connect '),
+        named(text(c.d, 'client_name'), 'an app'),
+      ],
+      meta: joined([text(c.d, 'ip')]),
+    }),
+    mcp_oauth_code_reused: (c) => ({
+      say: [
+        plain('revoked the token of '),
+        named(text(c.d, 'client_name'), 'an app'),
+        plain(' after its sign-in code was used twice'),
+      ],
+      meta: joined([text(c.d, 'ip')]),
+    }),
     device_login_approved: (c) => ({
       say: [plain('signed in '), named(text(c.d, 'client_name'), 'a device')],
       meta: joined([text(c.d, 'ip'), text(c.d, 'abilities')]),

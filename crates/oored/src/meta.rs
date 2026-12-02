@@ -76,6 +76,7 @@ pub async fn get_meta(
         .map_err(store_error)?
     {
         features.push("mcp".to_string());
+        features.push("mcp_oauth".to_string());
     }
 
     let (mut parts, _) = request.into_parts();

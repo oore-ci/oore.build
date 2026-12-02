@@ -411,6 +411,11 @@ pub(crate) const CATALOG: &[CodeAdvice] = &[
         false,
         "\"Ask a person first\" works for build, release_operate, release_manage and manage, and only for abilities the token holds.",
     ),
+    advice(
+        "mcp_oauth_not_pending",
+        false,
+        "The app's request was already approved, denied or expired. Connect the app again from the chat client.",
+    ),
 ];
 
 pub(crate) fn advice_for(code: &str) -> Option<&'static CodeAdvice> {

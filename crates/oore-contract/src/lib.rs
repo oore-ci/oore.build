@@ -8562,6 +8562,82 @@ pub struct ApproveDeviceLoginRequest {
     pub approval_abilities: Option<Vec<TokenAbility>>,
 }
 
+// ── MCP sign-in with OAuth ───────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum McpOAuthRequestStatus {
+    Pending,
+    Approved,
+    Denied,
+    /// Approved, and the client has traded its code for a token.
+    Consumed,
+    Expired,
+}
+
+/// A chat client asking to connect to Oore's MCP server, as the consent
+/// page shows it.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct McpOAuthRequestSummary {
+    /// The client's identifier: the HTTPS URL of its metadata document.
+    pub client_id: String,
+    /// The host of `client_id`, the part people can check.
+    pub client_host: String,
+    /// The name the client gives itself. The token is named after it.
+    pub client_name: String,
+    /// The client's home page, from its metadata document.
+    pub client_uri: Option<String>,
+    /// The client's logo, from its metadata document.
+    pub logo_uri: Option<String>,
+    /// Where the browser goes after you decide.
+    pub redirect_uri: String,
+    /// The host of `redirect_uri`.
+    pub redirect_host: String,
+    /// The browser returns to a program on this computer (`localhost`),
+    /// which any app on it could pretend to be.
+    pub redirect_is_local: bool,
+    /// Abilities the client asked for. Only a suggestion: you decide.
+    pub requested_abilities: Vec<TokenAbility>,
+    /// The address the request came from, as the daemon saw it.
+    pub requester_ip: Option<String>,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub status: McpOAuthRequestStatus,
+    /// The role the token gets: your own.
+    #[schema(value_type = UserRole)]
+    pub role: String,
+    /// Abilities you may give the token.
+    pub available_abilities: Vec<TokenAbility>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct ApproveMcpOAuthRequest {
+    /// What the token may do. Leave out for `read` and `build`. `read` is
+    /// always included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abilities: Option<Vec<TokenAbility>>,
+    /// Apps the token may reach. Leave out or empty for every app you reach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_ids: Option<Vec<String>>,
+    /// Unix time the token stops working. Leave out for 90 days.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    /// Abilities whose calls wait for a person to approve them ("ask a
+    /// person first"): any of `build`, `release_operate`, `release_manage`
+    /// and `manage` the token holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_abilities: Option<Vec<TokenAbility>>,
+}
+
+/// The outcome of approving or denying a client.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct McpOAuthDecision {
+    pub status: McpOAuthRequestStatus,
+    /// Send the browser here: the client's redirect URI with the
+    /// authorization code, or with `error=access_denied`.
+    pub redirect_to: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ApprovalPolicy, SizeBudget, SizeBudgetMode, TriggerConfig, UpdatePipelineRequest};

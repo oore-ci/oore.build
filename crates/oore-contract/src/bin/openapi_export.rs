@@ -60,6 +60,9 @@ use utoipa::{
         operations::get_device_login,
         operations::approve_device_login,
         operations::deny_device_login,
+        operations::get_mcp_oauth_request,
+        operations::approve_mcp_oauth_request,
+        operations::deny_mcp_oauth_request,
         // ── Runtime updates ──
         operations::get_runtime_update_status,
         operations::start_runtime_update,
@@ -877,6 +880,11 @@ use utoipa::{
         oore_contract::ApprovalRequestResult,
         oore_contract::ApprovalRequest,
         oore_contract::ListApprovalRequestsResponse,
+        // MCP sign-in with OAuth
+        oore_contract::McpOAuthRequestStatus,
+        oore_contract::McpOAuthRequestSummary,
+        oore_contract::ApproveMcpOAuthRequest,
+        oore_contract::McpOAuthDecision,
         operations::ReadinessResponse,
     )),
     tags(
@@ -1367,6 +1375,62 @@ mod operations {
         )
     )]
     pub(super) fn deny_device_login() {}
+
+    /// Get a chat client's request to connect
+    ///
+    /// Looks up a request a chat client made through OAuth to connect to
+    /// the MCP server, for the consent page. `request` comes from the
+    /// consent page link. Needs a browser session, not an API token, and
+    /// MCP turned on.
+    #[utoipa::path(get, path = "/v1/mcp/oauth/requests/{request}", tag = "Auth",
+        params(("request" = String, Path, description = "Request id from the consent page link")),
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "The request", body = McpOAuthRequestSummary),
+            (status = 401, description = "Unauthorized", body = ApiError),
+            (status = 403, description = "Signed in with an API token, or not allowed to create tokens", body = ApiError),
+            (status = 404, description = "No such request, or MCP is off", body = ApiError),
+        )
+    )]
+    pub(super) fn get_mcp_oauth_request() {}
+
+    /// Approve a chat client's request to connect
+    ///
+    /// Gives the client a single-use authorization code, which it trades
+    /// for an API token of yours with the abilities, apps and expiry chosen
+    /// here, never more than your own. Send the browser to `redirect_to`.
+    /// Needs a browser session, not an API token.
+    #[utoipa::path(post, path = "/v1/mcp/oauth/requests/{request}/approve", tag = "Auth",
+        params(("request" = String, Path, description = "Request id from the consent page link")),
+        request_body = ApproveMcpOAuthRequest,
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Approved", body = McpOAuthDecision),
+            (status = 400, description = "Invalid abilities, apps or expiry", body = ApiError),
+            (status = 401, description = "Unauthorized", body = ApiError),
+            (status = 403, description = "Signed in with an API token, or asking for more than you have", body = ApiError),
+            (status = 404, description = "No such request, or MCP is off", body = ApiError),
+            (status = 409, description = "Already approved, denied or expired", body = ApiError),
+        )
+    )]
+    pub(super) fn approve_mcp_oauth_request() {}
+
+    /// Deny a chat client's request to connect
+    ///
+    /// Send the browser to `redirect_to`, which tells the client
+    /// `access_denied`. Needs a browser session, not an API token.
+    #[utoipa::path(post, path = "/v1/mcp/oauth/requests/{request}/deny", tag = "Auth",
+        params(("request" = String, Path, description = "Request id from the consent page link")),
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Denied", body = McpOAuthDecision),
+            (status = 401, description = "Unauthorized", body = ApiError),
+            (status = 403, description = "Signed in with an API token", body = ApiError),
+            (status = 404, description = "No such request, or MCP is off", body = ApiError),
+            (status = 409, description = "Already approved, denied or expired", body = ApiError),
+        )
+    )]
+    pub(super) fn deny_mcp_oauth_request() {}
 
     // ── Runtime updates ──
 

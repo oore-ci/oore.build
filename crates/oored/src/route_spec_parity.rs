@@ -3,13 +3,19 @@
 
 use std::collections::BTreeSet;
 
-/// Routes that are not REST operations: browser pages and the MCP endpoint.
+/// Routes that are not REST operations: browser pages, the MCP endpoint and
+/// its OAuth protocol endpoints.
 const NOT_IN_SPEC: &[&str] = &[
     "/install/latest/{token}",
     "/install/register-device/{token}/profile.mobileconfig",
     "/install/register-device/{token}/callback",
     "/install/register-device/{token}/done",
     "/mcp",
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-protected-resource/mcp",
+    "/.well-known/oauth-authorization-server",
+    "/oauth/authorize",
+    "/oauth/token",
 ];
 
 const METHODS: &[&str] = &["get", "post", "put", "patch", "delete"];

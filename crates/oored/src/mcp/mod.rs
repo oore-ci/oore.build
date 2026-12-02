@@ -5,7 +5,10 @@
 //!   per request), through the official Rust SDK `rmcp`. Clients on older
 //!   revisions are served statelessly too.
 //! - Sign-in: `Authorization: Bearer <API token>` (a sign-in session token
-//!   works as well, for `oore mcp` on a signed-in machine).
+//!   works as well, for `oore mcp` on a signed-in machine). Hosted chat
+//!   clients get an API token through OAuth instead (see [`oauth`]); without
+//!   a valid token `/mcp` answers 401 with the protected resource metadata
+//!   URL.
 //! - Off until an owner turns on `mcp_enabled`. While it is off the route
 //!   answers 404, as if it did not exist.
 //! - Every tool sends ordinary API requests through the daemon's own router
@@ -15,6 +18,7 @@
 mod client;
 mod extras;
 pub(crate) mod logs;
+pub mod oauth;
 mod shape;
 mod tools;
 
@@ -77,11 +81,12 @@ pub fn mount(router: Router, state: Arc<AppState>) -> Router {
         Arc::new(NeverSessionManager::default()),
         config,
     );
+    let oauth = oauth::router(state.clone());
     let mcp = Router::new().route(PATH, any(entry)).with_state(McpState {
         app: state,
         service,
     });
-    router.merge(mcp)
+    router.merge(mcp).merge(oauth)
 }
 
 #[derive(Clone)]
@@ -142,13 +147,25 @@ fn origin_allowed(headers: &axum::http::HeaderMap) -> bool {
         || origin_authority.strip_suffix(default_port) == Some(host.as_str())
 }
 
-fn unauthorized(rejection: (StatusCode, axum::Json<oore_contract::ApiError>)) -> Response {
+/// A 401 that tells OAuth clients where to sign in (RFC 9728 §5.1).
+fn unauthorized(
+    rejection: (StatusCode, axum::Json<oore_contract::ApiError>),
+    issuer: Option<&str>,
+) -> Response {
     let mut response = rejection.into_response();
     if response.status() == StatusCode::UNAUTHORIZED {
-        response.headers_mut().insert(
-            header::WWW_AUTHENTICATE,
-            HeaderValue::from_static("Bearer realm=\"oore\""),
-        );
+        let challenge = match issuer {
+            Some(issuer) => format!(
+                "Bearer realm=\"oore\", resource_metadata=\"{}\"",
+                oauth::resource_metadata_url(issuer)
+            ),
+            None => "Bearer realm=\"oore\"".to_string(),
+        };
+        if let Ok(value) = HeaderValue::from_str(&challenge) {
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, value);
+        }
     }
     response
 }
@@ -181,13 +198,20 @@ async fn entry(State(state): State<McpState>, request: Request) -> Response {
     let session = match resolved {
         Ok(Some(session)) => session,
         Ok(None) => {
-            return unauthorized(api_err(
-                StatusCode::UNAUTHORIZED,
-                "invalid_session",
-                "Invalid or expired token",
-            ));
+            let issuer = oauth::issuer(&state.app, &parts.headers).await;
+            return unauthorized(
+                api_err(
+                    StatusCode::UNAUTHORIZED,
+                    "invalid_session",
+                    "Invalid or expired token",
+                ),
+                issuer.as_deref(),
+            );
         }
-        Err(rejection) => return unauthorized(rejection),
+        Err(rejection) => {
+            let issuer = oauth::issuer(&state.app, &parts.headers).await;
+            return unauthorized(rejection, issuer.as_deref());
+        }
     };
     parts.extensions.insert(Caller { session });
     let request = Request::from_parts(parts, body);

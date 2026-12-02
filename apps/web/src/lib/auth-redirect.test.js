@@ -38,6 +38,10 @@ test('the login page names where sign-in continues to', () => {
     describeRedirectPath('/device?code=BCDF-GHJK'),
     'the device sign-in',
   )
+  assert.equal(
+    describeRedirectPath('/connect?request=abc'),
+    'connecting the app',
+  )
   assert.equal(describeRedirectPath('/settings/users'), 'Settings')
   assert.equal(describeRedirectPath('/elsewhere'), 'the page you opened')
 })
