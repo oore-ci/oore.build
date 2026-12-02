@@ -156,6 +156,30 @@ async fn code_payload(event: &str) -> Value {
         };
         return signing_notification_payload(&expiry, crate::signing_expiry::Band::Week, 0);
     }
+    if event == "approval.requested" {
+        let approval = oore_contract::ApprovalRequest {
+            id: "a1".to_string(),
+            status: oore_contract::ApprovalRequestStatus::Pending,
+            ability: oore_contract::TokenAbility::ReleaseManage,
+            method: "POST".to_string(),
+            path: "/v1/releases/r1/raise".to_string(),
+            summary: "Raise a store release".to_string(),
+            request_body: None,
+            token_id: "t1".to_string(),
+            token_name: "ci-agent".to_string(),
+            requested_by_email: "dev@example.com".to_string(),
+            project_id: Some("p1".to_string()),
+            project_name: Some("FlutterShop".to_string()),
+            url: None,
+            created_at: 0,
+            expires_at: 86_400,
+            decided_by_email: None,
+            decided_at: None,
+            result: None,
+            can_decide: false,
+        };
+        return approval_notification_payload(&approval);
+    }
     if let Some(status) = event.strip_prefix("runner.") {
         return runner_notification_payload(&RunnerStateEvent {
             runner_id: "r1".to_string(),
@@ -180,6 +204,7 @@ async fn webhook_docs_examples_match_the_payloads_sent() {
         "build.qa_feedback",
         "release.",
         "signing.",
+        "approval.",
         "runner.",
     ] {
         assert!(

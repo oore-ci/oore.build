@@ -8327,6 +8327,12 @@ pub struct CreateApiTokenRequest {
     /// token acts as the service account. Owners and admins only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_account_id: Option<String>,
+    /// Abilities whose calls wait for a person to approve them ("ask a
+    /// person first"): any of `build`, `release_operate`, `release_manage`
+    /// and `manage` the token holds. A token made with a token keeps that
+    /// token's list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_abilities: Option<Vec<TokenAbility>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -8343,6 +8349,9 @@ pub struct CreateApiTokenResponse {
     /// Apps the token may reach. Empty means every app its creator reaches.
     #[serde(default)]
     pub project_ids: Vec<String>,
+    /// Abilities whose calls wait for a person to approve them.
+    #[serde(default)]
+    pub approval_abilities: Vec<TokenAbility>,
     /// The plaintext token. Only returned on creation, never again.
     pub token: String,
 }
@@ -8379,6 +8388,85 @@ pub struct ApiTokenSummary {
     /// The person who made a service account's token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issued_by_email: Option<String>,
+    /// Abilities whose calls wait for a person to approve them.
+    #[serde(default)]
+    pub approval_abilities: Vec<TokenAbility>,
+}
+
+/// Where an approval request stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalRequestStatus {
+    /// Waiting for a person.
+    Pending,
+    /// Approved, and the call is running now.
+    Running,
+    /// Approved and run. `result` holds the call's answer, which may itself
+    /// be an error.
+    Approved,
+    /// Approved, but the call could not run, for example because its token
+    /// was revoked. `result` says why.
+    Failed,
+    Denied,
+    /// Nobody answered in time.
+    Expired,
+}
+
+/// The answer of an approved call, as the API gave it.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ApprovalRequestResult {
+    /// The HTTP status the call answered with.
+    pub status: u16,
+    /// The JSON body it answered with, when it was JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<serde_json::Value>,
+}
+
+/// A call an API token made that waits for a person to approve it ("ask a
+/// person first"). A gated call answers 202 with this.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ApprovalRequest {
+    pub id: String,
+    pub status: ApprovalRequestStatus,
+    /// The ability the call needs.
+    pub ability: TokenAbility,
+    pub method: String,
+    /// Path and query of the call.
+    pub path: String,
+    /// What the call does, in a few words.
+    pub summary: String,
+    /// The JSON body of the call, with secret-looking values hidden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_body: Option<serde_json::Value>,
+    pub token_id: String,
+    pub token_name: String,
+    /// Email of the person who owns the token.
+    pub requested_by_email: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    /// The page in Oore where a person approves or denies it, when the
+    /// instance has a public web address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub created_at: i64,
+    pub expires_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by_email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<ApprovalRequestResult>,
+    /// Whether the caller may approve or deny it.
+    #[serde(default)]
+    pub can_decide: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ListApprovalRequestsResponse {
+    pub approval_requests: Vec<ApprovalRequest>,
+    pub total: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -8467,6 +8555,11 @@ pub struct ApproveDeviceLoginRequest {
     /// Unix time the token stops working. Leave out for 90 days.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+    /// Abilities whose calls wait for a person to approve them ("ask a
+    /// person first"): any of `build`, `release_operate`, `release_manage`
+    /// and `manage` the token holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_abilities: Option<Vec<TokenAbility>>,
 }
 
 #[cfg(test)]

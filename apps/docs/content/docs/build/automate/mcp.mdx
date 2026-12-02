@@ -186,9 +186,15 @@ each call sends an `Idempotency-Key` so a retry acts once.
 | `promote_build`    | `release_manage`  | Promotes a build into an environment, which can publish it.  |
 
 `release_manage` is off on new tokens. Turn it on only for an agent you trust
-to change a rollout. When a token must ask a person first, the tool answers
-`waiting_for_approval` with the approval request and does nothing until a
-person approves it in Oore.
+to change a rollout.
+
+When a token must [ask a person first](/team/api-tokens#ask-a-person-first),
+any tool that acts (builds as well as releases) answers
+`waiting_for_approval: true` with the `approval_request` (its `id`, `summary`
+and `url`) and does nothing yet. The call runs once, as the token, when a
+person approves it in Oore. Follow it with `get_approval_request`: `approved`
+carries the call's answer in `result`; `denied` and `expired` mean it never
+ran.
 
 Apps and pipelines can be given by name or ID. Results are kept small: builds
 leave out their full configuration, and log tools say when lines were left

@@ -1,5 +1,6 @@
 import type {
   ApiTokenSummary,
+  ApprovalRequest,
   Artifact,
   ArtifactStorageSettings,
   AuditLogEntry,
@@ -35,6 +36,7 @@ import type { JsonObject } from '@/lib/types'
 import type { Project, ProjectRole } from '@oore/client/models'
 import { demoArtifacts } from './data/artifacts'
 import { demoAuditLogs } from './data/audit-logs'
+import { demoApprovalRequests } from './data/approval-requests'
 import { demoBuildLogs } from './data/build-logs'
 import { demoBuildTests } from './data/build-tests'
 import { demoBuildFeedback } from './data/build-feedback'
@@ -162,6 +164,7 @@ interface DemoState {
   apiTokens: Array<ApiTokenSummary>
   /** Devices waiting at `/device`, keyed by the code they show. */
   deviceLogins: Array<DemoDeviceLogin>
+  approvalRequests: Array<ApprovalRequest>
   artifactStorage: ArtifactStorageSettings
   preferences: InstancePreferences
   externalAccessNetwork: ExternalAccessNetworkSettings
@@ -559,6 +562,7 @@ function makeApiTokens(): Array<ApiTokenSummary> {
       is_revoked: false,
       abilities: ['read', 'build', 'release_operate', 'release_manage'],
       abilities_chosen: true,
+      approval_abilities: ['release_manage'],
       project_ids: [PROJECT_IDS.flutterShop],
     },
     {
@@ -575,6 +579,7 @@ function makeApiTokens(): Array<ApiTokenSummary> {
       is_revoked: false,
       abilities: ['read', 'build'],
       abilities_chosen: true,
+      approval_abilities: ['build'],
       project_ids: [],
     },
     {
@@ -962,6 +967,7 @@ export function createDemoState(
     auditLogs: clone(demoAuditLogs),
     apiTokens: makeApiTokens(),
     deviceLogins: makeDeviceLogins(),
+    approvalRequests: clone(demoApprovalRequests),
     artifactStorage: clone(demoArtifactStorageSettings),
     preferences: clone(demoInstancePreferences),
     externalAccessNetwork: {

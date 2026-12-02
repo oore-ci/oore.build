@@ -102,11 +102,17 @@ pub(crate) async fn call(
         .send()
         .await
         .with_context(|| format!("failed to reach daemon at {}", api.daemon_url))?;
-    let status = response.status();
-    let text = response
+    let mut status = response.status();
+    let mut text = response
         .text()
         .await
         .with_context(|| format!("failed to read the {what} response"))?;
+    // A token set to "ask a person first" gets 202 and an approval request.
+    if let Some(approval) = crate::approval_wait::pending_approval(status.as_u16(), &text) {
+        let (answer_status, answer) = crate::approval_wait::settle(api, approval).await?;
+        status = reqwest::StatusCode::from_u16(answer_status).unwrap_or(status);
+        text = answer;
+    }
     if status.is_success() {
         if text.trim().is_empty() {
             return Ok(Value::Null);

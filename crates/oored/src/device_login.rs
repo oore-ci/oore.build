@@ -260,7 +260,7 @@ macro_rules! select_request {
         concat!(
             "SELECT id, user_code, client_name, requester_ip, requester_user_agent, \
              created_at, expires_at, interval_secs, last_polled_at_ms, status, decided_by, \
-             token_role, token_abilities, token_project_ids, token_expires_at \
+             token_role, token_abilities, token_project_ids, token_expires_at, token_approval_abilities \
              FROM device_login_requests WHERE ",
             $condition
         )
@@ -506,9 +506,15 @@ async fn issue_token(
         .unwrap_or_else(|| crate::api_tokens::DEFAULT_ABILITIES.to_vec());
     let project_ids =
         decode_project_ids(row.get::<Option<String>, _>("token_project_ids").as_deref());
+    let approval_abilities = crate::api_tokens::decode_approval_abilities(
+        row.get::<Option<String>, _>("token_approval_abilities")
+            .as_deref(),
+        &abilities,
+    );
     let limits = TokenLimits {
         abilities: Some(abilities.clone()),
         project_ids: project_ids.clone(),
+        approval_abilities,
     };
 
     let failed = db_error("failed to issue device sign-in token", "Failed to sign in");
@@ -582,6 +588,7 @@ async fn issue_token(
         expires_at,
         abilities,
         project_ids,
+        approval_abilities: limits.approval_abilities,
         token: created.token,
     })
 }
@@ -683,6 +690,7 @@ pub async fn approve(
         &auth.0,
         req.abilities.as_deref(),
         req.project_ids.as_deref(),
+        req.approval_abilities.as_deref(),
     )
     .await?;
     let abilities = limits.abilities.clone().unwrap_or_default();
@@ -698,7 +706,8 @@ pub async fn approve(
     let id: String = row.get("id");
     let updated = sqlx::query(
         "UPDATE device_login_requests SET status = 'approved', decided_by = ?1, decided_at = ?2, \
-           token_role = ?3, token_abilities = ?4, token_project_ids = ?5, token_expires_at = ?6 \
+           token_role = ?3, token_abilities = ?4, token_project_ids = ?5, token_expires_at = ?6, \
+           token_approval_abilities = ?8 \
          WHERE id = ?7 AND status = 'pending' AND expires_at > ?2",
     )
     .bind(&auth.0.user_id)
@@ -708,6 +717,10 @@ pub async fn approve(
     .bind(encode_list(limits.project_ids.iter().map(String::as_str)))
     .bind(expires_at)
     .bind(&id)
+    .bind(
+        (!limits.approval_abilities.is_empty())
+            .then(|| encode_list(limits.approval_abilities.iter().map(|a| a.as_str()))),
+    )
     .execute(&state.db)
     .await
     .map_err(db_error(
@@ -729,6 +742,7 @@ pub async fn approve(
         "role": auth.0.role,
         "abilities": abilities.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(" "),
         "projects": limits.project_ids.join(" "),
+        "ask_first": limits.approval_abilities.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(" "),
         "expires_at": expires_at,
     });
     if let Err(e) = write_audit_log(

@@ -102,6 +102,12 @@ const NOTIFICATION_EVENT_GROUPS = [
     ],
   },
   {
+    label: 'Agents',
+    events: [
+      { value: 'approval_requested', label: 'Agent waiting for approval' },
+    ],
+  },
+  {
     label: 'Runners',
     events: [{ value: 'runner_offline', label: 'Runner offline' }],
   },

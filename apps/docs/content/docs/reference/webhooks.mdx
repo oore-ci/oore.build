@@ -86,16 +86,17 @@ Every payload has `event`, which names what happened, and `timestamp`, in
 Unix seconds. The rest depends on the event family below. New fields may be
 added; ignore the ones you do not know.
 
-| `event`                                                                                                                                                                                                                         | Channel filter                                                                                                                                                  | Family                       |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
-| `build.succeeded`, `build.failed`, `build.canceled`, `build.timed_out`, `build.expired`                                                                                                                                         | `succeeded`, `failed`, `canceled`, `timed_out`, `expired`                                                                                                       | [Build](#build-events)       |
-| `build.approval_needed`                                                                                                                                                                                                         | `build_approval_needed`                                                                                                                                         | [Build](#build-events)       |
-| `build.qa_feedback`                                                                                                                                                                                                             | `qa_feedback`                                                                                                                                                   | [Feedback](#tester-feedback) |
-| `release.release_uploaded`, `release.release_blocked`, `release.release_submitted`, `release.release_approved`, `release.release_rejected`, `release.release_live`, `release.release_approval_needed`, `release.release_failed` | `release_uploaded`, `release_blocked`, `release_submitted`, `release_approved`, `release_rejected`, `release_live`, `release_approval_needed`, `release_failed` | [Release](#release-events)   |
-| `release.rollout_step_raised`, `release.rollout_halted`, `release.rollout_completed`                                                                                                                                            | `rollout_step_raised`, `rollout_halted`, `rollout_completed`                                                                                                    | [Release](#release-events)   |
-| `signing.expiring`                                                                                                                                                                                                              | `signing_expiring`                                                                                                                                              | [Signing](#signing-expiry)   |
-| `runner.offline`                                                                                                                                                                                                                | `runner_offline`                                                                                                                                                | [Runner](#runner-offline)    |
-| `build.test`                                                                                                                                                                                                                    | sent by **Test** only                                                                                                                                           | [Build](#build-events)       |
+| `event`                                                                                                                                                                                                                         | Channel filter                                                                                                                                                  | Family                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| `build.succeeded`, `build.failed`, `build.canceled`, `build.timed_out`, `build.expired`                                                                                                                                         | `succeeded`, `failed`, `canceled`, `timed_out`, `expired`                                                                                                       | [Build](#build-events)          |
+| `build.approval_needed`                                                                                                                                                                                                         | `build_approval_needed`                                                                                                                                         | [Build](#build-events)          |
+| `build.qa_feedback`                                                                                                                                                                                                             | `qa_feedback`                                                                                                                                                   | [Feedback](#tester-feedback)    |
+| `release.release_uploaded`, `release.release_blocked`, `release.release_submitted`, `release.release_approved`, `release.release_rejected`, `release.release_live`, `release.release_approval_needed`, `release.release_failed` | `release_uploaded`, `release_blocked`, `release_submitted`, `release_approved`, `release_rejected`, `release_live`, `release_approval_needed`, `release_failed` | [Release](#release-events)      |
+| `release.rollout_step_raised`, `release.rollout_halted`, `release.rollout_completed`                                                                                                                                            | `rollout_step_raised`, `rollout_halted`, `rollout_completed`                                                                                                    | [Release](#release-events)      |
+| `signing.expiring`                                                                                                                                                                                                              | `signing_expiring`                                                                                                                                              | [Signing](#signing-expiry)      |
+| `approval.requested`                                                                                                                                                                                                            | `approval_requested`                                                                                                                                            | [Approval](#approval-requested) |
+| `runner.offline`                                                                                                                                                                                                                | `runner_offline`                                                                                                                                                | [Runner](#runner-offline)       |
+| `build.test`                                                                                                                                                                                                                    | sent by **Test** only                                                                                                                                           | [Build](#build-events)          |
 
 ### Build events
 
@@ -228,6 +229,34 @@ such as `rollout_percent` on the App Store, are `null`.
 
 `band` is `month` (30 days left), `week` (7 days left) or `expired`. `path`
 is where in the web UI to replace the file.
+
+### Approval requested
+
+```json
+{
+  "event": "approval.requested",
+  "project_id": "0198f3a0-1b2c-7d3e-8f40-5a6b7c8d9e0f",
+  "project_name": "FlutterShop",
+  "approval_request": {
+    "id": "0198f3c9-1111-7222-8333-444455556666",
+    "summary": "Raise a store release to 50%",
+    "ability": "release_manage",
+    "method": "POST",
+    "path": "/v1/releases/0198f3c4-aaaa-7bbb-8ccc-000011112222/raise",
+    "token_id": "0198f3b0-9999-7888-8777-666655554444",
+    "token_name": "release-agent",
+    "requested_by_email": "dev@example.com",
+    "expires_at": 1763568000,
+    "web_path": "/approvals/0198f3c9-1111-7222-8333-444455556666"
+  },
+  "timestamp": 1763481600
+}
+```
+
+Sent when an API token set to "ask a person first" makes a call that needs
+a person's approval. `project_id` and `project_name` are `null` for a call
+that is not about one app. `web_path` is where in the web UI to approve or
+deny it. See [API tokens](/team/api-tokens#ask-a-person-first).
 
 ### Runner offline
 

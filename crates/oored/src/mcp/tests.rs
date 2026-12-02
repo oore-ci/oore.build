@@ -371,6 +371,65 @@ async fn build_tools_go_through_the_api_checks() {
     );
 }
 
+#[tokio::test]
+async fn a_call_that_waits_for_a_person_says_so() {
+    let d = daemon().await;
+    enable(&d.pool).await;
+    sqlx::query(
+        "INSERT INTO builds (id, project_id, pipeline_id, build_number, status, trigger_type, \
+           queued_at, created_at, updated_at) \
+         VALUES ('b3', 'p1', 'pl1', 13, 'running', 'manual', 0, 0, 0)",
+    )
+    .execute(&d.pool)
+    .await
+    .unwrap();
+    let created: Value = reqwest::Client::new()
+        .post(format!("{}/v1/api-tokens", d.base))
+        .bearer_auth(&d.dev)
+        .json(&json!({"name": "agent", "role": "developer", "abilities": ["build"], "approval_abilities": ["build"]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = created["token"].as_str().unwrap();
+
+    let waiting = call(&d, token, "cancel_build", json!({"build_id": "b3"})).await;
+    assert_ne!(waiting["isError"], true, "{waiting}");
+    let text = waiting["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with(
+            "Waiting for a person to approve. Nothing was done yet. Approval request "
+        ),
+        "{text}"
+    );
+    assert_eq!(waiting["structuredContent"]["waiting_for_approval"], true);
+    assert!(
+        text.ends_with("Ask again with get_approval_request."),
+        "{text}"
+    );
+    let status: String = sqlx::query_scalar("SELECT status FROM builds WHERE id = 'b3'")
+        .fetch_one(&d.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "running");
+
+    let id: String = sqlx::query_scalar("SELECT id FROM approval_requests")
+        .fetch_one(&d.pool)
+        .await
+        .unwrap();
+    let read = call(
+        &d,
+        token,
+        "get_approval_request",
+        json!({"approval_request_id": id}),
+    )
+    .await;
+    assert_eq!(read["structuredContent"]["status"], "pending", "{read}");
+    assert_eq!(read["structuredContent"]["summary"], "Cancel a build");
+}
+
 /// Makes an API token as `session` with the given abilities.
 async fn token_with(d: &Daemon, session: &str, abilities: Value) -> String {
     let response = reqwest::Client::new()
@@ -506,14 +565,29 @@ async fn release_tools_need_a_token_with_the_ability() {
 
 #[test]
 fn an_approval_request_is_reported_as_waiting() {
+    // The API's 202 body is an ApprovalRequest.
     let pending = json!({
         "id": "apr_1", "status": "pending", "ability": "release_manage",
-        "url": "https://oore.example/approvals/apr_1",
+        "method": "POST", "path": "/v1/releases/r1/complete",
+        "summary": "Complete a release", "token_id": "t1", "token_name": "agent",
+        "requested_by_email": "dev@example.com", "created_at": 0, "expires_at": 86400,
+        "url": "https://oore.example/approvals/apr_1", "can_decide": false,
     });
-    let reported = super::tools::waiting_for_approval_for_tests(&pending).unwrap();
+    let reported = super::tools::waiting_for_approval_for_tests(202, &pending).unwrap();
     assert_eq!(reported["waiting_for_approval"], true);
-    assert!(reported["next"].as_str().unwrap().contains("apr_1"));
-    // A release never looks like one.
+    assert_eq!(reported["approval_request"]["id"], "apr_1");
+    assert_eq!(
+        reported["approval_request"]["url"],
+        "https://oore.example/approvals/apr_1"
+    );
+    // Who asked is not repeated to the agent.
+    assert!(reported["approval_request"].get("token_id").is_none());
+    let next = reported["next"].as_str().unwrap();
+    assert!(next.contains("apr_1"), "{next}");
+    assert!(next.contains("get_approval_request"), "{next}");
+    // An accepted release action is an ordinary answer, not a wait.
     let release = json!({"id": "r1", "state": "paused", "status": "pending"});
-    assert!(super::tools::waiting_for_approval_for_tests(&release).is_none());
+    assert!(super::tools::waiting_for_approval_for_tests(202, &release).is_none());
+    // Only a 202 is a wait.
+    assert!(super::tools::waiting_for_approval_for_tests(200, &pending).is_none());
 }

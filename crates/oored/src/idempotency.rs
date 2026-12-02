@@ -101,7 +101,12 @@ pub async fn idempotent(
     let response = next.run(Request::from_parts(parts, Body::from(body))).await;
     let status = response.status();
     // A failure that may pass on a later try is not kept, so the retry runs.
-    if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
+    // A call held for a person's approval did not run. Its retry with the
+    // same key finds the approval request (`approval_requests`).
+    if status.is_server_error()
+        || status == StatusCode::TOO_MANY_REQUESTS
+        || crate::approval_requests::held_call(status).is_some()
+    {
         release(pool, &scope).await;
         return response;
     }

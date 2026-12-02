@@ -98,11 +98,21 @@ function getApiTokenColumns({
       enableSorting: false,
       cell: ({ row }) => (
         <div className="flex max-w-64 flex-wrap gap-1">
-          {(row.original.abilities ?? []).map((ability) => (
-            <Badge key={ability} variant="outline">
-              {tokenAbilityLabel(ability)}
-            </Badge>
-          ))}
+          {(row.original.abilities ?? []).map((ability) => {
+            const asksFirst = (row.original.approval_abilities ?? []).includes(
+              ability,
+            )
+            return (
+              <Badge
+                key={ability}
+                variant={asksFirst ? 'warning' : 'outline'}
+                title={asksFirst ? 'Asks a person first' : undefined}
+              >
+                {tokenAbilityLabel(ability)}
+                {asksFirst ? ', asks first' : ''}
+              </Badge>
+            )
+          })}
         </div>
       ),
     },

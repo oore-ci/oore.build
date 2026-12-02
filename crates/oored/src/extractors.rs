@@ -30,17 +30,33 @@ impl AuthUser {
     /// These checks guard instance administration, so an API token also
     /// needs the `manage` ability.
     pub fn require_role(&self, allowed: &[&str]) -> Result<(), (StatusCode, Json<ApiError>)> {
-        let admin_only = !allowed.contains(&"developer") && !allowed.contains(&"qa_viewer");
-        if allowed.contains(&self.0.role.as_str())
-            && (!admin_only || self.0.has_ability(crate::session::Ability::Manage))
-        {
-            Ok(())
-        } else {
+        use crate::session::{Ability, AbilityCheck, GateCheck, ability_check, record_gated};
+        let refused = || {
             Err(api_err(
                 StatusCode::FORBIDDEN,
                 "insufficient_role",
                 "You do not have permission to perform this action",
             ))
+        };
+        if !allowed.contains(&self.0.role.as_str()) {
+            return refused();
+        }
+        let admin_only = !allowed.contains(&"developer") && !allowed.contains(&"qa_viewer");
+        if !admin_only {
+            return Ok(());
+        }
+        match ability_check(self.0.token.as_deref(), Ability::Manage) {
+            AbilityCheck::Allowed => Ok(()),
+            AbilityCheck::Denied => refused(),
+            AbilityCheck::Gated => {
+                record_gated(
+                    Ability::Manage,
+                    GateCheck::Role {
+                        roles: allowed.iter().map(|r| (*r).to_string()).collect(),
+                    },
+                );
+                refused()
+            }
         }
     }
 
@@ -107,13 +123,31 @@ pub async fn scope_request_auth(
     next: Next,
 ) -> Response {
     let mut grant = None;
-    if let Some(token) = extract_bearer(request.headers()).map(str::to_owned)
+    let mut replay = false;
+    // An approved call replayed by `approval_requests`, acting as its token.
+    // Extensions never come from the wire, so only the daemon can set this.
+    if let Some(crate::approval_requests::ApprovedReplay(session)) =
+        request
+            .extensions_mut()
+            .remove::<crate::approval_requests::ApprovedReplay>()
+    {
+        replay = true;
+        grant = session.token.clone();
+        request.extensions_mut().insert(ResolvedAuth(*session));
+    } else if let Some(token) = extract_bearer(request.headers()).map(str::to_owned)
         && let Ok(Some(session)) = authenticate_bearer(&state, &token).await
     {
         grant = session.token.clone();
         request.extensions_mut().insert(ResolvedAuth(session));
     }
-    crate::session::scope_request_grant(grant, next.run(request)).await
+    // Gates hold calls that change something; reads always run.
+    let enforce = !replay
+        && crate::approval_requests::is_mutating(request.method())
+        && grant
+            .as_ref()
+            .is_some_and(|grant| !grant.approval_abilities.is_empty());
+    let gate = Arc::new(crate::session::RequestGate::new(enforce));
+    crate::session::scope_request(grant, gate, next.run(request)).await
 }
 
 impl FromRequestParts<Arc<AppState>> for AuthUser {

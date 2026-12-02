@@ -48,6 +48,9 @@ pub struct ApiFailure {
     /// Whether the body was an Oore API error. A bare 404 without one means
     /// the route does not exist on this daemon.
     pub from_api: bool,
+    /// The call waits for a person: the API answered 202 with this
+    /// approval request ("ask a person first").
+    pub approval: Option<Value>,
 }
 
 impl ApiFailure {
@@ -58,6 +61,7 @@ impl ApiFailure {
             message: message.into(),
             hint: None,
             from_api: false,
+            approval: None,
         }
     }
 
@@ -137,6 +141,7 @@ impl ApiClient {
                     message: "idempotency_key must be printable ASCII".to_string(),
                     hint: None,
                     from_api: false,
+                    approval: None,
                 })?;
                 headers.insert(HeaderName::from_static("idempotency-key"), value);
             }
@@ -169,6 +174,16 @@ impl ApiClient {
             .await
             .map_err(|_| ApiFailure::internal("The API answer was too large to read."))?;
 
+        if let Some(body) = held_for_approval(status, &bytes) {
+            return Err(ApiFailure {
+                status,
+                code: "approval_required".to_string(),
+                message: "Waiting for a person to approve this call".to_string(),
+                hint: None,
+                from_api: true,
+                approval: Some(body),
+            });
+        }
         if status.is_success() {
             if bytes.is_empty() {
                 return Ok(Value::Null);
@@ -198,6 +213,7 @@ impl ApiClient {
                     .to_string()
             }),
             hint: field("hint").or_else(|| field("details")),
+            approval: None,
         })
     }
 }
@@ -217,3 +233,14 @@ fn default_code(status: StatusCode) -> &'static str {
 /// How long a tool may wait in one call before it answers. Clients give
 /// up on a tool call after about a minute.
 pub const MAX_WAIT: Duration = Duration::from_secs(50);
+
+/// The approval request in a 202 answer, when the call was held for a
+/// person's approval ("ask a person first"). Other 202 answers, such as an
+/// accepted release action, are ordinary successes.
+pub(super) fn held_for_approval(status: StatusCode, bytes: &[u8]) -> Option<Value> {
+    if status != StatusCode::ACCEPTED {
+        return None;
+    }
+    let body: Value = serde_json::from_slice(bytes).ok()?;
+    (body.get("token_id").is_some() && body.get("ability").is_some()).then_some(body)
+}

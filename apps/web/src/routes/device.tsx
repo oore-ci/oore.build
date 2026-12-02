@@ -251,6 +251,7 @@ function DeviceReview({ summary }: { summary: DeviceLoginRequestSummary }) {
       summary.available_abilities.includes(ability),
     ),
   )
+  const [askFirst, setAskFirst] = useState<Array<TokenAbility>>([])
   const [appScope, setAppScope] =
     useState<keyof typeof TOKEN_APP_SCOPE_OPTIONS>('all')
   const [projectIds, setProjectIds] = useState<Array<string>>([])
@@ -274,6 +275,12 @@ function DeviceReview({ summary }: { summary: DeviceLoginRequestSummary }) {
         body: {
           abilities: abilities.filter((ability) =>
             summary.available_abilities.includes(ability),
+          ),
+          // Only abilities the token holds can ask first.
+          approval_abilities: askFirst.filter(
+            (ability) =>
+              abilities.includes(ability) &&
+              summary.available_abilities.includes(ability),
           ),
           project_ids: appScope === 'chosen' ? projectIds : [],
           expires_at:
@@ -306,6 +313,8 @@ function DeviceReview({ summary }: { summary: DeviceLoginRequestSummary }) {
             value={abilities}
             onChange={setAbilities}
             available={summary.available_abilities}
+            askFirst={askFirst}
+            onAskFirstChange={setAskFirst}
           />
         </Stack>
         <div className="grid gap-4 sm:grid-cols-2">

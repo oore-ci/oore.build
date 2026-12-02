@@ -62,7 +62,17 @@ pub struct TokenLimits {
     pub abilities: Option<Vec<Ability>>,
     /// Empty means every app the creator reaches.
     pub project_ids: Vec<String>,
+    /// Abilities whose calls wait for a person to approve them.
+    pub approval_abilities: Vec<Ability>,
 }
+
+/// Abilities that can be set to "ask a person first". Reading never waits.
+pub const GATEABLE_ABILITIES: [Ability; 4] = [
+    Ability::Build,
+    Ability::ReleaseOperate,
+    Ability::ReleaseManage,
+    Ability::Manage,
+];
 
 pub struct CreatedApiToken {
     pub id: String,
@@ -93,10 +103,12 @@ where
         .map(|abilities| encode_list(abilities.iter().map(|a| a.as_str())));
     let project_ids = (!limits.project_ids.is_empty())
         .then(|| encode_list(limits.project_ids.iter().map(String::as_str)));
+    let approval_abilities = (!limits.approval_abilities.is_empty())
+        .then(|| encode_list(limits.approval_abilities.iter().map(|a| a.as_str())));
 
     sqlx::query(
-        "INSERT INTO api_tokens (id, name, token_hash, prefix, created_by, role, expires_at, created_at, abilities, project_ids) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT INTO api_tokens (id, name, token_hash, prefix, created_by, role, expires_at, created_at, abilities, project_ids, approval_abilities) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )
     .bind(&id)
     .bind(name)
@@ -108,6 +120,7 @@ where
     .bind(now)
     .bind(abilities)
     .bind(project_ids)
+    .bind(approval_abilities)
     .execute(executor)
     .await?;
 
@@ -139,6 +152,15 @@ pub(crate) fn decode_project_ids(raw: Option<&str>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Abilities a token must ask a person for. Only abilities it holds count.
+pub(crate) fn decode_approval_abilities(raw: Option<&str>, held: &[Ability]) -> Vec<Ability> {
+    decode_abilities(raw)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|a| GATEABLE_ABILITIES.contains(a) && held.contains(a))
+        .collect()
+}
+
 /// Abilities a token holds: the stored list, or what its role implies.
 pub(crate) fn token_abilities(stored: Option<&str>, role: &str) -> Vec<Ability> {
     decode_abilities(stored).unwrap_or_else(|| Ability::implied_by_role(role))
@@ -156,20 +178,39 @@ pub(crate) async fn validate_api_token_hash(
     pool: &SqlitePool,
     token_hash: &str,
 ) -> Result<Option<SessionInfo>, sqlx::Error> {
+    load_token_session(pool, "t.token_hash", token_hash).await
+}
+
+/// The session of an API token by its id, if the token still works: not
+/// revoked, not expired, and its owner still active. Used to run an
+/// approved call as the token that asked for it.
+pub(crate) async fn session_for_token_id(
+    pool: &SqlitePool,
+    token_id: &str,
+) -> Result<Option<SessionInfo>, sqlx::Error> {
+    load_token_session(pool, "t.id", token_id).await
+}
+
+async fn load_token_session(
+    pool: &SqlitePool,
+    column: &'static str,
+    value: &str,
+) -> Result<Option<SessionInfo>, sqlx::Error> {
     let now = now_unix();
 
-    let row = sqlx::query(
+    // `column` is one of two fixed names, never caller input.
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT t.id, t.name AS token_name, t.role AS token_role, t.expires_at AS token_expires_at, \
-                t.abilities, t.project_ids, \
+                t.abilities, t.project_ids, t.approval_abilities, \
                 u.id AS user_id, u.email, u.oidc_subject, u.role AS current_role \
          FROM api_tokens t \
          JOIN users u ON u.id = t.created_by \
-         WHERE t.token_hash = ?1 \
+         WHERE {column} = ?1 \
            AND t.revoked_at IS NULL \
            AND (t.expires_at IS NULL OR t.expires_at > ?2) \
-           AND u.status = 'active'",
-    )
-    .bind(token_hash)
+           AND u.status = 'active'"
+    )))
+    .bind(value)
     .bind(now)
     .fetch_optional(pool)
     .await?;
@@ -180,13 +221,19 @@ pub(crate) async fn validate_api_token_hash(
         let current_role: String = r.get("current_role");
         let abilities: Option<String> = r.get("abilities");
         let project_ids: Option<String> = r.get("project_ids");
+        let approval_abilities: Option<String> = r.get("approval_abilities");
+        let abilities_chosen = abilities.is_some();
+        let abilities = token_abilities(abilities.as_deref(), &token_role);
         let grant = TokenGrant {
             id: r.get("id"),
             name: r.get("token_name"),
-            abilities: token_abilities(abilities.as_deref(), &token_role),
+            approval_abilities: decode_approval_abilities(
+                approval_abilities.as_deref(),
+                &abilities,
+            ),
+            abilities,
             project_ids: decode_project_ids(project_ids.as_deref()),
-            approval_abilities: Vec::new(),
-            abilities_chosen: abilities.is_some(),
+            abilities_chosen,
         };
         Some(SessionInfo {
             user_id: r.get("user_id"),
@@ -283,7 +330,7 @@ pub async fn list_api_tokens_handler(
         })?;
 
     let mut query = QueryBuilder::<Sqlite>::new(
-        "SELECT t.id, t.name, t.prefix, t.role, t.created_by, t.created_at, t.expires_at, t.last_used_at, t.revoked_at, t.abilities, t.project_ids, CASE WHEN u.kind = 'service' THEN COALESCE(u.display_name, u.email) ELSE u.email END AS created_by_email, u.kind AS created_by_kind, ib.email AS issued_by_email FROM api_tokens t JOIN users u ON u.id = t.created_by LEFT JOIN users ib ON ib.id = t.issued_by WHERE 1 = 1",
+        "SELECT t.id, t.name, t.prefix, t.role, t.created_by, t.created_at, t.expires_at, t.last_used_at, t.revoked_at, t.abilities, t.project_ids, t.approval_abilities, CASE WHEN u.kind = 'service' THEN COALESCE(u.display_name, u.email) ELSE u.email END AS created_by_email, u.kind AS created_by_kind, ib.email AS issued_by_email FROM api_tokens t JOIN users u ON u.id = t.created_by LEFT JOIN users ib ON ib.id = t.issued_by WHERE 1 = 1",
     );
     if !is_admin {
         query
@@ -326,11 +373,14 @@ pub async fn list_api_tokens_handler(
             let role: String = r.get("role");
             let abilities: Option<String> = r.get("abilities");
             let project_ids: Option<String> = r.get("project_ids");
+            let approval_abilities: Option<String> = r.get("approval_abilities");
+            let held = token_abilities(abilities.as_deref(), &role);
             ApiTokenSummary {
                 id: r.get("id"),
                 name: r.get("name"),
                 prefix: r.get("prefix"),
-                abilities: token_abilities(abilities.as_deref(), &role),
+                approval_abilities: decode_approval_abilities(approval_abilities.as_deref(), &held),
+                abilities: held,
                 abilities_chosen: abilities.is_some(),
                 project_ids: decode_project_ids(project_ids.as_deref()),
                 role,
@@ -454,6 +504,7 @@ pub async fn create_api_token_handler(
         &auth.0,
         req.abilities.as_deref(),
         req.project_ids.as_deref(),
+        req.approval_abilities.as_deref(),
     )
     .await?;
 
@@ -506,6 +557,17 @@ pub async fn create_api_token_handler(
     if let Some(account_id) = &service_account {
         details.push_str(&format!(", service_account={account_id}"));
     }
+    if !limits.approval_abilities.is_empty() {
+        details.push_str(&format!(
+            ", ask_first={}",
+            limits
+                .approval_abilities
+                .iter()
+                .map(|a| a.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
+    }
     if let Err(e) = write_audit_log(
         &pool,
         Some(&auth.0.user_id),
@@ -535,6 +597,7 @@ pub async fn create_api_token_handler(
         expires_at: req.expires_at,
         abilities,
         project_ids: limits.project_ids,
+        approval_abilities: limits.approval_abilities,
         token: created.token,
     }))
 }
@@ -548,6 +611,7 @@ pub(crate) async fn resolve_token_limits(
     creator: &SessionInfo,
     abilities: Option<&[Ability]>,
     project_ids: Option<&[String]>,
+    approval_abilities: Option<&[Ability]>,
 ) -> Result<TokenLimits, (StatusCode, Json<oore_contract::ApiError>)> {
     let caller = creator.token.as_deref();
 
@@ -647,9 +711,46 @@ pub(crate) async fn resolve_token_limits(
         }
     }
 
+    // "Ask a person first": only abilities the token holds, never `read`.
+    // A token made by a gated token keeps the caller's gates.
+    let held = abilities.clone().unwrap_or_default();
+    let mut gates: Vec<Ability> = approval_abilities.unwrap_or_default().to_vec();
+    if let Some(bad) = gates.iter().find(|a| !GATEABLE_ABILITIES.contains(a)) {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            "invalid_approval_abilities",
+            format!(
+                "'{}' cannot wait for approval; choose from build, release_operate, release_manage and manage",
+                bad.as_str()
+            ),
+        ));
+    }
+    if let Some(missing) = gates.iter().find(|a| !held.contains(a)) {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            "invalid_approval_abilities",
+            format!(
+                "The token does not have the '{}' ability, so it cannot ask first for it",
+                missing.as_str()
+            ),
+        ));
+    }
+    if let Some(grant) = caller {
+        gates.extend(
+            grant
+                .approval_abilities
+                .iter()
+                .copied()
+                .filter(|a| held.contains(a)),
+        );
+    }
+    gates.sort();
+    gates.dedup();
+
     Ok(TokenLimits {
         abilities,
         project_ids: ids,
+        approval_abilities: gates,
     })
 }
 

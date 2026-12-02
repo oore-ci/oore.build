@@ -420,6 +420,21 @@ pub const TOOLS: &[ToolSpec] = &[
         },
     },
     ToolSpec {
+        name: "get_approval_request",
+        title: "Get an approval request",
+        description: "Whether a call that waits for a person's approval was approved, denied or \
+                      expired, and once approved, the call's answer.",
+        kind: Kind::Read,
+        destructive: false,
+        idempotent: true,
+        schema: || {
+            object(
+                json!({"approval_request_id": {"type": "string", "description": "The id a tool returned while waiting for approval."}}),
+                &["approval_request_id"],
+            )
+        },
+    },
+    ToolSpec {
         name: "pause_release",
         title: "Pause a store release",
         description: "Pauses a Google Play staged rollout where it is. Nobody new gets the update until it is resumed. Needs the release_operate ability.",
@@ -572,14 +587,37 @@ pub fn describe(spec: &ToolSpec) -> Tool {
         .destructive(spec.destructive)
         .idempotent(spec.idempotent)
         .open_world(false);
-    let output: JsonObject = match output_schema(spec.name) {
+    let mut output: JsonObject = match output_schema(spec.name) {
         Value::Object(map) => map,
         _ => JsonObject::new(),
     };
+    if spec.kind != Kind::Read {
+        allow_waiting(&mut output);
+    }
     Tool::new(spec.name, spec.description, std::sync::Arc::new(schema))
         .with_title(spec.title)
         .with_annotations(annotations)
         .with_raw_output_schema(std::sync::Arc::new(output))
+}
+
+/// Any call that acts may be held for a person's approval ("ask a person
+/// first"); its answer then has only the waiting fields, so none of the
+/// tool's own fields can be required.
+fn allow_waiting(output: &mut JsonObject) {
+    if let Some(Value::Object(properties)) = output.get_mut("properties") {
+        properties.insert(
+            "waiting_for_approval".into(),
+            json!({"type": "boolean", "description": "True when a person must approve the call first. Nothing was done yet."}),
+        );
+        properties.insert(
+            "approval_request".into(),
+            json!({"type": "object", "description": "The approval request: id, status, summary, ability, url, expires_at. Follow it with get_approval_request."}),
+        );
+        properties
+            .entry("next")
+            .or_insert(json!({"type": "string"}));
+    }
+    output.insert("required".into(), json!([]));
 }
 
 /// What a tool answers. Loose on purpose: the main fields are named and
@@ -675,14 +713,15 @@ fn output_schema(name: &str) -> Value {
             &["done", "status"],
         ),
         "cancel_build" => (json!({"build": build}), &[]),
+        "get_approval_request" => (
+            json!({"id": {"type": "string"}, "status": {"type": "string", "description": "pending, running, approved, failed, denied or expired."}, "result": {"type": "object"}, "next": {"type": "string"}}),
+            &["id", "status"],
+        ),
         "pause_release" | "halt_release" | "resume_release" | "update_rollout"
         | "complete_release" | "approve_release" | "promote_build" => (
             json!({
                 "release": {"type": "object", "description": "The release after the action: state, rollout_fraction, allowed_actions."},
                 "promotion": {"type": "object", "description": "promote_build: the promotion and its status."},
-                "waiting_for_approval": {"type": "boolean", "description": "True when a person must approve the action first. Nothing was done yet."},
-                "approval_request": {"type": "object", "description": "The approval request: id, status, url."},
-                "next": {"type": "string"},
             }),
             &[],
         ),
@@ -702,6 +741,8 @@ pub struct ToolError {
     pub code: String,
     pub status: Option<u16>,
     pub hint: Option<String>,
+    /// The call waits for a person's approval; not a failure.
+    pub approval: Option<Value>,
 }
 
 impl ToolError {
@@ -711,10 +752,20 @@ impl ToolError {
             code: "invalid_arguments".into(),
             status: None,
             hint: None,
+            approval: None,
         }
     }
 
     pub fn into_result(self) -> CallToolResult {
+        if let Some(approval) = self.approval {
+            let body = waiting_for_approval(&approval);
+            let mut result = CallToolResult::success(vec![
+                ContentBlock::text(body["next"].as_str().unwrap_or_default()),
+                ContentBlock::text(body.to_string()),
+            ]);
+            result.structured_content = Some(body);
+            return result;
+        }
         let mut body = json!({"error": self.message, "code": self.code});
         if let Some(status) = self.status {
             body["status"] = json!(status);
@@ -741,11 +792,30 @@ impl From<ApiFailure> for ToolError {
             code: failure.code,
             status: Some(failure.status.as_u16()),
             hint,
+            approval: failure.approval,
         }
     }
 }
 
 type ToolResult = Result<Value, ToolError>;
+
+/// A call held for a person's approval ("ask a person first"), told to the
+/// agent plainly. Not an error: the call runs once a person approves it.
+/// `approval` is the API's 202 body, an `ApprovalRequest`.
+fn waiting_for_approval(approval: &Value) -> Value {
+    let id = approval.get("id").and_then(Value::as_str).unwrap_or("");
+    let mut next =
+        format!("Waiting for a person to approve. Nothing was done yet. Approval request {id}");
+    if let Some(url) = approval.get("url").and_then(Value::as_str) {
+        next.push_str(&format!(", {url}"));
+    }
+    next.push_str(". Ask again with get_approval_request.");
+    json!({
+        "waiting_for_approval": true,
+        "approval_request": shape::approval(approval),
+        "next": next,
+    })
+}
 
 /// Arguments of one call.
 struct Args<'a>(&'a JsonObject);
@@ -835,12 +905,14 @@ async fn resolve_app(api: &ApiClient, value: &str) -> Result<Value, ToolError> {
             code: "not_found".into(),
             status: Some(404),
             hint: Some("Call list_apps to see the apps you can reach.".into()),
+            approval: None,
         }),
         _ => Err(ToolError {
             message: format!("More than one app is named {value:?}."),
             code: "ambiguous".into(),
             status: None,
             hint: Some("Pass the app ID from list_apps.".into()),
+            approval: None,
         }),
     }
 }
@@ -870,6 +942,7 @@ async fn resolve_pipeline(
                         code: "not_found".into(),
                         status: Some(404),
                         hint: Some("Call list_pipelines for the app.".into()),
+                        approval: None,
                     });
                 }
             }
@@ -884,6 +957,7 @@ async fn resolve_pipeline(
             code: "not_found".into(),
             status: Some(404),
             hint: Some("To find a pipeline by name, also pass app.".into()),
+            approval: None,
         });
     };
     let app_id = resolve_app_id(api, app).await?;
@@ -914,12 +988,14 @@ async fn resolve_pipeline(
             code: "not_found".into(),
             status: Some(404),
             hint: Some("Call list_pipelines to see the app's pipelines.".into()),
+            approval: None,
         }),
         _ => Err(ToolError {
             message: format!("More than one pipeline is named {value:?}."),
             code: "ambiguous".into(),
             status: None,
             hint: Some("Pass the pipeline ID from list_pipelines.".into()),
+            approval: None,
         }),
     }
 }
@@ -1233,8 +1309,9 @@ pub async fn call(
                     Some(&idempotency_key(&args)?),
                 )
                 .await?;
-            Ok(waiting_for_approval(&answer)
-                .unwrap_or_else(|| json!({"promotion": answer, "next": "Follow the release with get_release or list_releases."})))
+            Ok(
+                json!({"promotion": answer, "next": "Follow the release with get_release or list_releases."}),
+            )
         }
         "cancel_build" => {
             let answer = api
@@ -1308,6 +1385,25 @@ pub async fn call(
                 "sent_at": share.get("sent_at"),
             }))
         }
+        "get_approval_request" => {
+            let found = api
+                .get(&format!(
+                    "/v1/approval-requests/{}",
+                    enc(&args.str("approval_request_id")?)
+                ))
+                .await?;
+            let mut out = shape::approval(&found);
+            let next = match found.get("status").and_then(Value::as_str) {
+                Some("pending") => "Still waiting for a person. Ask again in a minute or two.",
+                Some("running") => "Approved and running now. Ask again in a few seconds.",
+                Some("approved") => "Approved. result holds the call's answer.",
+                Some("failed") => "Approved, but the call could not run. result says why.",
+                Some("denied") => "A person said no. Do not send the call again unless asked.",
+                _ => "Nobody answered in time. Send the call again to ask again.",
+            };
+            out["next"] = json!(next);
+            Ok(out)
+        }
         other => Err(ToolError::usage(format!("Unknown tool {other}"))),
     }
 }
@@ -1318,27 +1414,6 @@ fn idempotency_key(args: &Args<'_>) -> Result<String, ToolError> {
     Ok(args
         .opt_str("idempotency_key")?
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()))
-}
-
-/// When a token must ask a person first (T7), the API answers 202 with an
-/// approval request instead of acting. Tell the agent plainly.
-fn waiting_for_approval(answer: &Value) -> Option<Value> {
-    let looks_like_request = answer.get("status").and_then(Value::as_str) == Some("pending")
-        && answer.get("url").is_some()
-        && answer.get("id").is_some()
-        && answer.get("ability").is_some()
-        && answer.get("state").is_none();
-    looks_like_request.then(|| {
-        json!({
-            "waiting_for_approval": true,
-            "approval_request": answer,
-            "next": format!(
-                "Nothing was done yet. A person must approve this in Oore: {}. Check again later with the approval request ID {}.",
-                answer["url"].as_str().unwrap_or_default(),
-                answer["id"].as_str().unwrap_or_default()
-            ),
-        })
-    })
 }
 
 async fn release_action(api: &ApiClient, args: &Args<'_>, action: &str) -> ToolResult {
@@ -1366,11 +1441,9 @@ async fn release_action(api: &ApiClient, args: &Args<'_>, action: &str) -> ToolR
             Some(&idempotency_key(args)?),
         )
         .await?;
-    Ok(waiting_for_approval(&answer).unwrap_or_else(|| {
-        json!({
-            "release": shape::release(&answer),
-            "next": "Check the release with get_release. The store can take a few minutes to show the change.",
-        })
+    Ok(json!({
+        "release": shape::release(&answer),
+        "next": "Check the release with get_release. The store can take a few minutes to show the change.",
     }))
 }
 
@@ -1532,7 +1605,13 @@ async fn diagnose(api: &ApiClient, build_id: &str, tail: usize) -> ToolResult {
     Ok(result)
 }
 
+/// What an agent is told when the API answers `status` with `body`, if the
+/// call is held for a person's approval.
 #[cfg(test)]
-pub(super) fn waiting_for_approval_for_tests(answer: &Value) -> Option<Value> {
-    waiting_for_approval(answer)
+pub(super) fn waiting_for_approval_for_tests(status: u16, body: &Value) -> Option<Value> {
+    super::client::held_for_approval(
+        axum::http::StatusCode::from_u16(status).ok()?,
+        &serde_json::to_vec(body).ok()?,
+    )
+    .map(|approval| waiting_for_approval(&approval))
 }

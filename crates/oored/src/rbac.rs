@@ -4,7 +4,7 @@ use casbin::prelude::*;
 use oore_contract::ApiError;
 use tracing::warn;
 
-use crate::session::{Ability, current_has_ability};
+use crate::session::{Ability, AbilityCheck, GateCheck, current_ability_check, record_gated};
 use crate::util::api_err;
 
 /// The token ability an instance-level `resource`/`action` pair needs.
@@ -30,16 +30,39 @@ impl CasbinEnforcer {
     /// Inside a request signed in with an API token, the token must also hold
     /// the ability the pair needs (see `ability_for`).
     pub async fn check(&self, role: &str, resource: &str, action: &str) -> bool {
-        if !current_has_ability(ability_for(resource, action)) {
-            return false;
-        }
-        match self.enforcer.enforce((role, resource, action)) {
+        let allowed = match self.enforcer.enforce((role, resource, action)) {
             Ok(allowed) => allowed,
             Err(e) => {
                 warn!(error = %e, role, resource, action, "casbin enforce error — denying access");
                 false
             }
+        };
+        if !allowed {
+            return false;
         }
+        let ability = ability_for(resource, action);
+        match current_ability_check(ability) {
+            AbilityCheck::Allowed => true,
+            AbilityCheck::Denied => false,
+            AbilityCheck::Gated => {
+                record_gated(
+                    ability,
+                    GateCheck::Instance {
+                        resource: resource.to_string(),
+                        action: action.to_string(),
+                    },
+                );
+                false
+            }
+        }
+    }
+
+    /// The role check alone, without the request's token. For checking the
+    /// person who approves a gated call.
+    pub fn role_allows(&self, role: &str, resource: &str, action: &str) -> bool {
+        self.enforcer
+            .enforce((role, resource, action))
+            .unwrap_or(false)
     }
 }
 
