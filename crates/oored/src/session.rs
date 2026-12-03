@@ -38,6 +38,9 @@ pub struct TokenGrant {
     /// Whether `abilities` were chosen when the token was made, rather than
     /// implied by the role of a token made before abilities existed.
     pub abilities_chosen: bool,
+    /// Issued to an MCP client through OAuth sign-in: it works only on
+    /// `/mcp` (and the API calls its tools make), never on the API directly.
+    pub mcp_only: bool,
 }
 
 impl TokenGrant {

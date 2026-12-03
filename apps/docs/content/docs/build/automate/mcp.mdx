@@ -135,7 +135,9 @@ them in Oore:
    token expires (90 days by default). Then **Approve**.
 
 The app gets an API token of yours named after it, such as
-`Example Chat (MCP)`, never with more than your own role. It is listed in
+`Example Chat (MCP)`, never with more than your own role. The token works
+only on `/mcp`: the API and the `oore` CLI refuse it with `token_mcp_only`, so
+a leaked chat token cannot be used anywhere else. It is listed in
 **Settings** › **API tokens**, where you revoke it. There are no refresh
 tokens: when the token expires or is revoked, the app asks you to connect it
 again. Only people signed in to the web app can approve; an API token cannot.

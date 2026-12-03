@@ -810,6 +810,20 @@ async fn token(
                 );
             }
         };
+    // The token is for this MCP server only: the API refuses it unless one
+    // of the server's own tools makes the call.
+    let scoped = sqlx::query("UPDATE api_tokens SET audience = 'mcp' WHERE id = ?1")
+        .bind(&created.id)
+        .execute(&mut *tx)
+        .await;
+    if let Err(e) = scoped {
+        error!(error = %e, "failed to limit MCP API token to /mcp");
+        return oauth_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "server_error",
+            "Try again",
+        );
+    }
     let linked = sqlx::query("UPDATE mcp_oauth_requests SET api_token_id = ?1 WHERE id = ?2")
         .bind(&created.id)
         .bind(&id)

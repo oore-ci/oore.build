@@ -416,6 +416,11 @@ pub(crate) const CATALOG: &[CodeAdvice] = &[
         false,
         "The app's request was already approved, denied or expired. Connect the app again from the chat client.",
     ),
+    advice(
+        "token_mcp_only",
+        false,
+        "Tokens from an MCP client's sign-in work only on /mcp. For the API or the oore CLI, create an API token in Settings.",
+    ),
 ];
 
 pub(crate) fn advice_for(code: &str) -> Option<&'static CodeAdvice> {

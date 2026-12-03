@@ -164,6 +164,7 @@ impl ApiClient {
         if let Some(info) = self.connect_info {
             request.extensions_mut().insert(info);
         }
+        request.extensions_mut().insert(McpInternalCall);
 
         let response = match self.router.clone().oneshot(request).await {
             Ok(response) => response,
@@ -244,3 +245,9 @@ pub(super) fn held_for_approval(status: StatusCode, bytes: &[u8]) -> Option<Valu
     let body: Value = serde_json::from_slice(bytes).ok()?;
     (body.get("token_id").is_some() && body.get("ability").is_some()).then_some(body)
 }
+
+/// Marks an API call made by an MCP tool. Extensions never come from the
+/// wire, so only the daemon can set it. Tokens issued to MCP clients
+/// (`TokenGrant::mcp_only`) are accepted on the API only with it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct McpInternalCall;

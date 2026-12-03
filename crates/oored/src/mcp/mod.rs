@@ -16,6 +16,7 @@
 //!   limits and audit entries are exactly the API's.
 
 mod client;
+pub(crate) use client::McpInternalCall;
 mod extras;
 pub(crate) mod logs;
 pub mod oauth;
