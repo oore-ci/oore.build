@@ -266,6 +266,45 @@ impl Daemon {
         }
         request.send().await.unwrap()
     }
+
+    /// Calls one MCP tool and returns its JSON-RPC result.
+    async fn mcp_call(&self, token: &str, tool: &str, arguments: Value) -> Value {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": tool,
+            "arguments": arguments,
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+                "io.modelcontextprotocol/clientCapabilities": {},
+            },
+        }});
+        let response = self
+            .client
+            .post(format!("{}/mcp", self.base))
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-method", "tools/call")
+            .header("mcp-name", tool)
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let text = response.text().await.unwrap();
+        assert!(status.is_success(), "{status}: {text}");
+        let reply: Value = serde_json::from_str(&text).unwrap_or_else(|_| {
+            text.lines()
+                .filter_map(|line| line.strip_prefix("data:"))
+                .filter_map(|data| serde_json::from_str::<Value>(data.trim()).ok())
+                .find(|value| value.get("id").is_some())
+                .unwrap_or_else(|| panic!("no JSON-RPC answer in {text}"))
+        });
+        reply
+            .get("result")
+            .cloned()
+            .unwrap_or_else(|| panic!("no result: {reply}"))
+    }
 }
 
 fn location(response: &reqwest::Response) -> String {
@@ -431,17 +470,37 @@ async fn the_whole_flow_gives_a_token_that_works_on_mcp() {
     assert!((expires_in - crate::token::DEFAULT_API_TOKEN_TTL_SECS).abs() < 60);
     assert!(issued.get("refresh_token").is_none());
 
-    // It works on /mcp and on the API, within the chosen app.
+    // It works on /mcp, and its tools reach only the chosen app.
     let response = d.mcp_tools(Some(token)).await;
     assert_eq!(response.status().as_u16(), 200);
-    assert_eq!(
-        d.call("GET", Some(token), "/v1/projects/p1", None).await.0,
-        200
-    );
-    assert_eq!(
-        d.call("GET", Some(token), "/v1/projects/p2", None).await.0,
-        404
-    );
+    let apps = d.mcp_call(token, "list_apps", json!({})).await;
+    assert_ne!(apps["isError"], json!(true), "{apps}");
+    let listed_apps = apps.to_string();
+    assert!(listed_apps.contains("Kite"), "{listed_apps}");
+    assert!(!listed_apps.contains("Coin"), "{listed_apps}");
+
+    // The API itself refuses it: it is for this MCP server only.
+    for path in ["/v1/projects/p1", "/v1/projects", "/v1/api-tokens"] {
+        let (status, body) = d.call("GET", Some(token), path, None).await;
+        assert_eq!(status, 403, "{path}: {body}");
+        assert_eq!(body["code"], json!("token_mcp_only"), "{path}");
+    }
+    let (status, body) = d
+        .call(
+            "POST",
+            Some(token),
+            "/v1/projects/p1/builds",
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["code"], json!("token_mcp_only"));
+    let audience: Option<String> =
+        sqlx::query_scalar("SELECT audience FROM api_tokens WHERE name = 'Test Chat (MCP)'")
+            .fetch_one(&d.pool)
+            .await
+            .unwrap();
+    assert_eq!(audience.as_deref(), Some("mcp"));
 
     // It shows in the token list under the client's name, with an explicit
     // ability list, and is the approver's.

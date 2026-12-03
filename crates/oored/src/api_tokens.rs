@@ -201,7 +201,7 @@ async fn load_token_session(
     // `column` is one of two fixed names, never caller input.
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT t.id, t.name AS token_name, t.role AS token_role, t.expires_at AS token_expires_at, \
-                t.abilities, t.project_ids, t.approval_abilities, \
+                t.abilities, t.project_ids, t.approval_abilities, t.audience, \
                 u.id AS user_id, u.email, u.oidc_subject, u.role AS current_role \
          FROM api_tokens t \
          JOIN users u ON u.id = t.created_by \
@@ -234,6 +234,7 @@ async fn load_token_session(
             abilities,
             project_ids: decode_project_ids(project_ids.as_deref()),
             abilities_chosen,
+            mcp_only: r.get::<Option<String>, _>("audience").as_deref() == Some("mcp"),
         };
         Some(SessionInfo {
             user_id: r.get("user_id"),
@@ -1185,6 +1186,7 @@ mod tests {
                     project_ids: vec![],
                     approval_abilities: vec![],
                     abilities_chosen: true,
+                    mcp_only: false,
                 };
                 let allowed = crate::session::scope_request_grant(Some(Arc::new(grant)), async {
                     check_project_permission(&EffectiveProjectRole::InstanceAdmin, permission)

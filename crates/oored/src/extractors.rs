@@ -5,7 +5,7 @@ use axum::extract::{FromRequestParts, Request, State};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use oore_contract::ApiError;
 
 use crate::AppState;
@@ -137,6 +137,20 @@ pub async fn scope_request_auth(
     } else if let Some(token) = extract_bearer(request.headers()).map(str::to_owned)
         && let Ok(Some(session)) = authenticate_bearer(&state, &token).await
     {
+        // A token issued to an MCP client works only through its tools.
+        if session.token.as_ref().is_some_and(|grant| grant.mcp_only)
+            && request
+                .extensions()
+                .get::<crate::mcp::McpInternalCall>()
+                .is_none()
+        {
+            return api_err(
+                StatusCode::FORBIDDEN,
+                "token_mcp_only",
+                "This token was issued to an MCP client and works only on /mcp",
+            )
+            .into_response();
+        }
         grant = session.token.clone();
         request.extensions_mut().insert(ResolvedAuth(session));
     }
