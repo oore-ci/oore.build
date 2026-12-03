@@ -116,6 +116,58 @@ every request carries `Authorization: Bearer <TOKEN>`. Oore follows MCP
 revision `2026-07-28` (stateless, one POST per request) and also serves
 clients on older revisions.
 
+### Hosted chat clients (OAuth)
+
+Chat apps that run in the cloud, such as a web chat with custom connectors,
+cannot take a pasted token. They sign in with OAuth instead, and you approve
+them in Oore:
+
+1. Set **Public URL (HTTPS)** in the **External access** network settings
+   under **Settings** › **General** to the HTTPS address the chat app can
+   reach, such as `https://oore.example.com`. The chat app must reach the
+   daemon on the internet.
+2. In the chat app, add a custom connector with the URL `<OORE_URL>/mcp` and
+   no token.
+3. The chat app opens Oore in your browser. Sign in if asked. The **Connect
+   an app** page names the app, its address and where it sends you back to.
+4. Choose what it can do (reading and building by default; managing store
+   releases stays off unless you tick it), which apps it reaches, and when the
+   token expires (90 days by default). Then **Approve**.
+
+The app gets an API token of yours named after it, such as
+`Example Chat (MCP)`, never with more than your own role. The token works
+only on `/mcp`: the API and the `oore` CLI refuse it with `token_mcp_only`, so
+a leaked chat token cannot be used anywhere else. It is listed in
+**Settings** › **API tokens**, where you revoke it. There are no refresh
+tokens: when the token expires or is revoked, the app asks you to connect it
+again. Only people signed in to the web app can approve; an API token cannot.
+The audit log records each approval, refusal and token.
+
+For the chat app's developers, Oore follows the authorization part of MCP
+revision `2026-07-28`:
+
+- `/mcp` answers `401` with `WWW-Authenticate: Bearer resource_metadata=...`
+  when there is no valid token.
+- Protected resource metadata is at
+  `/.well-known/oauth-protected-resource/mcp` (and at
+  `/.well-known/oauth-protected-resource`). The daemon is its own
+  authorization server: metadata at `/.well-known/oauth-authorization-server`,
+  `/oauth/authorize` and `/oauth/token`.
+- Clients identify themselves with a
+  [Client ID Metadata Document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/):
+  `client_id` is the HTTPS URL of a JSON document with `client_id`,
+  `client_name` and `redirect_uris`. Oore fetches it from a public address
+  only, without redirects. Dynamic client registration is not offered.
+- Public clients only (`token_endpoint_auth_method: none`), authorization
+  code with PKCE `S256`, and the `resource` parameter set to `<OORE_URL>/mcp`.
+  Redirect URIs must be HTTPS or `http://localhost`, and must match one in the
+  document exactly. The authorization response carries `iss`.
+- Scopes are the token abilities: `read`, `build`, `release_operate`,
+  `release_manage` and `manage`. They only suggest what to tick; the person
+  approving decides.
+
+All of this answers `404` while the MCP server is off.
+
 ### Clients that start a local command
 
 Some clients can only start a program and talk to it over standard input and
@@ -157,7 +209,8 @@ Read tools change nothing:
 | `list_workflows`               | Workflows a pipeline can run at a branch or commit.                      |
 | `list_tester_groups`           | Tester groups a build can be sent to.                                    |
 
-Build tools need a role that may run builds. QA viewers do not see them:
+Build tools need a role that may run builds and a token with the `build`
+ability. QA viewers do not see them:
 
 | Tool                       | What it does                                                       |
 | -------------------------- | ------------------------------------------------------------------ |
@@ -167,6 +220,33 @@ Build tools need a role that may run builds. QA viewers do not see them:
 | `retry_step`               | Runs an earlier build again from one step, such as a store upload. |
 | `set_release_notes`        | Saves an app version's release notes.                              |
 | `share_build_with_testers` | Sends a build to a tester group.                                   |
+
+Release tools change what real users get, so they are listed only for an API
+token whose abilities were chosen when it was made and include the one named
+below. A sign-in session or a token made before abilities existed never sees
+them. Each is marked destructive, so clients ask you before calling it, and
+each call sends an `Idempotency-Key` so a retry acts once.
+
+| Tool               | Ability           | What it does                                                 |
+| ------------------ | ----------------- | ------------------------------------------------------------ |
+| `pause_release`    | `release_operate` | Pauses a Google Play staged rollout where it is.             |
+| `halt_release`     | `release_operate` | Stops a release for good. Needs a reason.                    |
+| `resume_release`   | `release_manage`  | Resumes a paused rollout.                                    |
+| `update_rollout`   | `release_manage`  | Sets the rollout to a share of users, such as `0.2` for 20%. |
+| `complete_release` | `release_manage`  | Rolls the release out to everyone.                           |
+| `approve_release`  | `release_manage`  | Approves a release that waits for a person.                  |
+| `promote_build`    | `release_manage`  | Promotes a build into an environment, which can publish it.  |
+
+`release_manage` is off on new tokens. Turn it on only for an agent you trust
+to change a rollout.
+
+When a token must [ask a person first](/team/api-tokens#ask-a-person-first),
+any tool that acts (builds as well as releases) answers
+`waiting_for_approval: true` with the `approval_request` (its `id`, `summary`
+and `url`) and does nothing yet. The call runs once, as the token, when a
+person approves it in Oore. Follow it with `get_approval_request`: `approved`
+carries the call's answer in `result`; `denied` and `expired` mean it never
+ran.
 
 Apps and pipelines can be given by name or ID. Results are kept small: builds
 leave out their full configuration, and log tools say when lines were left
@@ -203,6 +283,19 @@ The MCP server is off. An instance owner turns it on in **Settings** ›
 **`401` and `invalid_session`**
 
 The token is wrong, expired or revoked. Create a new one.
+
+**A chat app says it cannot reach the authorization server**
+
+**Public URL (HTTPS)** is not set, or is not the HTTPS address the chat app uses.
+Oore names that address as the authorization server and the resource; it must
+match `<OORE_URL>` exactly.
+
+**"Cannot connect this app" in the browser**
+
+The app's client ID is not an HTTPS address of a metadata document Oore can
+fetch, or it asked to send you back to an address its document does not list.
+Oore never sends you on in that case. Tell the app's developers what the page
+says.
 
 **`403` and `origin_not_allowed`**
 

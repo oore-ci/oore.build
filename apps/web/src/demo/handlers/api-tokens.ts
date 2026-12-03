@@ -80,8 +80,41 @@ export const apiTokenHandlers = [
         name: z.string(),
         role: z.enum(['owner', 'admin', 'developer', 'qa_viewer']),
         expires_at: z.number().optional(),
+        abilities: z
+          .array(
+            z.enum([
+              'read',
+              'build',
+              'release_operate',
+              'release_manage',
+              'manage',
+            ]),
+          )
+          .optional(),
+        project_ids: z.array(z.string()).optional(),
+        service_account_id: z.string().optional(),
+        approval_abilities: z
+          .array(
+            z.enum(['build', 'release_operate', 'release_manage', 'manage']),
+          )
+          .optional(),
       })
       .parse(await request.json())
+    const serviceAccount = body.service_account_id
+      ? demoState.users.find(
+          (user) =>
+            user.id === body.service_account_id && user.kind === 'service',
+        )
+      : undefined
+    if (body.service_account_id && !serviceAccount) {
+      return HttpResponse.json(
+        {
+          error: 'Service account not found',
+          code: 'service_account_not_found',
+        },
+        { status: 404 },
+      )
+    }
     if (
       persona.role === 'developer' &&
       body.role !== 'developer' &&
@@ -95,28 +128,44 @@ export const apiTokenHandlers = [
         { status: 403 },
       )
     }
+    const abilities = [
+      ...new Set(['read' as const, ...(body.abilities ?? ['read', 'build'])]),
+    ]
+    const projectIds = body.project_ids ?? []
+    const approvalAbilities = (body.approval_abilities ?? []).filter(
+      (ability) => abilities.includes(ability),
+    )
     const id = `token-demo-new-${Date.now()}`
     const createdAt = ago(0)
     demoState.apiTokens.unshift({
       id,
       name: body.name,
-      prefix: `oore_${id.slice(-6)}`,
+      prefix: `oore_${id.slice(-8)}`,
       role: body.role,
-      created_by: persona.userId,
-      created_by_email: persona.email,
+      created_by: serviceAccount?.id ?? persona.userId,
+      created_by_email: serviceAccount?.display_name ?? persona.email,
+      service_account: Boolean(serviceAccount),
+      issued_by_email: serviceAccount ? persona.email : undefined,
       created_at: createdAt,
       expires_at: body.expires_at ?? null,
       last_used_at: null,
       is_expired: false,
       is_revoked: false,
+      abilities,
+      abilities_chosen: true,
+      approval_abilities: approvalAbilities,
+      project_ids: projectIds,
     })
     return HttpResponse.json({
       id,
       name: body.name,
-      prefix: `oore_${id.slice(-6)}`,
+      prefix: `oore_${id.slice(-8)}`,
       role: body.role,
       created_at: createdAt,
       expires_at: body.expires_at ?? null,
+      abilities,
+      approval_abilities: approvalAbilities,
+      project_ids: projectIds,
       token: `oore_demo_${crypto.randomUUID().replaceAll('-', '')}`,
     })
   }),

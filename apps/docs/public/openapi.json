@@ -797,6 +797,298 @@
         ]
       }
     },
+    "/v1/approval-requests": {
+      "get": {
+        "tags": [
+          "Approval Requests"
+        ],
+        "summary": "List approval requests",
+        "description": "Waiting requests first, then the newest. An API token sees its own\nrequests; a person sees requests on their own tokens and on apps they\nare a member of, and the owner and admins see every request.",
+        "operationId": "list_approval_requests",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "description": "pending, running, approved, failed, denied, expired or all",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size (1-100, default 50)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Page offset",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Approval requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListApprovalRequestsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/approval-requests/{approval_request_id}": {
+      "get": {
+        "tags": [
+          "Approval Requests"
+        ],
+        "summary": "Get an approval request",
+        "description": "Pending, running, approved (with the call's answer in `result`),\nfailed, denied or expired. The token that asked may read it.",
+        "operationId": "get_approval_request",
+        "parameters": [
+          {
+            "name": "approval_request_id",
+            "in": "path",
+            "description": "Approval request ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Approval request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalRequest"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/approval-requests/{approval_request_id}/approve": {
+      "post": {
+        "tags": [
+          "Approval Requests"
+        ],
+        "summary": "Approve an approval request",
+        "description": "Runs the call once, as the token that asked, and keeps its answer.\nOnly a signed-in person who could make the call themselves may\napprove; API tokens cannot.",
+        "operationId": "approve_approval_request",
+        "parameters": [
+          {
+            "name": "approval_request_id",
+            "in": "path",
+            "description": "Approval request ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Approved; the call ran and `result` holds its answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalRequest"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An API token, or a person without the right to make the call",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No longer pending, or the token was revoked or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/approval-requests/{approval_request_id}/deny": {
+      "post": {
+        "tags": [
+          "Approval Requests"
+        ],
+        "summary": "Deny an approval request",
+        "description": "The call never runs. A person who could approve it, or the owner of\nthe token that asked, may deny it.",
+        "operationId": "deny_approval_request",
+        "parameters": [
+          {
+            "name": "approval_request_id",
+            "in": "path",
+            "description": "Approval request ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalRequest"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed to decide",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No longer pending",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/v1/artifact-tokens/{token_id}": {
       "delete": {
         "tags": [
@@ -1494,6 +1786,15 @@
             }
           },
           {
+            "name": "token_id",
+            "in": "query",
+            "description": "Filter to entries made through this API token",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "action",
             "in": "query",
             "description": "Filter by exact action string",
@@ -1674,6 +1975,354 @@
             "bearer_auth": []
           }
         ]
+      }
+    },
+    "/v1/auth/device/requests/{user_code}": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Get a device sign-in request",
+        "description": "Looks up a device sign-in request by the code the device shows, for\nthe approval page. Needs a browser session, not an API token.",
+        "operationId": "get_device_login",
+        "parameters": [
+          {
+            "name": "user_code",
+            "in": "path",
+            "description": "Code the device shows, with or without the dash",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceLoginRequestSummary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signed in with an API token, or not allowed to create tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/device/requests/{user_code}/approve": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Approve a device sign-in request",
+        "description": "Gives the device an API token of yours with the abilities, apps and\nexpiry chosen here, never more than your own. The device receives it\non its next poll. Needs a browser session, not an API token.",
+        "operationId": "approve_device_login",
+        "parameters": [
+          {
+            "name": "user_code",
+            "in": "path",
+            "description": "Code the device shows, with or without the dash",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveDeviceLoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Approved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceLoginRequestSummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid abilities, apps or expiry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signed in with an API token, or asking for more than you have",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already approved, denied or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/device/requests/{user_code}/deny": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Deny a device sign-in request",
+        "description": "The device's next poll answers `access_denied`. Needs a browser\nsession, not an API token.",
+        "operationId": "deny_device_login",
+        "parameters": [
+          {
+            "name": "user_code",
+            "in": "path",
+            "description": "Code the device shows, with or without the dash",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceLoginRequestSummary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signed in with an API token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already approved, denied or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/device/start": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Start sign-in from another device",
+        "description": "Starts the device flow `oore login` uses on a machine without a\nbrowser session. Show `user_code` and `verification_url` to the\nperson, then poll `POST /v1/auth/device/token` every `interval`\nseconds. No sign-in needed. Rate limited per address.",
+        "operationId": "start_device_login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartDeviceLoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Codes issued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartDeviceLoginResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Setup is not complete",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many sign-in requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/device/token": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Poll sign-in from another device",
+        "description": "Answers 400 with code `authorization_pending` until a person approves\nthe code, `slow_down` when polled faster than `interval`,\n`access_denied` when the person denied it and `expired_token` when the\ncode expired or was already used. After approval, the first poll\nanswers the new API token, once. No sign-in needed.",
+        "operationId": "poll_device_login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceLoginTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Approved: the new API token, shown once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateApiTokenResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "authorization_pending, slow_down, access_denied, expired_token or invalid_device_code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many polls from this address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/v1/auth/local/login": {
@@ -2018,6 +2667,15 @@
             }
           },
           {
+            "name": "commit_sha",
+            "in": "query",
+            "description": "Filter by commit: the full SHA or a prefix of at least 7 hex characters, ignoring case",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "mine",
             "in": "query",
             "description": "Only builds you started or builds of apps you pinned.",
@@ -2303,6 +2961,26 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "wait",
+            "in": "query",
+            "description": "Hold the request up to this many seconds (1 to 60) until the build changes. Answers at once when the build has finished or changed after `since_updated_at`.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "since_updated_at",
+            "in": "query",
+            "description": "With `wait`: the build's `updated_at` you last saw, in Unix seconds. Defaults to its current value.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
           }
         ],
         "responses": {
@@ -2316,8 +2994,28 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests are waiting for builds",
             "content": {
               "application/json": {
                 "schema": {
@@ -2540,6 +3238,74 @@
           },
           "409": {
             "description": "Build not in cancellable state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/builds/{build_id}/diagnosis": {
+      "get": {
+        "tags": [
+          "Builds"
+        ],
+        "summary": "Diagnose a build",
+        "description": "Why a build failed, in one call: the failed step with its label and\nexit code, the log line that explains it with the likely cause and\nfix, the last lines of that step's log and the failed tests. A build\nthat did not fail answers with `failed_step` null and empty lists.",
+        "operationId": "get_build_diagnosis",
+        "parameters": [
+          {
+            "name": "build_id",
+            "in": "path",
+            "description": "Build ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tail",
+            "in": "query",
+            "description": "Log lines to return, 1 to 200 (default 40)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Diagnosis",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildDiagnosis"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -2993,7 +3759,45 @@
           {
             "name": "limit",
             "in": "query",
-            "description": "Page size",
+            "description": "Page size (default 1000, at most 5000)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "step",
+            "in": "query",
+            "description": "Only lines of this step, by its name in the build's `step_results`",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tail",
+            "in": "query",
+            "description": "Only the last this many matching lines (at most 5000)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Only lines containing this text, ignoring case. At most 200 characters.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "context",
+            "in": "query",
+            "description": "With `search`, also this many lines before and after each match (0 to 50)",
             "required": false,
             "schema": {
               "type": "integer",
@@ -3003,11 +3807,26 @@
         ],
         "responses": {
           "200": {
-            "description": "Build logs",
+            "description": "Build logs. With `step`, `tail` or `search`, `total` counts the matching lines. With `Accept: text/plain`, the lines alone, one per line, and the count in `X-Oore-Log-Total`.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BuildLogsResponse"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -3215,6 +4034,18 @@
         "operationId": "rerun_build",
         "parameters": [
           {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
             "name": "build_id",
             "in": "path",
             "description": "Source build ID to re-run",
@@ -3405,6 +4236,18 @@
         "description": "Emails each member an install link and sends a browser notification to\nmembers who turned them on. Members without access to the app are\nlisted with no_access and are not sent anything.",
         "operationId": "send_build_to_group",
         "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
           {
             "name": "build_id",
             "in": "path",
@@ -3661,7 +4504,7 @@
           "Events"
         ],
         "summary": "Stream live events (SSE)",
-        "description": "Server-sent event stream of build, runner and release changes, so\nclients can refresh without polling. Every connection starts with a\n`ready` event (`EventStreamReady`). Then: `build` (`BuildChangedEvent`),\n`release` (`ReleaseChangedEvent`), `runner` (`RunnerChangedEvent`, only\nfor users who can read runners), `resync` (`EventStreamResync`, events\nwere dropped and clients should refetch) and `done` (the stream ends,\ndata is the reason). Build and release events are limited to projects\nthe caller can read. Events are not replayed, so a client that\nreconnects should refetch once on `ready`. Comment keepalives are sent\nevery 15 seconds.",
+        "description": "Server-sent event stream of build, runner and release changes, so\nclients can refresh without polling. Every connection starts with a\n`ready` event (`EventStreamReady`). Then: `build` (`BuildChangedEvent`),\n`release` (`ReleaseChangedEvent`), `runner` (`RunnerChangedEvent`, only\nfor users who can read runners), `resync` (`EventStreamResync`, events\nwere dropped and clients should refetch) and `done` (the stream ends,\ndata is the reason). Build and release events are limited to projects\nthe caller can read. Build, release and runner events carry an\nincreasing SSE `id`. A client that reconnects with `Last-Event-ID` (or\n`since`) gets the events it missed first; when they are no longer kept,\nit gets a `resync` with reason `replay_unavailable` and should refetch.\nWithout either, refetch once on `ready`. Comment keepalives are sent\nevery 15 seconds.",
         "operationId": "stream_events",
         "parameters": [
           {
@@ -3671,6 +4514,28 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Replay events after this event id, like `Last-Event-ID`",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "description": "The id of the last event received; events after it are replayed first",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           }
         ],
@@ -5138,6 +6003,310 @@
         ]
       }
     },
+    "/v1/mcp/oauth/requests/{request}": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Get a chat client's request to connect",
+        "description": "Looks up a request a chat client made through OAuth to connect to\nthe MCP server, for the consent page. `request` comes from the\nconsent page link. Needs a browser session, not an API token, and\nMCP turned on.",
+        "operationId": "get_mcp_oauth_request",
+        "parameters": [
+          {
+            "name": "request",
+            "in": "path",
+            "description": "Request id from the consent page link",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpOAuthRequestSummary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signed in with an API token, or not allowed to create tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such request, or MCP is off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/mcp/oauth/requests/{request}/approve": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Approve a chat client's request to connect",
+        "description": "Gives the client a single-use authorization code, which it trades\nfor an API token of yours with the abilities, apps and expiry chosen\nhere, never more than your own. Send the browser to `redirect_to`.\nNeeds a browser session, not an API token.",
+        "operationId": "approve_mcp_oauth_request",
+        "parameters": [
+          {
+            "name": "request",
+            "in": "path",
+            "description": "Request id from the consent page link",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveMcpOAuthRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Approved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpOAuthDecision"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid abilities, apps or expiry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signed in with an API token, or asking for more than you have",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such request, or MCP is off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already approved, denied or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/mcp/oauth/requests/{request}/deny": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Deny a chat client's request to connect",
+        "description": "Send the browser to `redirect_to`, which tells the client\n`access_denied`. Needs a browser session, not an API token.",
+        "operationId": "deny_mcp_oauth_request",
+        "parameters": [
+          {
+            "name": "request",
+            "in": "path",
+            "description": "Request id from the consent page link",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Denied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpOAuthDecision"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Signed in with an API token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such request, or MCP is off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already approved, denied or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/meta": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Get instance details for tools",
+        "description": "Setup state, sign-in mode and the optional API features this daemon\nhas, such as `diagnosis`, `log_filters`, `build_wait`, `idempotency`,\n`event_replay` and `mcp` (present while the MCP server is on). `features` grows\nwithout a spec change; ignore strings you do not know. `version` and\n`channel` are only sent to a signed-in caller. No sign-in needed.",
+        "operationId": "get_instance_meta",
+        "responses": {
+          "200": {
+            "description": "Instance details",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstanceMeta"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/openapi.json": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Get this daemon's OpenAPI spec",
+        "description": "The API contract this daemon was built from, so tools read the\noperations of the version they talk to. No sign-in needed.",
+        "operationId": "get_openapi_spec",
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.1 document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/operator-incidents": {
       "get": {
         "tags": [
@@ -5225,6 +6394,92 @@
           },
           "404": {
             "description": "Notification not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/pipelines": {
+      "get": {
+        "tags": [
+          "Pipelines"
+        ],
+        "summary": "List pipelines across apps",
+        "description": "Pipelines of every app the caller can read, ordered by app name then\npipeline name, each with its app's name. Use `name` to find one\npipeline without knowing its app.",
+        "operationId": "list_all_pipelines",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "description": "Exact pipeline name, ignoring case",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Part of the pipeline name, ignoring case. At most 200 characters.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "description": "Only this app's pipelines",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size (default 50, at most 200)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Page offset",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pipelines",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListAllPipelinesResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
             "content": {
               "application/json": {
                 "schema": {
@@ -7372,6 +8627,18 @@
         "operationId": "create_build",
         "parameters": [
           {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
             "name": "project_id",
             "in": "path",
             "description": "Project ID",
@@ -8432,6 +9699,18 @@
         "description": "Puts the version a build's live Google Play release already uploaded on the environment's track and records a release with the environment's rollout policy. Nothing is rebuilt. Promoting straight in requires the maintainer role; when the environment requires approval, a developer may ask and the promotion waits as `pending` without touching the store. Writes an audit log entry.",
         "operationId": "promote_build",
         "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
           {
             "name": "project_id",
             "in": "path",
@@ -10551,6 +11830,20 @@
         "summary": "Create release",
         "description": "Records a release for a succeeded build. Requires the project maintainer role.",
         "operationId": "create_release",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -10726,6 +12019,18 @@
         "operationId": "approve_release",
         "parameters": [
           {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
             "name": "release_id",
             "in": "path",
             "description": "Release ID",
@@ -10830,6 +12135,18 @@
         "description": "Hands a Play rollout's steps to Oore with `policy`, also for a release made outside Oore. Requires maintainer. Writes history and an audit log entry.",
         "operationId": "attach_schedule_release",
         "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
           {
             "name": "release_id",
             "in": "path",
@@ -10936,6 +12253,18 @@
         "operationId": "complete_release",
         "parameters": [
           {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
             "name": "release_id",
             "in": "path",
             "description": "Release ID",
@@ -11040,6 +12369,18 @@
         "description": "Stops Oore stepping the rollout; it stays where it is until changed. Requires maintainer. Writes history and an audit log entry.",
         "operationId": "detach_schedule_release",
         "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
           {
             "name": "release_id",
             "in": "path",
@@ -11146,6 +12487,18 @@
         "operationId": "halt_release",
         "parameters": [
           {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
             "name": "release_id",
             "in": "path",
             "description": "Release ID",
@@ -11250,6 +12603,18 @@
         "description": "Records that Google Play rejected a release Play Console held for review. Requires maintainer. Writes history and an audit log entry.",
         "operationId": "mark_rejected_release",
         "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
           {
             "name": "release_id",
             "in": "path",
@@ -11356,6 +12721,18 @@
         "operationId": "mark_sent_for_review_release",
         "parameters": [
           {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
             "name": "release_id",
             "in": "path",
             "description": "Release ID",
@@ -11460,6 +12837,18 @@
         "description": "Stops scheduled steps. Requires developer or maintainer. Writes history, an audit log entry, and a release event.",
         "operationId": "pause_release",
         "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
           {
             "name": "release_id",
             "in": "path",
@@ -11566,6 +12955,18 @@
         "operationId": "pull_from_review_release",
         "parameters": [
           {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
             "name": "release_id",
             "in": "path",
             "description": "Release ID",
@@ -11670,6 +13071,18 @@
         "description": "Raises the rollout to `fraction`, or to the next policy step. Raising to 1 completes the release. Requires maintainer. Writes history, an audit log entry, and a release event.",
         "operationId": "raise_release",
         "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
           {
             "name": "release_id",
             "in": "path",
@@ -11776,6 +13189,18 @@
         "operationId": "release_now_release",
         "parameters": [
           {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
             "name": "release_id",
             "in": "path",
             "description": "Release ID",
@@ -11880,6 +13305,18 @@
         "description": "Submits a rejected App Store version for App Review again, with the build it has. Requires maintainer. Writes history and an audit log entry.",
         "operationId": "resubmit_release",
         "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
           {
             "name": "release_id",
             "in": "path",
@@ -11986,6 +13423,18 @@
         "operationId": "resume_release",
         "parameters": [
           {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
             "name": "release_id",
             "in": "path",
             "description": "Release ID",
@@ -12090,6 +13539,18 @@
         "description": "Reads App Store Connect on the next monitor pass, for a blocked release or one waiting on Apple. Requires developer or maintainer. Writes history and an audit log entry.",
         "operationId": "retry_release",
         "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
           {
             "name": "release_id",
             "in": "path",
@@ -14359,6 +15820,73 @@
         ]
       }
     },
+    "/v1/service-accounts": {
+      "post": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Create service account",
+        "description": "Creates a service account: an account that cannot sign in, owns API\ntokens and has a role and app memberships like a person. Change its\nrole, disable or re-enable it with the user endpoints. Disabling it\nrevokes all its tokens. Requires `owner` or `admin`; only the owner\ncan make an admin.",
+        "operationId": "create_service_account",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateServiceAccountRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Service account created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateServiceAccountResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A service account with this name exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/v1/settings/artifact-storage": {
       "get": {
         "tags": [
@@ -16560,6 +18088,15 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Only people, or only service accounts",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/UserKind"
+            }
           }
         ],
         "responses": {
@@ -17646,6 +19183,47 @@
           },
           "error": {
             "type": "string"
+          },
+          "fields": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ApiErrorField"
+            },
+            "description": "The inputs that were rejected, when the request was invalid. Boxed\nto keep error results small."
+          },
+          "hint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What to do next, in plain words, when Oore knows."
+          },
+          "retryable": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether sending the same request again later may succeed."
+          }
+        }
+      },
+      "ApiErrorField": {
+        "type": "object",
+        "description": "One rejected input of an invalid request.",
+        "required": [
+          "path",
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "Where the input is: a body field such as `name` or `steps[0].run`,\nor a query parameter."
           }
         }
       },
@@ -17663,6 +19241,24 @@
           "is_revoked"
         ],
         "properties": {
+          "abilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "Abilities the token holds. Tokens made before abilities existed show\nthe abilities their role implies."
+          },
+          "abilities_chosen": {
+            "type": "boolean",
+            "description": "Whether `abilities` was chosen when the token was made, rather than\nimplied by its role."
+          },
+          "approval_abilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "Abilities whose calls wait for a person to approve them."
+          },
           "created_at": {
             "type": "integer",
             "format": "int64"
@@ -17689,6 +19285,13 @@
           "is_revoked": {
             "type": "boolean"
           },
+          "issued_by_email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The person who made a service account's token."
+          },
           "last_used_at": {
             "type": [
               "integer",
@@ -17702,8 +19305,19 @@
           "prefix": {
             "type": "string"
           },
+          "project_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Apps the token may reach. Empty means every app its creator reaches."
+          },
           "role": {
             "$ref": "#/components/schemas/UserRole"
+          },
+          "service_account": {
+            "type": "boolean",
+            "description": "Whether the token acts as a service account (`created_by`) rather\nthan a person."
           }
         }
       },
@@ -18002,6 +19616,229 @@
           }
         },
         "additionalProperties": false
+      },
+      "ApprovalRequest": {
+        "type": "object",
+        "description": "A call an API token made that waits for a person to approve it (\"ask a\nperson first\"). A gated call answers 202 with this.",
+        "required": [
+          "id",
+          "status",
+          "ability",
+          "method",
+          "path",
+          "summary",
+          "token_id",
+          "token_name",
+          "requested_by_email",
+          "created_at",
+          "expires_at"
+        ],
+        "properties": {
+          "ability": {
+            "$ref": "#/components/schemas/TokenAbility",
+            "description": "The ability the call needs."
+          },
+          "can_decide": {
+            "type": "boolean",
+            "description": "Whether the caller may approve or deny it."
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "decided_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "decided_by_email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "Path and query of the call."
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "request_body": {
+            "description": "The JSON body of the call, with secret-looking values hidden."
+          },
+          "requested_by_email": {
+            "type": "string",
+            "description": "Email of the person who owns the token."
+          },
+          "result": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ApprovalRequestResult"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ApprovalRequestStatus"
+          },
+          "summary": {
+            "type": "string",
+            "description": "What the call does, in a few words."
+          },
+          "token_id": {
+            "type": "string"
+          },
+          "token_name": {
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The page in Oore where a person approves or denies it, when the\ninstance has a public web address."
+          }
+        }
+      },
+      "ApprovalRequestResult": {
+        "type": "object",
+        "description": "The answer of an approved call, as the API gave it.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "body": {
+            "description": "The JSON body it answered with, when it was JSON."
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The HTTP status the call answered with.",
+            "minimum": 0
+          }
+        }
+      },
+      "ApprovalRequestStatus": {
+        "type": "string",
+        "description": "Where an approval request stands.",
+        "enum": [
+          "pending",
+          "running",
+          "approved",
+          "failed",
+          "denied",
+          "expired"
+        ]
+      },
+      "ApproveDeviceLoginRequest": {
+        "type": "object",
+        "properties": {
+          "abilities": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "What the token may do. Leave out for `read` and `build`. `read` is\nalways included."
+          },
+          "approval_abilities": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "Abilities whose calls wait for a person to approve them (\"ask a\nperson first\"): any of `build`, `release_operate`, `release_manage`\nand `manage` the token holds."
+          },
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix time the token stops working. Leave out for 90 days."
+          },
+          "project_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Apps the token may reach. Leave out or empty for every app you reach."
+          }
+        }
+      },
+      "ApproveMcpOAuthRequest": {
+        "type": "object",
+        "properties": {
+          "abilities": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "What the token may do. Leave out for `read` and `build`. `read` is\nalways included."
+          },
+          "approval_abilities": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "Abilities whose calls wait for a person to approve them (\"ask a\nperson first\"): any of `build`, `release_operate`, `release_manage`\nand `manage` the token holds."
+          },
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix time the token stops working. Leave out for 90 days."
+          },
+          "project_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Apps the token may reach. Leave out or empty for every app you reach."
+          }
+        }
       },
       "ApproverRole": {
         "type": "string",
@@ -18441,6 +20278,17 @@
               "null"
             ]
           },
+          "actor_kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UserKind",
+                "description": "Whether the actor is a person or a service account."
+              }
+            ]
+          },
           "actor_name": {
             "type": [
               "string",
@@ -18523,6 +20371,20 @@
           },
           "resource_type": {
             "type": "string"
+          },
+          "token_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The API token the actor used, when the action came through one."
+          },
+          "token_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "That token's name when it acted, shown as \"via token <name>\"."
           }
         }
       },
@@ -18837,6 +20699,20 @@
               "null"
             ]
           },
+          "trigger_token_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The API token that started the build, when one did."
+          },
+          "trigger_token_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "That token's name, shown as \"via token <name>\"."
+          },
           "trigger_type": {
             "$ref": "#/components/schemas/TriggerType"
           },
@@ -19065,6 +20941,13 @@
           },
           "target_commit": {
             "type": "string"
+          },
+          "target_commit_title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Subject line of `target_commit` when it was resolved from the branch\nhead. Absent when the request named a commit."
           }
         }
       },
@@ -19180,6 +21063,125 @@
               "type": "string"
             },
             "description": "Steps of this finished build that `POST /v1/builds/{build_id}/retry-step`\ncan run again without rebuilding."
+          }
+        }
+      },
+      "BuildDiagnosis": {
+        "type": "object",
+        "description": "`GET /v1/builds/{build_id}/diagnosis`: why a build failed, in one call.",
+        "required": [
+          "build_id",
+          "build_number",
+          "status",
+          "log_tail",
+          "log_tail_truncated",
+          "failed_tests",
+          "failed_tests_total"
+        ],
+        "properties": {
+          "build_id": {
+            "type": "string"
+          },
+          "build_number": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "failed_step": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BuildDiagnosisStep",
+                "description": "Absent when no step failed, as for a build that is still running,\npassed, or was cancelled before a step ran."
+              }
+            ]
+          },
+          "failed_tests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuildDiagnosisTest"
+            },
+            "description": "Failed tests, at most 20."
+          },
+          "failed_tests_total": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "hint": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BuildFailureHint",
+                "description": "The log line that explains the failure, with its likely cause and fix."
+              }
+            ]
+          },
+          "log_tail": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The last lines of the failed step's log, or of the whole log when no\nstep failed."
+          },
+          "log_tail_truncated": {
+            "type": "boolean",
+            "description": "More lines came before `log_tail`."
+          },
+          "status": {
+            "$ref": "#/components/schemas/BuildStatus"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The build's page in the web app, when the instance knows its address."
+          }
+        }
+      },
+      "BuildDiagnosisStep": {
+        "type": "object",
+        "description": "The step a failed build stopped at.",
+        "required": [
+          "name",
+          "label"
+        ],
+        "properties": {
+          "exit_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "label": {
+            "type": "string",
+            "description": "The name people see, such as `Check out code` for `checkout`."
+          },
+          "name": {
+            "type": "string",
+            "description": "The step's name in the build, as in `step_results` and log markers."
+          }
+        }
+      },
+      "BuildDiagnosisTest": {
+        "type": "object",
+        "description": "One failed test, kept short.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
           }
         }
       },
@@ -20204,18 +22206,56 @@
           "role"
         ],
         "properties": {
+          "abilities": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "What the token may do. Leave out for `read` and `build`. `read` is\nalways included."
+          },
+          "approval_abilities": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "Abilities whose calls wait for a person to approve them (\"ask a\nperson first\"): any of `build`, `release_operate`, `release_manage`\nand `manage` the token holds. A token made with a token keeps that\ntoken's list."
+          },
           "expires_at": {
             "type": [
               "integer",
               "null"
             ],
-            "format": "int64"
+            "format": "int64",
+            "description": "Unix time the token stops working. Leave out for a token that never\nexpires; the web UI and CLI suggest 90 days."
           },
           "name": {
             "type": "string"
           },
+          "project_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Apps the token may reach. Leave out or empty for every app you reach."
+          },
           "role": {
             "type": "string"
+          },
+          "service_account_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Make the token for this service account instead of yourself. The\ntoken acts as the service account. Owners and admins only."
           }
         }
       },
@@ -20230,6 +22270,20 @@
           "token"
         ],
         "properties": {
+          "abilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "Abilities the token holds."
+          },
+          "approval_abilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "Abilities whose calls wait for a person to approve them."
+          },
           "created_at": {
             "type": "integer",
             "format": "int64"
@@ -20249,6 +22303,13 @@
           },
           "prefix": {
             "type": "string"
+          },
+          "project_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Apps the token may reach. Empty means every app its creator reaches."
           },
           "role": {
             "type": "string"
@@ -20959,6 +23020,34 @@
         },
         "additionalProperties": false
       },
+      "CreateServiceAccountRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "role"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Shown wherever the account acts, such as \"deploy-bot\"."
+          },
+          "role": {
+            "type": "string",
+            "description": "`admin`, `developer` or `qa_viewer`. Only the owner can make an admin."
+          }
+        }
+      },
+      "CreateServiceAccountResponse": {
+        "type": "object",
+        "required": [
+          "user"
+        ],
+        "properties": {
+          "user": {
+            "$ref": "#/components/schemas/User"
+          }
+        }
+      },
       "CreateSigningIdentityRequest": {
         "type": "object",
         "description": "Create a signing identity. Set the input matching `kind`.",
@@ -21003,6 +23092,85 @@
         "properties": {
           "deleted": {
             "type": "boolean"
+          }
+        }
+      },
+      "DeviceLoginRequestSummary": {
+        "type": "object",
+        "description": "A device waiting for a person to approve it, as the approval page shows\nit.",
+        "required": [
+          "user_code",
+          "client_name",
+          "created_at",
+          "expires_at",
+          "status",
+          "role",
+          "available_abilities"
+        ],
+        "properties": {
+          "available_abilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "Abilities you may give the token."
+          },
+          "client_name": {
+            "type": "string",
+            "description": "What asks to sign in. The token is named after it."
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "requester_ip": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address the request came from, as the daemon saw it."
+          },
+          "requester_user_agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/UserRole",
+            "description": "The role the token gets: your own."
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeviceLoginStatus"
+          },
+          "user_code": {
+            "type": "string",
+            "description": "The code, shown as `XXXX-XXXX`."
+          }
+        }
+      },
+      "DeviceLoginStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "approved",
+          "denied",
+          "consumed",
+          "expired"
+        ]
+      },
+      "DeviceLoginTokenRequest": {
+        "type": "object",
+        "required": [
+          "device_code"
+        ],
+        "properties": {
+          "device_code": {
+            "type": "string"
           }
         }
       },
@@ -22456,6 +24624,53 @@
           }
         }
       },
+      "InstanceAuthMode": {
+        "type": "string",
+        "description": "How people sign in to this instance.",
+        "enum": [
+          "local",
+          "oidc",
+          "trusted_proxy"
+        ]
+      },
+      "InstanceMeta": {
+        "type": "object",
+        "description": "`GET /v1/meta`: what this instance is and which optional API features it\nhas, so tools can adapt without guessing from the version.",
+        "required": [
+          "setup_state",
+          "auth_mode",
+          "features"
+        ],
+        "properties": {
+          "auth_mode": {
+            "$ref": "#/components/schemas/InstanceAuthMode"
+          },
+          "channel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The release channel it was installed from. Only for a signed-in caller."
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional features this daemon has, such as `diagnosis`,\n`log_filters`, `build_wait`, `idempotency` and `mcp`. A new feature\nadds a string; clients ignore ones they do not know."
+          },
+          "setup_state": {
+            "$ref": "#/components/schemas/SetupState"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The daemon's version. Only for a signed-in caller."
+          }
+        }
+      },
       "InstancePreferences": {
         "type": "object",
         "required": [
@@ -22463,6 +24678,7 @@
           "runtime_mode",
           "remote_auth_mode",
           "direct_macos_runner_paused",
+          "mcp_enabled",
           "restart_required"
         ],
         "properties": {
@@ -22471,6 +24687,10 @@
           },
           "key_storage_mode": {
             "$ref": "#/components/schemas/KeyStorageMode"
+          },
+          "mcp_enabled": {
+            "type": "boolean",
+            "description": "The MCP server at `/mcp` answers AI agents. Off until an owner turns\nit on."
           },
           "remote_auth_mode": {
             "$ref": "#/components/schemas/RemoteAuthMode"
@@ -22990,6 +25210,25 @@
           }
         }
       },
+      "ListAllPipelinesResponse": {
+        "type": "object",
+        "required": [
+          "pipelines",
+          "total"
+        ],
+        "properties": {
+          "pipelines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PipelineListing"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "ListApiTokensResponse": {
         "type": "object",
         "required": [
@@ -23020,6 +25259,25 @@
             "items": {
               "$ref": "#/components/schemas/AppStoreConnectKeySummary"
             }
+          }
+        }
+      },
+      "ListApprovalRequestsResponse": {
+        "type": "object",
+        "required": [
+          "approval_requests",
+          "total"
+        ],
+        "properties": {
+          "approval_requests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApprovalRequest"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -23665,6 +25923,127 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          }
+        }
+      },
+      "McpOAuthDecision": {
+        "type": "object",
+        "description": "The outcome of approving or denying a client.",
+        "required": [
+          "status",
+          "redirect_to"
+        ],
+        "properties": {
+          "redirect_to": {
+            "type": "string",
+            "description": "Send the browser here: the client's redirect URI with the\nauthorization code, or with `error=access_denied`."
+          },
+          "status": {
+            "$ref": "#/components/schemas/McpOAuthRequestStatus"
+          }
+        }
+      },
+      "McpOAuthRequestStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "approved",
+          "denied",
+          "consumed",
+          "expired"
+        ]
+      },
+      "McpOAuthRequestSummary": {
+        "type": "object",
+        "description": "A chat client asking to connect to Oore's MCP server, as the consent\npage shows it.",
+        "required": [
+          "client_id",
+          "client_host",
+          "client_name",
+          "redirect_uri",
+          "redirect_host",
+          "redirect_is_local",
+          "requested_abilities",
+          "created_at",
+          "expires_at",
+          "status",
+          "role",
+          "available_abilities"
+        ],
+        "properties": {
+          "available_abilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "Abilities you may give the token."
+          },
+          "client_host": {
+            "type": "string",
+            "description": "The host of `client_id`, the part people can check."
+          },
+          "client_id": {
+            "type": "string",
+            "description": "The client's identifier: the HTTPS URL of its metadata document."
+          },
+          "client_name": {
+            "type": "string",
+            "description": "The name the client gives itself. The token is named after it."
+          },
+          "client_uri": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The client's home page, from its metadata document."
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "logo_uri": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The client's logo, from its metadata document."
+          },
+          "redirect_host": {
+            "type": "string",
+            "description": "The host of `redirect_uri`."
+          },
+          "redirect_is_local": {
+            "type": "boolean",
+            "description": "The browser returns to a program on this computer (`localhost`),\nwhich any app on it could pretend to be."
+          },
+          "redirect_uri": {
+            "type": "string",
+            "description": "Where the browser goes after you decide."
+          },
+          "requested_abilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TokenAbility"
+            },
+            "description": "Abilities the client asked for. Only a suggestion: you decide."
+          },
+          "requester_ip": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address the request came from, as the daemon saw it."
+          },
+          "role": {
+            "$ref": "#/components/schemas/UserRole",
+            "description": "The role the token gets: your own."
+          },
+          "status": {
+            "$ref": "#/components/schemas/McpOAuthRequestStatus"
           }
         }
       },
@@ -24585,6 +26964,25 @@
             "format": "int64"
           }
         }
+      },
+      "PipelineListing": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Pipeline"
+          },
+          {
+            "type": "object",
+            "required": [
+              "project_name"
+            ],
+            "properties": {
+              "project_name": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "description": "A pipeline with the app it belongs to, for lists across apps."
       },
       "PipelinePlanPreview": {
         "type": "object",
@@ -28954,6 +31352,57 @@
           }
         ]
       },
+      "StartDeviceLoginRequest": {
+        "type": "object",
+        "properties": {
+          "client_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What asks to sign in, such as \"oore CLI on build-box\". The API token\nis named after it. Shown to the person who approves."
+          }
+        }
+      },
+      "StartDeviceLoginResponse": {
+        "type": "object",
+        "required": [
+          "device_code",
+          "user_code",
+          "verification_url",
+          "verification_url_complete",
+          "expires_in",
+          "interval"
+        ],
+        "properties": {
+          "device_code": {
+            "type": "string",
+            "description": "Secret the device polls with. Keep it on the device."
+          },
+          "expires_in": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds until the codes stop working."
+          },
+          "interval": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds to wait between polls."
+          },
+          "user_code": {
+            "type": "string",
+            "description": "Short code the person confirms in the browser, shown as `XXXX-XXXX`."
+          },
+          "verification_url": {
+            "type": "string",
+            "description": "Web page where a signed-in person approves the code."
+          },
+          "verification_url_complete": {
+            "type": "string",
+            "description": "The same page with the code filled in."
+          }
+        }
+      },
       "StepPhase": {
         "type": "string",
         "description": "Where a step sits relative to the platform builds. Android signing and the\niOS export seam apply to `build` steps only.",
@@ -29558,6 +32007,17 @@
           }
         }
       },
+      "TokenAbility": {
+        "type": "string",
+        "description": "What an API token may do, on top of its role. A token may do the least\nof its creator's own rights, its role, its abilities and its app list.",
+        "enum": [
+          "read",
+          "build",
+          "release_operate",
+          "release_manage",
+          "manage"
+        ]
+      },
       "TriggerConfig": {
         "type": "object",
         "required": [
@@ -29789,6 +32249,13 @@
           },
           "key_storage_mode": {
             "$ref": "#/components/schemas/KeyStorageMode"
+          },
+          "mcp_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Turn the MCP server at `/mcp` on or off. Owner only."
           },
           "remote_auth_mode": {
             "oneOf": [
@@ -30666,10 +33133,15 @@
             ]
           },
           "email": {
-            "type": "string"
+            "type": "string",
+            "description": "A person's email. Service accounts get a placeholder address that\ncannot receive mail."
           },
           "id": {
             "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/UserKind",
+            "description": "A person, or a service account that cannot sign in."
           },
           "role": {
             "$ref": "#/components/schemas/UserRole"
@@ -30682,6 +33154,14 @@
             "format": "int64"
           }
         }
+      },
+      "UserKind": {
+        "type": "string",
+        "description": "Whether an account is a person or a service account. Service accounts\ncannot sign in; they own API tokens for CI jobs and agents.",
+        "enum": [
+          "person",
+          "service"
+        ]
       },
       "UserProfileResponse": {
         "type": "object",
@@ -31093,6 +33573,10 @@
     {
       "name": "API Tokens",
       "description": "API token management — create, list, and revoke tokens for programmatic access."
+    },
+    {
+      "name": "Approval Requests",
+      "description": "Calls that wait for a person (\"ask a person first\"). A token can mark abilities with `approval_abilities`. A POST, PUT, PATCH or DELETE that needs one of them does not run: it answers 202 with an `ApprovalRequest` and a `Location` header. After a person approves it, the call runs once as the token and its answer is kept on the request."
     },
     {
       "name": "Webhooks",

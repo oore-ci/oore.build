@@ -5,6 +5,7 @@ import {
   Analytics01Icon,
   ArrowDown01Icon,
   CommandLineIcon,
+  UserCheck01Icon,
   DashboardSquare02Icon,
   Folder02Icon,
 } from '@hugeicons/core-free-icons'
@@ -26,6 +27,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { cn } from '@/lib/utils'
 import { useSidebarSettingsOpen } from '@/stores/sidebar-settings-store'
 import { useBuilds } from '@/hooks/use-builds'
+import { useApprovalRequests } from '@/hooks/use-approval-requests'
 import { settingsGroupsForRole } from '@/components/settings/settings-navigation'
 import type { UserRole } from '@oore/client/models'
 
@@ -49,6 +51,7 @@ export const WORKSPACE_ITEMS: Array<NavItem> = [
   { title: 'Apps', to: '/projects', icon: Folder02Icon },
   { title: 'Builds', to: '/builds', icon: CommandLineIcon },
   { title: 'Insights', to: '/insights', icon: Analytics01Icon },
+  { title: 'Approvals', to: '/approvals', icon: UserCheck01Icon },
 ]
 
 /**
@@ -100,6 +103,16 @@ function ActiveBuildBadge() {
   )
 }
 
+/** Calls from agents that wait for a person. */
+function WaitingApprovalBadge() {
+  const { data } = useApprovalRequests({ status: 'pending', limit: 1 })
+  const count = data?.total ?? 0
+  if (count === 0) return null
+  return (
+    <SidebarMenuBadge aria-label={`${count} waiting`}>{count}</SidebarMenuBadge>
+  )
+}
+
 /**
  * Whether the Settings group shows its pages. It opens on every settings page
  * so the current page is visible, unless the person folded it on that page;
@@ -142,6 +155,7 @@ function NavGroupItems({
             <span>{item.title}</span>
           </SidebarMenuButton>
           {item.to === '/builds' && <ActiveBuildBadge />}
+          {item.to === '/approvals' && <WaitingApprovalBadge />}
         </SidebarMenuItem>
       ))}
     </SidebarMenu>

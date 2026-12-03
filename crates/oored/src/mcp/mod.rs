@@ -5,7 +5,10 @@
 //!   per request), through the official Rust SDK `rmcp`. Clients on older
 //!   revisions are served statelessly too.
 //! - Sign-in: `Authorization: Bearer <API token>` (a sign-in session token
-//!   works as well, for `oore mcp` on a signed-in machine).
+//!   works as well, for `oore mcp` on a signed-in machine). Hosted chat
+//!   clients get an API token through OAuth instead (see [`oauth`]); without
+//!   a valid token `/mcp` answers 401 with the protected resource metadata
+//!   URL.
 //! - Off until an owner turns on `mcp_enabled`. While it is off the route
 //!   answers 404, as if it did not exist.
 //! - Every tool sends ordinary API requests through the daemon's own router
@@ -13,8 +16,10 @@
 //!   limits and audit entries are exactly the API's.
 
 mod client;
+pub(crate) use client::McpInternalCall;
 mod extras;
-mod logs;
+pub(crate) mod logs;
+pub mod oauth;
 mod shape;
 mod tools;
 
@@ -23,7 +28,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
@@ -40,9 +45,9 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use tower::ServiceExt;
 
 use crate::AppState;
-use crate::extractors::AuthUser;
+use crate::extractors::authenticate_bearer;
 use crate::session::SessionInfo;
-use crate::util::api_err;
+use crate::util::{api_err, extract_bearer};
 
 use client::ApiClient;
 
@@ -77,11 +82,12 @@ pub fn mount(router: Router, state: Arc<AppState>) -> Router {
         Arc::new(NeverSessionManager::default()),
         config,
     );
+    let oauth = oauth::router(state.clone());
     let mcp = Router::new().route(PATH, any(entry)).with_state(McpState {
         app: state,
         service,
     });
-    router.merge(mcp)
+    router.merge(mcp).merge(oauth)
 }
 
 #[derive(Clone)]
@@ -142,6 +148,29 @@ fn origin_allowed(headers: &axum::http::HeaderMap) -> bool {
         || origin_authority.strip_suffix(default_port) == Some(host.as_str())
 }
 
+/// A 401 that tells OAuth clients where to sign in (RFC 9728 §5.1).
+fn unauthorized(
+    rejection: (StatusCode, axum::Json<oore_contract::ApiError>),
+    issuer: Option<&str>,
+) -> Response {
+    let mut response = rejection.into_response();
+    if response.status() == StatusCode::UNAUTHORIZED {
+        let challenge = match issuer {
+            Some(issuer) => format!(
+                "Bearer realm=\"oore\", resource_metadata=\"{}\"",
+                oauth::resource_metadata_url(issuer)
+            ),
+            None => "Bearer realm=\"oore\"".to_string(),
+        };
+        if let Ok(value) = HeaderValue::from_str(&challenge) {
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, value);
+        }
+    }
+    response
+}
+
 async fn entry(State(state): State<McpState>, request: Request) -> Response {
     if !mcp_enabled(&state.app.db).await {
         return api_err(StatusCode::NOT_FOUND, "not_found", "Not found").into_response();
@@ -156,15 +185,33 @@ async fn entry(State(state): State<McpState>, request: Request) -> Response {
     }
 
     let (mut parts, body) = request.into_parts();
-    let session = match AuthUser::from_request_parts(&mut parts, &state.app).await {
-        Ok(AuthUser(session)) => session,
-        Err(rejection) => {
-            let mut response = rejection.into_response();
-            response.headers_mut().insert(
-                header::WWW_AUTHENTICATE,
-                HeaderValue::from_static("Bearer realm=\"oore\""),
+    // Resolve the credential here rather than through `AuthUser`: `/mcp`
+    // sits outside the API's request-scope layer, and its tool calls go
+    // back through that layer, where a token's limits apply.
+    let resolved = match extract_bearer(&parts.headers) {
+        Some(token) => authenticate_bearer(&state.app, token).await,
+        None => Err(api_err(
+            StatusCode::UNAUTHORIZED,
+            "missing_auth",
+            "Authorization header required",
+        )),
+    };
+    let session = match resolved {
+        Ok(Some(session)) => session,
+        Ok(None) => {
+            let issuer = oauth::issuer(&state.app, &parts.headers).await;
+            return unauthorized(
+                api_err(
+                    StatusCode::UNAUTHORIZED,
+                    "invalid_session",
+                    "Invalid or expired token",
+                ),
+                issuer.as_deref(),
             );
-            return response;
+        }
+        Err(rejection) => {
+            let issuer = oauth::issuer(&state.app, &parts.headers).await;
+            return unauthorized(rejection, issuer.as_deref());
         }
     };
     parts.extensions.insert(Caller { session });
@@ -204,10 +251,24 @@ impl OoreMcp {
 /// Whether the caller sees a tool. The API checks every call again; this
 /// only keeps tools a caller can never use out of the list.
 fn visible(spec: &tools::ToolSpec, session: &SessionInfo) -> bool {
+    use crate::session::Ability;
     match spec.kind {
         tools::Kind::Read => true,
-        tools::Kind::Build => session.role != "qa_viewer",
+        tools::Kind::Build => session.role != "qa_viewer" && session.has_ability(Ability::Build),
+        tools::Kind::ReleaseOperate => release_tools_allowed(session, Ability::ReleaseOperate),
+        tools::Kind::ReleaseManage => release_tools_allowed(session, Ability::ReleaseManage),
     }
+}
+
+/// Release tools reach real users, so they are offered only to an API token
+/// whose abilities were chosen and include `ability`. A sign-in session or
+/// a token made before abilities existed never sees them.
+fn release_tools_allowed(session: &SessionInfo, ability: crate::session::Ability) -> bool {
+    session.role != "qa_viewer"
+        && session
+            .token
+            .as_deref()
+            .is_some_and(|grant| grant.abilities_chosen && grant.has_ability(ability))
 }
 
 impl ServerHandler for OoreMcp {

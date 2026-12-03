@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   createLazyFileRoute,
   useNavigate,
   useSearch,
 } from '@tanstack/react-router'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import * as z from 'zod'
 import { toast } from '@/lib/toast'
@@ -23,6 +23,17 @@ import { getApiErrorMessage } from '@/lib/api-client/api-error'
 import { useAuthStore } from '@/stores/auth-store'
 import { useHasPermissions } from '@/hooks/use-permissions'
 import { usePageClamp } from '@/hooks/use-page-clamp'
+import { useProjects } from '@/hooks/use-projects'
+import { useUsers } from '@/hooks/use-auth'
+import {
+  TOKEN_APP_SCOPE_OPTIONS,
+  TokenAbilitiesPicker,
+  TokenAppsPicker,
+} from '@/components/token-scope-fields'
+import {
+  DEFAULT_TOKEN_ABILITIES,
+  TOKEN_ABILITY_VALUES,
+} from './-api-token-abilities'
 import {
   useApiTokens,
   useCreateApiToken,
@@ -86,21 +97,31 @@ const ROLE_HIERARCHY: Array<string> = [
 ]
 
 const EXPIRY_OPTIONS = {
-  never: 'Never',
   '30': '30 days',
   '90': '90 days',
   '365': '1 year',
+  never: 'No expiry',
 } satisfies Record<string, string>
 
-const createTokenSchema = z.object({
-  name: z
-    .string()
-    .trim()
-    .min(1, 'Name is required')
-    .max(255, 'Name must be at most 255 characters'),
-  role: z.string().min(1, 'Role is required'),
-  expiry: z.string(),
-})
+const createTokenSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(1, 'Name is required')
+      .max(255, 'Name must be at most 255 characters'),
+    role: z.string().min(1, 'Role is required'),
+    expiry: z.string(),
+    abilities: z.array(z.enum(TOKEN_ABILITY_VALUES)),
+    approvalAbilities: z.array(z.enum(TOKEN_ABILITY_VALUES)),
+    appScope: z.enum(['all', 'chosen']),
+    projectIds: z.array(z.string()),
+    actsAs: z.string(),
+  })
+  .refine(
+    (values) => values.appScope === 'all' || values.projectIds.length > 0,
+    { message: 'Choose at least one app', path: ['projectIds'] },
+  )
 
 type CreateTokenFormValues = z.infer<typeof createTokenSchema>
 
@@ -108,21 +129,47 @@ interface CreateTokenDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   onCreated: (response: CreateApiTokenResponse) => void
+  /** Service account to make the token for, when opened from Users. */
+  serviceAccountId?: string
 }
+
+/** The token is the signed-in person's own. */
+const ACTS_AS_ME = 'me'
 
 function CreateTokenDialog({
   open,
   onOpenChange,
   onCreated,
+  serviceAccountId,
 }: CreateTokenDialogProps) {
   const authUser = useAuthStore((s) => s.user)
   const createMutation = useCreateApiToken()
+  const projectsQuery = useProjects({ limit: 200 }, { enabled: open })
+  const projects = projectsQuery.data?.projects ?? []
+  const isAdmin = authUser?.role === 'owner' || authUser?.role === 'admin'
+  const serviceAccountsQuery = useUsers(
+    isAdmin && open ? { kind: 'service', limit: 100 } : undefined,
+  )
+  const serviceAccounts = isAdmin
+    ? (serviceAccountsQuery.data?.users ?? []).filter(
+        (user) => user.kind === 'service' && user.status === 'active',
+      )
+    : []
+  const actsAsOptions = Object.fromEntries([
+    [ACTS_AS_ME, 'Me'],
+    ...serviceAccounts.map(
+      (account) =>
+        [
+          account.id,
+          `${account.display_name ?? account.email} (service account)`,
+        ] as const,
+    ),
+  ])
 
   const userRoleIndex = ROLE_HIERARCHY.indexOf(authUser?.role ?? 'qa_viewer')
-  const availableRoles = ROLE_HIERARCHY.slice(userRoleIndex)
   // Developer is the least privileged role that can trigger builds, which is
   // what most tokens are for. Users below it can only mint their own role.
-  const defaultRole = availableRoles.includes('developer')
+  const defaultRole = ROLE_HIERARCHY.slice(userRoleIndex).includes('developer')
     ? 'developer'
     : (authUser?.role ?? 'qa_viewer')
 
@@ -132,8 +179,38 @@ function CreateTokenDialog({
       name: '',
       role: defaultRole,
       expiry: '90',
+      abilities: DEFAULT_TOKEN_ABILITIES,
+      approvalAbilities: [],
+      appScope: 'all',
+      projectIds: [],
+      actsAs: serviceAccountId ?? ACTS_AS_ME,
     },
     mode: 'onBlur',
+  })
+
+  const appScope = useWatch({ control: form.control, name: 'appScope' })
+  const actsAs = useWatch({ control: form.control, name: 'actsAs' })
+  const actingAccount = serviceAccounts.find((user) => user.id === actsAs)
+  // A service account's token cannot outrank the account.
+  const roleCeiling = actingAccount
+    ? Math.max(
+        userRoleIndex,
+        ROLE_HIERARCHY.indexOf(actingAccount.role ?? 'qa_viewer'),
+      )
+    : userRoleIndex
+  const availableRoles = ROLE_HIERARCHY.slice(roleCeiling)
+  const chosenRole = useWatch({ control: form.control, name: 'role' })
+  useEffect(() => {
+    if (!availableRoles.includes(chosenRole)) {
+      form.setValue(
+        'role',
+        availableRoles.includes('developer') ? 'developer' : availableRoles[0],
+      )
+    }
+  }, [availableRoles, chosenRole, form])
+  const approvalAbilities = useWatch({
+    control: form.control,
+    name: 'approvalAbilities',
   })
 
   function handleClose(nextOpen: boolean) {
@@ -154,6 +231,14 @@ function CreateTokenDialog({
         name: values.name,
         role: values.role,
         expires_at: expiresAt,
+        abilities: values.abilities,
+        // Only abilities the token holds can ask first.
+        approval_abilities: values.approvalAbilities.filter((ability) =>
+          values.abilities.includes(ability),
+        ),
+        project_ids: values.appScope === 'chosen' ? values.projectIds : [],
+        service_account_id:
+          values.actsAs === ACTS_AS_ME ? undefined : values.actsAs,
       },
       {
         onSuccess: (response) => {
@@ -201,6 +286,41 @@ function CreateTokenDialog({
                 </FormItem>
               )}
             />
+
+            {serviceAccounts.length > 0 ? (
+              <FormField
+                control={form.control}
+                name="actsAs"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Acts as</FormLabel>
+                    <Select
+                      value={field.value}
+                      onValueChange={(value) => field.onChange(value)}
+                      items={actsAsOptions}
+                    >
+                      <FormControl>
+                        <SelectTrigger className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                      </FormControl>
+                      <SelectContent>
+                        {Object.entries(actsAsOptions).map(([key, label]) => (
+                          <SelectItem key={key} value={key}>
+                            {label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <FormDescription>
+                      {actingAccount
+                        ? 'The token acts as the service account, so it keeps working when people leave. It can do no more than the account and you.'
+                        : 'The token acts as you and stops working if your account is disabled.'}
+                    </FormDescription>
+                  </FormItem>
+                )}
+              />
+            ) : null}
 
             <FormField
               control={form.control}
@@ -264,6 +384,77 @@ function CreateTokenDialog({
               )}
             />
 
+            <FormField
+              control={form.control}
+              name="abilities"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>What it can do</FormLabel>
+                  <TokenAbilitiesPicker
+                    value={field.value}
+                    onChange={field.onChange}
+                    askFirst={approvalAbilities}
+                    onAskFirstChange={(next) =>
+                      form.setValue('approvalAbilities', next)
+                    }
+                  />
+                  <FormDescription>
+                    The token can never do more than its role and your own
+                    access allow. With Ask a person first, its calls wait until
+                    someone approves them.
+                  </FormDescription>
+                </FormItem>
+              )}
+            />
+
+            <FormField
+              control={form.control}
+              name="appScope"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Apps</FormLabel>
+                  <Select
+                    value={field.value}
+                    onValueChange={(value) => field.onChange(value)}
+                    items={TOKEN_APP_SCOPE_OPTIONS}
+                  >
+                    <FormControl>
+                      <SelectTrigger className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                    </FormControl>
+                    <SelectContent>
+                      {Object.entries(TOKEN_APP_SCOPE_OPTIONS).map(
+                        ([key, label]) => (
+                          <SelectItem key={key} value={key}>
+                            {label}
+                          </SelectItem>
+                        ),
+                      )}
+                    </SelectContent>
+                  </Select>
+                </FormItem>
+              )}
+            />
+
+            {appScope === 'chosen' ? (
+              <FormField
+                control={form.control}
+                name="projectIds"
+                render={({ field }) => (
+                  <FormItem>
+                    <TokenAppsPicker
+                      value={field.value}
+                      onChange={field.onChange}
+                      projects={projects}
+                      isLoading={projectsQuery.isLoading}
+                    />
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            ) : null}
+
             <DialogFooter>
               <Button
                 type="button"
@@ -315,6 +506,17 @@ function ApiTokensPage() {
     limit: pageSize,
     offset: (page - 1) * pageSize,
   })
+  const projectsQuery = useProjects({ limit: 200 })
+  const projectNames = useMemo(
+    () =>
+      Object.fromEntries(
+        (projectsQuery.data?.projects ?? []).map((project) => [
+          project.id,
+          project.name,
+        ]),
+      ),
+    [projectsQuery.data],
+  )
   const total = tokensQuery.data?.total ?? 0
   const currentPage = Math.min(page, Math.max(1, Math.ceil(total / pageSize)))
   const visibleTokens = tokensQuery.data?.tokens ?? []
@@ -447,6 +649,7 @@ function ApiTokensPage() {
           onSortChange={handleSortChange}
           page={currentPage}
           pageSize={pageSize}
+          projectNames={projectNames}
           query={search.q ?? ''}
           sort={sort}
           tokens={visibleTokens}
@@ -455,9 +658,14 @@ function ApiTokensPage() {
       ) : null}
 
       <CreateTokenDialog
-        open={createOpen}
-        onOpenChange={setCreateOpen}
+        key={search.for ?? 'me'}
+        open={createOpen || Boolean(search.for && canWrite)}
+        onOpenChange={(open) => {
+          setCreateOpen(open)
+          if (!open && search.for) updateSearch({ for: undefined })
+        }}
         onCreated={handleTokenCreated}
+        serviceAccountId={search.for}
       />
 
       <TokenCreatedDialog

@@ -77,7 +77,7 @@ pub(crate) async fn open_incident(
 
     if existing.is_none() || notify {
         let users = sqlx::query(
-            "SELECT id FROM users WHERE status = 'active' AND role IN ('owner', 'admin')",
+            "SELECT id FROM users WHERE status = 'active' AND kind = 'person' AND role IN ('owner', 'admin')",
         )
         .fetch_all(pool)
         .await?;

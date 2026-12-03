@@ -36,6 +36,8 @@ use utoipa::{
         operations::metrics,
         // ── Setup ──
         operations::get_setup_status,
+        operations::get_openapi_spec,
+        operations::get_instance_meta,
         operations::frontend_pair,
         operations::verify_bootstrap_token,
         operations::setup_preferences,
@@ -53,6 +55,14 @@ use utoipa::{
         operations::local_login,
         operations::trusted_proxy_login,
         operations::logout,
+        operations::start_device_login,
+        operations::poll_device_login,
+        operations::get_device_login,
+        operations::approve_device_login,
+        operations::deny_device_login,
+        operations::get_mcp_oauth_request,
+        operations::approve_mcp_oauth_request,
+        operations::deny_mcp_oauth_request,
         // ── Runtime updates ──
         operations::get_runtime_update_status,
         operations::start_runtime_update,
@@ -61,6 +71,7 @@ use utoipa::{
         operations::get_me,
         operations::list_users,
         operations::invite_user,
+        operations::create_service_account,
         operations::update_user_role,
         operations::delete_user,
         operations::re_enable_user,
@@ -137,6 +148,7 @@ use utoipa::{
         // ── Pipelines ──
         operations::create_pipeline,
         operations::list_pipelines,
+        operations::list_all_pipelines,
         operations::get_pipeline,
         operations::list_pipeline_workflows,
         operations::list_pipeline_workflow_settings,
@@ -201,6 +213,7 @@ use utoipa::{
         operations::get_build_insights,
         operations::get_build_trends,
         operations::get_build_failure_hint,
+        operations::get_build_diagnosis,
         operations::get_build_rehearsal,
         operations::get_release_notes,
         operations::update_release_notes,
@@ -274,6 +287,11 @@ use utoipa::{
         operations::list_api_tokens,
         operations::create_api_token,
         operations::revoke_api_token,
+        // ── Approval Requests ──
+        operations::list_approval_requests,
+        operations::get_approval_request,
+        operations::approve_approval_request,
+        operations::deny_approval_request,
         // ── Runners ──
         operations::register_runner,
         operations::list_runners,
@@ -344,6 +362,8 @@ use utoipa::{
         // Setup
         oore_contract::SetupState,
         oore_contract::SetupStatus,
+        oore_contract::InstanceMeta,
+        oore_contract::InstanceAuthMode,
         oore_contract::FrontendPairRequest,
         oore_contract::FrontendPairResponse,
         oore_contract::BootstrapTokenVerifyRequest,
@@ -364,6 +384,7 @@ use utoipa::{
         oore_contract::SetupCompleteResponse,
         oore_contract::SetupSummaryResponse,
         oore_contract::ApiError,
+        oore_contract::ApiErrorField,
         oore_contract::OkResponse,
         oore_contract::HealthResponse,
         oore_contract::StreamTokenResponse,
@@ -385,7 +406,10 @@ use utoipa::{
         // Users
         oore_contract::UserRole,
         oore_contract::UserStatus,
+        oore_contract::UserKind,
         oore_contract::User,
+        oore_contract::CreateServiceAccountRequest,
+        oore_contract::CreateServiceAccountResponse,
         oore_contract::InviteUserRequest,
         oore_contract::InviteUserResponse,
         oore_contract::UpdateUserRoleRequest,
@@ -510,6 +534,8 @@ use utoipa::{
         oore_contract::UpdatePipelineRequest,
         oore_contract::PipelineDetailResponse,
         oore_contract::ListPipelinesResponse,
+        oore_contract::PipelineListing,
+        oore_contract::ListAllPipelinesResponse,
         oore_contract::ValidatePipelineRequest,
         oore_contract::ValidatePipelineResponse,
         oore_contract::PlanPipelineRequest,
@@ -633,6 +659,9 @@ use utoipa::{
         oore_contract::FlakyTest,
         oore_contract::SlowerStep,
         oore_contract::BuildFailureHint,
+        oore_contract::BuildDiagnosis,
+        oore_contract::BuildDiagnosisStep,
+        oore_contract::BuildDiagnosisTest,
         oore_contract::BuildFailureHintResponse,
         oore_contract::BuildRehearsalResponse,
         oore_contract::ReleaseFreeze,
@@ -833,11 +862,29 @@ use utoipa::{
         oore_contract::AuditLogActivityResponse,
         oore_contract::ListAuditLogsResponse,
         // API Tokens
+        oore_contract::TokenAbility,
         oore_contract::CreateApiTokenRequest,
         oore_contract::CreateApiTokenResponse,
         oore_contract::ApiTokenSummary,
         oore_contract::ListApiTokensResponse,
         oore_contract::RevokeApiTokenResponse,
+        // Sign in from another device
+        oore_contract::StartDeviceLoginRequest,
+        oore_contract::StartDeviceLoginResponse,
+        oore_contract::DeviceLoginTokenRequest,
+        oore_contract::DeviceLoginStatus,
+        oore_contract::DeviceLoginRequestSummary,
+        oore_contract::ApproveDeviceLoginRequest,
+        // Approval Requests
+        oore_contract::ApprovalRequestStatus,
+        oore_contract::ApprovalRequestResult,
+        oore_contract::ApprovalRequest,
+        oore_contract::ListApprovalRequestsResponse,
+        // MCP sign-in with OAuth
+        oore_contract::McpOAuthRequestStatus,
+        oore_contract::McpOAuthRequestSummary,
+        oore_contract::ApproveMcpOAuthRequest,
+        oore_contract::McpOAuthDecision,
         operations::ReadinessResponse,
     )),
     tags(
@@ -866,6 +913,7 @@ use utoipa::{
         (name = "Notification Channels", description = "Outbound notification channel configuration — webhook, Mattermost."),
         (name = "Audit Logs", description = "Read-only audit trail of all user and system actions."),
         (name = "API Tokens", description = "API token management — create, list, and revoke tokens for programmatic access."),
+        (name = "Approval Requests", description = "Calls that wait for a person (\"ask a person first\"). A token can mark abilities with `approval_abilities`. A POST, PUT, PATCH or DELETE that needs one of them does not run: it answers 202 with an `ApprovalRequest` and a `Location` header. After a person approves it, the call runs once as the token and its answer is kept on the request."),
         (name = "Webhooks", description = "Incoming webhook receivers for GitHub and GitLab."),
         (name = "System", description = "Daemon runtime and metrics."),
         (name = "Testers", description = "Getting builds to testers: latest-build install links, tester groups, sends, installs, feedback, device registration and browser push."),
@@ -963,6 +1011,33 @@ mod operations {
         )
     )]
     pub(super) fn get_setup_status() {}
+
+    /// Get this daemon's OpenAPI spec
+    ///
+    /// The API contract this daemon was built from, so tools read the
+    /// operations of the version they talk to. No sign-in needed.
+    #[utoipa::path(get, path = "/v1/openapi.json", tag = "Health",
+        responses(
+            (status = 200, description = "OpenAPI 3.1 document", body = Object),
+        )
+    )]
+    pub(super) fn get_openapi_spec() {}
+
+    /// Get instance details for tools
+    ///
+    /// Setup state, sign-in mode and the optional API features this daemon
+    /// has, such as `diagnosis`, `log_filters`, `build_wait`, `idempotency`,
+    /// `event_replay` and `mcp` (present while the MCP server is on). `features` grows
+    /// without a spec change; ignore strings you do not know. `version` and
+    /// `channel` are only sent to a signed-in caller. No sign-in needed.
+    #[utoipa::path(get, path = "/v1/meta", tag = "Health",
+        security((), ("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Instance details", body = InstanceMeta),
+            (status = 500, description = "Internal error", body = ApiError),
+        )
+    )]
+    pub(super) fn get_instance_meta() {}
 
     /// Exchange a frontend pairing code
     ///
@@ -1215,6 +1290,148 @@ mod operations {
     )]
     pub(super) fn logout() {}
 
+    /// Start sign-in from another device
+    ///
+    /// Starts the device flow `oore login` uses on a machine without a
+    /// browser session. Show `user_code` and `verification_url` to the
+    /// person, then poll `POST /v1/auth/device/token` every `interval`
+    /// seconds. No sign-in needed. Rate limited per address.
+    #[utoipa::path(post, path = "/v1/auth/device/start", tag = "Auth",
+        request_body = StartDeviceLoginRequest,
+        responses(
+            (status = 200, description = "Codes issued", body = StartDeviceLoginResponse),
+            (status = 409, description = "Setup is not complete", body = ApiError),
+            (status = 429, description = "Too many sign-in requests", body = ApiError),
+        )
+    )]
+    pub(super) fn start_device_login() {}
+
+    /// Poll sign-in from another device
+    ///
+    /// Answers 400 with code `authorization_pending` until a person approves
+    /// the code, `slow_down` when polled faster than `interval`,
+    /// `access_denied` when the person denied it and `expired_token` when the
+    /// code expired or was already used. After approval, the first poll
+    /// answers the new API token, once. No sign-in needed.
+    #[utoipa::path(post, path = "/v1/auth/device/token", tag = "Auth",
+        request_body = DeviceLoginTokenRequest,
+        responses(
+            (status = 200, description = "Approved: the new API token, shown once", body = CreateApiTokenResponse),
+            (status = 400, description = "authorization_pending, slow_down, access_denied, expired_token or invalid_device_code", body = ApiError),
+            (status = 429, description = "Too many polls from this address", body = ApiError),
+        )
+    )]
+    pub(super) fn poll_device_login() {}
+
+    /// Get a device sign-in request
+    ///
+    /// Looks up a device sign-in request by the code the device shows, for
+    /// the approval page. Needs a browser session, not an API token.
+    #[utoipa::path(get, path = "/v1/auth/device/requests/{user_code}", tag = "Auth",
+        params(("user_code" = String, Path, description = "Code the device shows, with or without the dash")),
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "The request", body = DeviceLoginRequestSummary),
+            (status = 401, description = "Unauthorized", body = ApiError),
+            (status = 403, description = "Signed in with an API token, or not allowed to create tokens", body = ApiError),
+            (status = 404, description = "No such code", body = ApiError),
+        )
+    )]
+    pub(super) fn get_device_login() {}
+
+    /// Approve a device sign-in request
+    ///
+    /// Gives the device an API token of yours with the abilities, apps and
+    /// expiry chosen here, never more than your own. The device receives it
+    /// on its next poll. Needs a browser session, not an API token.
+    #[utoipa::path(post, path = "/v1/auth/device/requests/{user_code}/approve", tag = "Auth",
+        params(("user_code" = String, Path, description = "Code the device shows, with or without the dash")),
+        request_body = ApproveDeviceLoginRequest,
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Approved", body = DeviceLoginRequestSummary),
+            (status = 400, description = "Invalid abilities, apps or expiry", body = ApiError),
+            (status = 401, description = "Unauthorized", body = ApiError),
+            (status = 403, description = "Signed in with an API token, or asking for more than you have", body = ApiError),
+            (status = 404, description = "No such code", body = ApiError),
+            (status = 409, description = "Already approved, denied or expired", body = ApiError),
+        )
+    )]
+    pub(super) fn approve_device_login() {}
+
+    /// Deny a device sign-in request
+    ///
+    /// The device's next poll answers `access_denied`. Needs a browser
+    /// session, not an API token.
+    #[utoipa::path(post, path = "/v1/auth/device/requests/{user_code}/deny", tag = "Auth",
+        params(("user_code" = String, Path, description = "Code the device shows, with or without the dash")),
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Denied", body = DeviceLoginRequestSummary),
+            (status = 401, description = "Unauthorized", body = ApiError),
+            (status = 403, description = "Signed in with an API token", body = ApiError),
+            (status = 404, description = "No such code", body = ApiError),
+            (status = 409, description = "Already approved, denied or expired", body = ApiError),
+        )
+    )]
+    pub(super) fn deny_device_login() {}
+
+    /// Get a chat client's request to connect
+    ///
+    /// Looks up a request a chat client made through OAuth to connect to
+    /// the MCP server, for the consent page. `request` comes from the
+    /// consent page link. Needs a browser session, not an API token, and
+    /// MCP turned on.
+    #[utoipa::path(get, path = "/v1/mcp/oauth/requests/{request}", tag = "Auth",
+        params(("request" = String, Path, description = "Request id from the consent page link")),
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "The request", body = McpOAuthRequestSummary),
+            (status = 401, description = "Unauthorized", body = ApiError),
+            (status = 403, description = "Signed in with an API token, or not allowed to create tokens", body = ApiError),
+            (status = 404, description = "No such request, or MCP is off", body = ApiError),
+        )
+    )]
+    pub(super) fn get_mcp_oauth_request() {}
+
+    /// Approve a chat client's request to connect
+    ///
+    /// Gives the client a single-use authorization code, which it trades
+    /// for an API token of yours with the abilities, apps and expiry chosen
+    /// here, never more than your own. Send the browser to `redirect_to`.
+    /// Needs a browser session, not an API token.
+    #[utoipa::path(post, path = "/v1/mcp/oauth/requests/{request}/approve", tag = "Auth",
+        params(("request" = String, Path, description = "Request id from the consent page link")),
+        request_body = ApproveMcpOAuthRequest,
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Approved", body = McpOAuthDecision),
+            (status = 400, description = "Invalid abilities, apps or expiry", body = ApiError),
+            (status = 401, description = "Unauthorized", body = ApiError),
+            (status = 403, description = "Signed in with an API token, or asking for more than you have", body = ApiError),
+            (status = 404, description = "No such request, or MCP is off", body = ApiError),
+            (status = 409, description = "Already approved, denied or expired", body = ApiError),
+        )
+    )]
+    pub(super) fn approve_mcp_oauth_request() {}
+
+    /// Deny a chat client's request to connect
+    ///
+    /// Send the browser to `redirect_to`, which tells the client
+    /// `access_denied`. Needs a browser session, not an API token.
+    #[utoipa::path(post, path = "/v1/mcp/oauth/requests/{request}/deny", tag = "Auth",
+        params(("request" = String, Path, description = "Request id from the consent page link")),
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Denied", body = McpOAuthDecision),
+            (status = 401, description = "Unauthorized", body = ApiError),
+            (status = 403, description = "Signed in with an API token", body = ApiError),
+            (status = 404, description = "No such request, or MCP is off", body = ApiError),
+            (status = 409, description = "Already approved, denied or expired", body = ApiError),
+        )
+    )]
+    pub(super) fn deny_mcp_oauth_request() {}
+
     // ── Runtime updates ──
 
     /// Get backend update state
@@ -1285,6 +1502,7 @@ mod operations {
             ("direction" = Option<String>, Query, description = "Sort direction"),
             ("limit" = Option<i64>, Query, description = "Page size"),
             ("offset" = Option<i64>, Query, description = "Page offset"),
+            ("kind" = Option<UserKind>, Query, description = "Only people, or only service accounts"),
         ),
         security(("bearer_auth" = [])),
         responses(
@@ -1308,6 +1526,25 @@ mod operations {
         )
     )]
     pub(super) fn invite_user() {}
+
+    /// Create service account
+    ///
+    /// Creates a service account: an account that cannot sign in, owns API
+    /// tokens and has a role and app memberships like a person. Change its
+    /// role, disable or re-enable it with the user endpoints. Disabling it
+    /// revokes all its tokens. Requires `owner` or `admin`; only the owner
+    /// can make an admin.
+    #[utoipa::path(post, path = "/v1/service-accounts", tag = "Users",
+        request_body = CreateServiceAccountRequest,
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 201, description = "Service account created", body = CreateServiceAccountResponse),
+            (status = 400, description = "Invalid input", body = ApiError),
+            (status = 403, description = "Forbidden", body = ApiError),
+            (status = 409, description = "A service account with this name exists", body = ApiError),
+        )
+    )]
+    pub(super) fn create_service_account() {}
 
     /// Update user role
     ///
@@ -2225,6 +2462,27 @@ mod operations {
     )]
     pub(super) fn list_pipelines() {}
 
+    /// List pipelines across apps
+    ///
+    /// Pipelines of every app the caller can read, ordered by app name then
+    /// pipeline name, each with its app's name. Use `name` to find one
+    /// pipeline without knowing its app.
+    #[utoipa::path(get, path = "/v1/pipelines", tag = "Pipelines",
+        params(
+            ("name" = Option<String>, Query, description = "Exact pipeline name, ignoring case"),
+            ("search" = Option<String>, Query, description = "Part of the pipeline name, ignoring case. At most 200 characters."),
+            ("project_id" = Option<String>, Query, description = "Only this app's pipelines"),
+            ("limit" = Option<i64>, Query, description = "Page size (default 50, at most 200)"),
+            ("offset" = Option<i64>, Query, description = "Page offset"),
+        ),
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Pipelines", body = ListAllPipelinesResponse),
+            (status = 400, description = "Invalid input", body = ApiError),
+        )
+    )]
+    pub(super) fn list_all_pipelines() {}
+
     /// Get pipeline detail
     #[utoipa::path(get, path = "/v1/pipelines/{pipeline_id}", tag = "Pipelines",
         params(("pipeline_id" = String, Path, description = "Pipeline ID")),
@@ -2963,7 +3221,9 @@ mod operations {
     ///
     /// Queues a new build for the specified project.
     #[utoipa::path(post, path = "/v1/projects/{project_id}/builds", tag = "Builds",
-        params(("project_id" = String, Path, description = "Project ID")),
+        params(
+            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
+            ("project_id" = String, Path, description = "Project ID")),
         request_body = CreateBuildRequest,
         security(("bearer_auth" = [])),
         responses(
@@ -3006,6 +3266,7 @@ mod operations {
             ("workflow" = Option<String>, Query, description = "Filter by exact .oore.yaml version 2 workflow name"),
             ("trigger" = Option<String>, Query, description = "Filter by one or more comma-separated trigger kinds: manual, api, schedule, push, pull_request, or tag_push. The last three are webhook events."),
             ("actor" = Option<String>, Query, description = "Filter by exact trigger actor (the user email for manual builds, the SCM login for webhook builds). At most 320 characters."),
+            ("commit_sha" = Option<String>, Query, description = "Filter by commit: the full SHA or a prefix of at least 7 hex characters, ignoring case"),
             ("mine" = Option<bool>, Query, description = "Only builds you started or builds of apps you pinned."),
             ("created_after" = Option<i64>, Query, description = "Only builds created at or after this Unix time in seconds"),
             ("created_before" = Option<i64>, Query, description = "Only builds created before this Unix time in seconds. Must be later than created_after."),
@@ -3084,6 +3345,26 @@ mod operations {
     )]
     pub(super) fn get_build_failure_hint() {}
 
+    /// Diagnose a build
+    ///
+    /// Why a build failed, in one call: the failed step with its label and
+    /// exit code, the log line that explains it with the likely cause and
+    /// fix, the last lines of that step's log and the failed tests. A build
+    /// that did not fail answers with `failed_step` null and empty lists.
+    #[utoipa::path(get, path = "/v1/builds/{build_id}/diagnosis", tag = "Builds",
+        params(
+            ("build_id" = String, Path, description = "Build ID"),
+            ("tail" = Option<i64>, Query, description = "Log lines to return, 1 to 200 (default 40)"),
+        ),
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Diagnosis", body = BuildDiagnosis),
+            (status = 400, description = "Invalid input", body = ApiError),
+            (status = 404, description = "Not found", body = ApiError),
+        )
+    )]
+    pub(super) fn get_build_diagnosis() {}
+
     /// Get a release rehearsal's findings
     ///
     /// What a rehearsal build checked for each store, blocking findings first. A rehearsal (`rehearsal: true` on `POST /v1/projects/{project_id}/builds`) signs and checks every store submission and submits nothing. Empty for a build that is not a rehearsal or has not reached its store checks.
@@ -3127,11 +3408,17 @@ mod operations {
 
     /// Get build detail
     #[utoipa::path(get, path = "/v1/builds/{build_id}", tag = "Builds",
-        params(("build_id" = String, Path, description = "Build ID")),
+        params(
+            ("build_id" = String, Path, description = "Build ID"),
+            ("wait" = Option<i64>, Query, description = "Hold the request up to this many seconds (1 to 60) until the build changes. Answers at once when the build has finished or changed after `since_updated_at`."),
+            ("since_updated_at" = Option<i64>, Query, description = "With `wait`: the build's `updated_at` you last saw, in Unix seconds. Defaults to its current value."),
+        ),
         security(("bearer_auth" = [])),
         responses(
             (status = 200, description = "Build detail", body = BuildDetailResponse),
+            (status = 400, description = "Invalid input", body = ApiError),
             (status = 404, description = "Not found", body = ApiError),
+            (status = 429, description = "Too many requests are waiting for builds", body = ApiError),
         )
     )]
     pub(super) fn get_build() {}
@@ -3167,7 +3454,9 @@ mod operations {
     /// members who turned them on. Members without access to the app are
     /// listed with no_access and are not sent anything.
     #[utoipa::path(post, path = "/v1/builds/{build_id}/shares", tag = "Testers",
-        params(("build_id" = String, Path, description = "Build ID")),
+        params(
+            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
+            ("build_id" = String, Path, description = "Build ID")),
         request_body = SendBuildToGroupRequest,
         security(("bearer_auth" = [])),
         responses(
@@ -3436,6 +3725,9 @@ mod operations {
     ///
     /// Records a release for a succeeded build. Requires the project maintainer role.
     #[utoipa::path(post, path = "/v1/releases", tag = "Releases",
+        params(
+            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
+        ),
         request_body = CreateReleaseRequest,
         security(("bearer_auth" = [])),
         responses(
@@ -3465,7 +3757,9 @@ mod operations {
     ///
     /// Raises the rollout to `fraction`, or to the next policy step. Raising to 1 completes the release. Requires maintainer. Writes history, an audit log entry, and a release event.
     #[utoipa::path(post, path = "/v1/releases/{release_id}/raise", tag = "Releases",
-        params(("release_id" = String, Path, description = "Release ID")),
+        params(
+            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
+            ("release_id" = String, Path, description = "Release ID")),
         request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `fraction` is accepted by raise only"),
         security(("bearer_auth" = [])),
         responses(
@@ -3483,7 +3777,9 @@ mod operations {
     ///
     /// Stops scheduled steps. Requires developer or maintainer. Writes history, an audit log entry, and a release event.
     #[utoipa::path(post, path = "/v1/releases/{release_id}/pause", tag = "Releases",
-        params(("release_id" = String, Path, description = "Release ID")),
+        params(
+            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
+            ("release_id" = String, Path, description = "Release ID")),
         request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `fraction` is accepted by raise only"),
         security(("bearer_auth" = [])),
         responses(
@@ -3501,7 +3797,9 @@ mod operations {
     ///
     /// Resumes a paused or halted release; the next step is one interval away. Requires maintainer. Writes history, an audit log entry, and a release event.
     #[utoipa::path(post, path = "/v1/releases/{release_id}/resume", tag = "Releases",
-        params(("release_id" = String, Path, description = "Release ID")),
+        params(
+            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
+            ("release_id" = String, Path, description = "Release ID")),
         request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `fraction` is accepted by raise only"),
         security(("bearer_auth" = [])),
         responses(
@@ -3519,7 +3817,9 @@ mod operations {
     ///
     /// Halts the rollout at the store. A halted release never advances until resumed. Requires developer or maintainer. Writes history, an audit log entry, and a release event.
     #[utoipa::path(post, path = "/v1/releases/{release_id}/halt", tag = "Releases",
-        params(("release_id" = String, Path, description = "Release ID")),
+        params(
+            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
+            ("release_id" = String, Path, description = "Release ID")),
         request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `fraction` is accepted by raise only"),
         security(("bearer_auth" = [])),
         responses(
@@ -3537,7 +3837,9 @@ mod operations {
     ///
     /// Rolls out to 100%. Requires maintainer. Writes history, an audit log entry, and a release event.
     #[utoipa::path(post, path = "/v1/releases/{release_id}/complete", tag = "Releases",
-        params(("release_id" = String, Path, description = "Release ID")),
+        params(
+            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
+            ("release_id" = String, Path, description = "Release ID")),
         request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `fraction` is accepted by raise only"),
         security(("bearer_auth" = [])),
         responses(
@@ -3555,7 +3857,9 @@ mod operations {
     ///
     /// Records the maintainer approval required by the release policy. Writes history, an audit log entry, and a release event.
     #[utoipa::path(post, path = "/v1/releases/{release_id}/approve", tag = "Releases",
-        params(("release_id" = String, Path, description = "Release ID")),
+        params(
+            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
+            ("release_id" = String, Path, description = "Release ID")),
         request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `fraction` is accepted by raise only"),
         security(("bearer_auth" = [])),
         responses(
@@ -3573,7 +3877,9 @@ mod operations {
     ///
     /// Reads App Store Connect on the next monitor pass, for a blocked release or one waiting on Apple. Requires developer or maintainer. Writes history and an audit log entry.
     #[utoipa::path(post, path = "/v1/releases/{release_id}/retry", tag = "Releases",
-        params(("release_id" = String, Path, description = "Release ID")),
+        params(
+            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
+            ("release_id" = String, Path, description = "Release ID")),
         request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `policy` is accepted by attach_schedule only"),
         security(("bearer_auth" = [])),
         responses(
@@ -3591,7 +3897,9 @@ mod operations {
     ///
     /// Asks App Store Connect to release a version App Review approved and that waits for a manual or scheduled release. Requires maintainer. Writes history and an audit log entry.
     #[utoipa::path(post, path = "/v1/releases/{release_id}/release_now", tag = "Releases",
-        params(("release_id" = String, Path, description = "Release ID")),
+        params(
+            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
+            ("release_id" = String, Path, description = "Release ID")),
         request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `policy` is accepted by attach_schedule only"),
         security(("bearer_auth" = [])),
         responses(
@@ -3609,7 +3917,9 @@ mod operations {
     ///
     /// Submits a rejected App Store version for App Review again, with the build it has. Requires maintainer. Writes history and an audit log entry.
     #[utoipa::path(post, path = "/v1/releases/{release_id}/resubmit", tag = "Releases",
-        params(("release_id" = String, Path, description = "Release ID")),
+        params(
+            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
+            ("release_id" = String, Path, description = "Release ID")),
         request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `policy` is accepted by attach_schedule only"),
         security(("bearer_auth" = [])),
         responses(
@@ -3627,7 +3937,9 @@ mod operations {
     ///
     /// Takes the App Store version out of App Review, waiting or in review, or approved and not yet released. Requires maintainer. Writes history and an audit log entry.
     #[utoipa::path(post, path = "/v1/releases/{release_id}/pull_from_review", tag = "Releases",
-        params(("release_id" = String, Path, description = "Release ID")),
+        params(
+            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
+            ("release_id" = String, Path, description = "Release ID")),
         request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `policy` is accepted by attach_schedule only"),
         security(("bearer_auth" = [])),
         responses(
@@ -3645,7 +3957,9 @@ mod operations {
     ///
     /// Records that a Play release held in Play Console was sent for review there. Requires maintainer. Writes history and an audit log entry.
     #[utoipa::path(post, path = "/v1/releases/{release_id}/mark_sent_for_review", tag = "Releases",
-        params(("release_id" = String, Path, description = "Release ID")),
+        params(
+            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
+            ("release_id" = String, Path, description = "Release ID")),
         request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `policy` is accepted by attach_schedule only"),
         security(("bearer_auth" = [])),
         responses(
@@ -3663,7 +3977,9 @@ mod operations {
     ///
     /// Records that Google Play rejected a release Play Console held for review. Requires maintainer. Writes history and an audit log entry.
     #[utoipa::path(post, path = "/v1/releases/{release_id}/mark_rejected", tag = "Releases",
-        params(("release_id" = String, Path, description = "Release ID")),
+        params(
+            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
+            ("release_id" = String, Path, description = "Release ID")),
         request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `policy` is accepted by attach_schedule only"),
         security(("bearer_auth" = [])),
         responses(
@@ -3681,7 +3997,9 @@ mod operations {
     ///
     /// Hands a Play rollout's steps to Oore with `policy`, also for a release made outside Oore. Requires maintainer. Writes history and an audit log entry.
     #[utoipa::path(post, path = "/v1/releases/{release_id}/attach_schedule", tag = "Releases",
-        params(("release_id" = String, Path, description = "Release ID")),
+        params(
+            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
+            ("release_id" = String, Path, description = "Release ID")),
         request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `policy` is accepted by attach_schedule only"),
         security(("bearer_auth" = [])),
         responses(
@@ -3699,7 +4017,9 @@ mod operations {
     ///
     /// Stops Oore stepping the rollout; it stays where it is until changed. Requires maintainer. Writes history and an audit log entry.
     #[utoipa::path(post, path = "/v1/releases/{release_id}/detach_schedule", tag = "Releases",
-        params(("release_id" = String, Path, description = "Release ID")),
+        params(
+            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
+            ("release_id" = String, Path, description = "Release ID")),
         request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `policy` is accepted by attach_schedule only"),
         security(("bearer_auth" = [])),
         responses(
@@ -3922,7 +4242,9 @@ mod operations {
     ///
     /// Puts the version a build's live Google Play release already uploaded on the environment's track and records a release with the environment's rollout policy. Nothing is rebuilt. Promoting straight in requires the maintainer role; when the environment requires approval, a developer may ask and the promotion waits as `pending` without touching the store. Writes an audit log entry.
     #[utoipa::path(post, path = "/v1/projects/{project_id}/promotions", tag = "Environments",
-        params(("project_id" = String, Path, description = "Project ID")),
+        params(
+            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
+            ("project_id" = String, Path, description = "Project ID")),
         request_body = CreatePromotionRequest,
         security(("bearer_auth" = [])),
         responses(
@@ -3978,7 +4300,9 @@ mod operations {
     ///
     /// Creates a new build cloning the original build's config_snapshot, branch, and commit_sha.
     #[utoipa::path(post, path = "/v1/builds/{build_id}/rerun", tag = "Builds",
-        params(("build_id" = String, Path, description = "Source build ID to re-run")),
+        params(
+            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
+            ("build_id" = String, Path, description = "Source build ID to re-run")),
         security(("bearer_auth" = [])),
         responses(
             (status = 201, description = "Re-run build queued", body = RerunBuildResponse),
@@ -4457,11 +4781,21 @@ mod operations {
         params(
             ("build_id" = String, Path, description = "Build ID"),
             ("after_sequence" = Option<i64>, Query, description = "Return logs after this sequence"),
-            ("limit" = Option<i64>, Query, description = "Page size"),
+            ("limit" = Option<i64>, Query, description = "Page size (default 1000, at most 5000)"),
+            ("step" = Option<String>, Query, description = "Only lines of this step, by its name in the build's `step_results`"),
+            ("tail" = Option<i64>, Query, description = "Only the last this many matching lines (at most 5000)"),
+            ("search" = Option<String>, Query, description = "Only lines containing this text, ignoring case. At most 200 characters."),
+            ("context" = Option<i64>, Query, description = "With `search`, also this many lines before and after each match (0 to 50)"),
         ),
         security(("bearer_auth" = [])),
         responses(
-            (status = 200, description = "Build logs", body = BuildLogsResponse),
+            (status = 200, description = "Build logs. With `step`, `tail` or `search`, `total` counts the matching lines. With `Accept: text/plain`, the lines alone, one per line, and the count in `X-Oore-Log-Total`.",
+                content(
+                    (BuildLogsResponse = "application/json"),
+                    (String = "text/plain"),
+                ),
+            ),
+            (status = 400, description = "Invalid input", body = ApiError),
         )
     )]
     pub(super) fn get_build_logs() {}
@@ -4475,12 +4809,17 @@ mod operations {
     /// for users who can read runners), `resync` (`EventStreamResync`, events
     /// were dropped and clients should refetch) and `done` (the stream ends,
     /// data is the reason). Build and release events are limited to projects
-    /// the caller can read. Events are not replayed, so a client that
-    /// reconnects should refetch once on `ready`. Comment keepalives are sent
+    /// the caller can read. Build, release and runner events carry an
+    /// increasing SSE `id`. A client that reconnects with `Last-Event-ID` (or
+    /// `since`) gets the events it missed first; when they are no longer kept,
+    /// it gets a `resync` with reason `replay_unavailable` and should refetch.
+    /// Without either, refetch once on `ready`. Comment keepalives are sent
     /// every 15 seconds.
     #[utoipa::path(get, path = "/v1/events", tag = "Events",
         params(
             ("project_id" = Option<String>, Query, description = "Only send build and release events for this project"),
+            ("since" = Option<i64>, Query, description = "Replay events after this event id, like `Last-Event-ID`"),
+            ("Last-Event-ID" = Option<String>, Header, description = "The id of the last event received; events after it are replayed first"),
         ),
         security(("bearer_auth" = [])),
         responses(
@@ -4948,6 +5287,7 @@ mod operations {
             ("limit" = Option<i64>, Query, description = "Page size (default 50, max 200)"),
             ("offset" = Option<i64>, Query, description = "Page offset (default 0)"),
             ("actor_id" = Option<String>, Query, description = "Filter by actor user ID, or `system` for entries without an actor"),
+            ("token_id" = Option<String>, Query, description = "Filter to entries made through this API token"),
             ("action" = Option<String>, Query, description = "Filter by exact action string"),
             ("q" = Option<String>, Query, description = "Search text matched against the action, the actor, the details, and the names of apps and pipelines"),
             ("category" = Option<AuditLogCategory>, Query, description = "Filter by kind of activity"),
@@ -5039,6 +5379,78 @@ mod operations {
         )
     )]
     pub(super) fn revoke_api_token() {}
+
+    // ── Approval Requests ──
+
+    /// List approval requests
+    ///
+    /// Waiting requests first, then the newest. An API token sees its own
+    /// requests; a person sees requests on their own tokens and on apps they
+    /// are a member of, and the owner and admins see every request.
+    #[utoipa::path(get, path = "/v1/approval-requests", tag = "Approval Requests",
+        params(
+            ("status" = Option<String>, Query, description = "pending, running, approved, failed, denied, expired or all"),
+            ("limit" = Option<i64>, Query, description = "Page size (1-100, default 50)"),
+            ("offset" = Option<i64>, Query, description = "Page offset"),
+        ),
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Approval requests", body = ListApprovalRequestsResponse),
+            (status = 400, description = "Invalid status", body = ApiError),
+            (status = 401, description = "Unauthorized", body = ApiError),
+        )
+    )]
+    pub(super) fn list_approval_requests() {}
+
+    /// Get an approval request
+    ///
+    /// Pending, running, approved (with the call's answer in `result`),
+    /// failed, denied or expired. The token that asked may read it.
+    #[utoipa::path(get, path = "/v1/approval-requests/{approval_request_id}", tag = "Approval Requests",
+        params(("approval_request_id" = String, Path, description = "Approval request ID")),
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Approval request", body = ApprovalRequest),
+            (status = 401, description = "Unauthorized", body = ApiError),
+            (status = 404, description = "Not found", body = ApiError),
+        )
+    )]
+    pub(super) fn get_approval_request() {}
+
+    /// Approve an approval request
+    ///
+    /// Runs the call once, as the token that asked, and keeps its answer.
+    /// Only a signed-in person who could make the call themselves may
+    /// approve; API tokens cannot.
+    #[utoipa::path(post, path = "/v1/approval-requests/{approval_request_id}/approve", tag = "Approval Requests",
+        params(("approval_request_id" = String, Path, description = "Approval request ID")),
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Approved; the call ran and `result` holds its answer", body = ApprovalRequest),
+            (status = 401, description = "Unauthorized", body = ApiError),
+            (status = 403, description = "An API token, or a person without the right to make the call", body = ApiError),
+            (status = 404, description = "Not found", body = ApiError),
+            (status = 409, description = "No longer pending, or the token was revoked or expired", body = ApiError),
+        )
+    )]
+    pub(super) fn approve_approval_request() {}
+
+    /// Deny an approval request
+    ///
+    /// The call never runs. A person who could approve it, or the owner of
+    /// the token that asked, may deny it.
+    #[utoipa::path(post, path = "/v1/approval-requests/{approval_request_id}/deny", tag = "Approval Requests",
+        params(("approval_request_id" = String, Path, description = "Approval request ID")),
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Denied", body = ApprovalRequest),
+            (status = 401, description = "Unauthorized", body = ApiError),
+            (status = 403, description = "Not allowed to decide", body = ApiError),
+            (status = 404, description = "Not found", body = ApiError),
+            (status = 409, description = "No longer pending", body = ApiError),
+        )
+    )]
+    pub(super) fn deny_approval_request() {}
 
     // ── Notification Channels ──
 

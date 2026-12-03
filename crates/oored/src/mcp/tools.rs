@@ -19,6 +19,11 @@ pub enum Kind {
     Read,
     /// Starts, stops or changes builds, notes and tester shares.
     Build,
+    /// Pauses or halts a store release. Needs `release_operate`.
+    ReleaseOperate,
+    /// Raises, resumes, completes, approves or promotes. Needs
+    /// `release_manage`.
+    ReleaseManage,
 }
 
 pub struct ToolSpec {
@@ -36,6 +41,8 @@ pub struct ToolSpec {
 const APP: &str = "App ID or exact app name.";
 const PIPELINE: &str = "Pipeline ID, or its exact name within the app.";
 const BUILD_ID: &str = "Build ID, as list_builds or run_build returns it.";
+const RELEASE_ID: &str = "Store release ID, from list_releases.";
+const REASON: &str = "Why, in a sentence. Shown in the release history and audit log.";
 const IDEMPOTENCY: &str =
     "Optional. Send the same key when retrying the same request, so it runs only once.";
 
@@ -412,6 +419,157 @@ pub const TOOLS: &[ToolSpec] = &[
             )
         },
     },
+    ToolSpec {
+        name: "get_approval_request",
+        title: "Get an approval request",
+        description: "Whether a call that waits for a person's approval was approved, denied or \
+                      expired, and once approved, the call's answer.",
+        kind: Kind::Read,
+        destructive: false,
+        idempotent: true,
+        schema: || {
+            object(
+                json!({"approval_request_id": {"type": "string", "description": "The id a tool returned while waiting for approval."}}),
+                &["approval_request_id"],
+            )
+        },
+    },
+    ToolSpec {
+        name: "pause_release",
+        title: "Pause a store release",
+        description: "Pauses a Google Play staged rollout where it is. Nobody new gets the update until it is resumed. Needs the release_operate ability.",
+        kind: Kind::ReleaseOperate,
+        destructive: true,
+        idempotent: false,
+        schema: || {
+            object(
+                json!({
+                    "release_id": {"type": "string", "description": RELEASE_ID},
+                    "reason": {"type": "string", "description": REASON},
+
+                    "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
+                }),
+                &["release_id"],
+            )
+        },
+    },
+    ToolSpec {
+        name: "halt_release",
+        title: "Halt a store release",
+        description: "Stops a store release for good, for an update that is hurting users. Play stops serving it to anyone new; it cannot be resumed. Needs the release_operate ability.",
+        kind: Kind::ReleaseOperate,
+        destructive: true,
+        idempotent: false,
+        schema: || {
+            object(
+                json!({
+                    "release_id": {"type": "string", "description": RELEASE_ID},
+                    "reason": {"type": "string", "description": REASON},
+
+                    "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
+                }),
+                &["release_id", "reason"],
+            )
+        },
+    },
+    ToolSpec {
+        name: "resume_release",
+        title: "Resume a store release",
+        description: "Resumes a paused staged rollout at its current percentage. Needs the release_manage ability.",
+        kind: Kind::ReleaseManage,
+        destructive: true,
+        idempotent: false,
+        schema: || {
+            object(
+                json!({
+                    "release_id": {"type": "string", "description": RELEASE_ID},
+                    "reason": {"type": "string", "description": REASON},
+
+                    "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
+                }),
+                &["release_id"],
+            )
+        },
+    },
+    ToolSpec {
+        name: "update_rollout",
+        title: "Update a rollout",
+        description: "Sets a Google Play staged rollout to a new share of users, such as 0.2 for 20%. Leave fraction out for the release's next planned step. Needs the release_manage ability.",
+        kind: Kind::ReleaseManage,
+        destructive: true,
+        idempotent: false,
+        schema: || {
+            object(
+                json!({
+                    "release_id": {"type": "string", "description": RELEASE_ID},
+                    "fraction": {"type": "number", "exclusiveMinimum": 0, "maximum": 1, "description": "Share of users, above 0 and at most 1."},
+                    "reason": {"type": "string", "description": REASON},
+
+                    "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
+                }),
+                &["release_id"],
+            )
+        },
+    },
+    ToolSpec {
+        name: "complete_release",
+        title: "Complete a release",
+        description: "Rolls a staged release out to every user. Needs the release_manage ability.",
+        kind: Kind::ReleaseManage,
+        destructive: true,
+        idempotent: false,
+        schema: || {
+            object(
+                json!({
+                    "release_id": {"type": "string", "description": RELEASE_ID},
+                    "reason": {"type": "string", "description": REASON},
+
+                    "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
+                }),
+                &["release_id"],
+            )
+        },
+    },
+    ToolSpec {
+        name: "approve_release",
+        title: "Approve a release",
+        description: "Approves a store release that waits for a person's approval, so it goes to the store. Needs the release_manage ability.",
+        kind: Kind::ReleaseManage,
+        destructive: true,
+        idempotent: false,
+        schema: || {
+            object(
+                json!({
+                    "release_id": {"type": "string", "description": RELEASE_ID},
+                    "reason": {"type": "string", "description": REASON},
+
+                    "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
+                }),
+                &["release_id"],
+            )
+        },
+    },
+    ToolSpec {
+        name: "promote_build",
+        title: "Promote a build",
+        description: "Promotes a build into an app's next environment, such as from internal testing to production, which can publish it to a store. Needs the release_manage ability.",
+        kind: Kind::ReleaseManage,
+        destructive: true,
+        idempotent: false,
+        schema: || {
+            object(
+                json!({
+                    "app": {"type": "string", "description": APP},
+                    "build_id": {"type": "string", "description": BUILD_ID},
+                    "environment": {"type": "string", "description": "Environment ID, key or exact name to promote into."},
+                    "reason": {"type": "string", "description": REASON},
+
+                    "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
+                }),
+                &["app", "build_id", "environment"],
+            )
+        },
+    },
 ];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
@@ -429,14 +587,37 @@ pub fn describe(spec: &ToolSpec) -> Tool {
         .destructive(spec.destructive)
         .idempotent(spec.idempotent)
         .open_world(false);
-    let output: JsonObject = match output_schema(spec.name) {
+    let mut output: JsonObject = match output_schema(spec.name) {
         Value::Object(map) => map,
         _ => JsonObject::new(),
     };
+    if spec.kind != Kind::Read {
+        allow_waiting(&mut output);
+    }
     Tool::new(spec.name, spec.description, std::sync::Arc::new(schema))
         .with_title(spec.title)
         .with_annotations(annotations)
         .with_raw_output_schema(std::sync::Arc::new(output))
+}
+
+/// Any call that acts may be held for a person's approval ("ask a person
+/// first"); its answer then has only the waiting fields, so none of the
+/// tool's own fields can be required.
+fn allow_waiting(output: &mut JsonObject) {
+    if let Some(Value::Object(properties)) = output.get_mut("properties") {
+        properties.insert(
+            "waiting_for_approval".into(),
+            json!({"type": "boolean", "description": "True when a person must approve the call first. Nothing was done yet."}),
+        );
+        properties.insert(
+            "approval_request".into(),
+            json!({"type": "object", "description": "The approval request: id, status, summary, ability, url, expires_at. Follow it with get_approval_request."}),
+        );
+        properties
+            .entry("next")
+            .or_insert(json!({"type": "string"}));
+    }
+    output.insert("required".into(), json!([]));
 }
 
 /// What a tool answers. Loose on purpose: the main fields are named and
@@ -532,6 +713,18 @@ fn output_schema(name: &str) -> Value {
             &["done", "status"],
         ),
         "cancel_build" => (json!({"build": build}), &[]),
+        "get_approval_request" => (
+            json!({"id": {"type": "string"}, "status": {"type": "string", "description": "pending, running, approved, failed, denied or expired."}, "result": {"type": "object"}, "next": {"type": "string"}}),
+            &["id", "status"],
+        ),
+        "pause_release" | "halt_release" | "resume_release" | "update_rollout"
+        | "complete_release" | "approve_release" | "promote_build" => (
+            json!({
+                "release": {"type": "object", "description": "The release after the action: state, rollout_fraction, allowed_actions."},
+                "promotion": {"type": "object", "description": "promote_build: the promotion and its status."},
+            }),
+            &[],
+        ),
         "share_build_with_testers" => (
             json!({"share_id": {"type": "string"}, "group_name": {"type": "string"}, "recipients": {"type": "integer"}}),
             &[],
@@ -548,6 +741,8 @@ pub struct ToolError {
     pub code: String,
     pub status: Option<u16>,
     pub hint: Option<String>,
+    /// The call waits for a person's approval; not a failure.
+    pub approval: Option<Value>,
 }
 
 impl ToolError {
@@ -557,10 +752,20 @@ impl ToolError {
             code: "invalid_arguments".into(),
             status: None,
             hint: None,
+            approval: None,
         }
     }
 
     pub fn into_result(self) -> CallToolResult {
+        if let Some(approval) = self.approval {
+            let body = waiting_for_approval(&approval);
+            let mut result = CallToolResult::success(vec![
+                ContentBlock::text(body["next"].as_str().unwrap_or_default()),
+                ContentBlock::text(body.to_string()),
+            ]);
+            result.structured_content = Some(body);
+            return result;
+        }
         let mut body = json!({"error": self.message, "code": self.code});
         if let Some(status) = self.status {
             body["status"] = json!(status);
@@ -587,11 +792,30 @@ impl From<ApiFailure> for ToolError {
             code: failure.code,
             status: Some(failure.status.as_u16()),
             hint,
+            approval: failure.approval,
         }
     }
 }
 
 type ToolResult = Result<Value, ToolError>;
+
+/// A call held for a person's approval ("ask a person first"), told to the
+/// agent plainly. Not an error: the call runs once a person approves it.
+/// `approval` is the API's 202 body, an `ApprovalRequest`.
+fn waiting_for_approval(approval: &Value) -> Value {
+    let id = approval.get("id").and_then(Value::as_str).unwrap_or("");
+    let mut next =
+        format!("Waiting for a person to approve. Nothing was done yet. Approval request {id}");
+    if let Some(url) = approval.get("url").and_then(Value::as_str) {
+        next.push_str(&format!(", {url}"));
+    }
+    next.push_str(". Ask again with get_approval_request.");
+    json!({
+        "waiting_for_approval": true,
+        "approval_request": shape::approval(approval),
+        "next": next,
+    })
+}
 
 /// Arguments of one call.
 struct Args<'a>(&'a JsonObject);
@@ -681,12 +905,14 @@ async fn resolve_app(api: &ApiClient, value: &str) -> Result<Value, ToolError> {
             code: "not_found".into(),
             status: Some(404),
             hint: Some("Call list_apps to see the apps you can reach.".into()),
+            approval: None,
         }),
         _ => Err(ToolError {
             message: format!("More than one app is named {value:?}."),
             code: "ambiguous".into(),
             status: None,
             hint: Some("Pass the app ID from list_apps.".into()),
+            approval: None,
         }),
     }
 }
@@ -716,6 +942,7 @@ async fn resolve_pipeline(
                         code: "not_found".into(),
                         status: Some(404),
                         hint: Some("Call list_pipelines for the app.".into()),
+                        approval: None,
                     });
                 }
             }
@@ -730,6 +957,7 @@ async fn resolve_pipeline(
             code: "not_found".into(),
             status: Some(404),
             hint: Some("To find a pipeline by name, also pass app.".into()),
+            approval: None,
         });
     };
     let app_id = resolve_app_id(api, app).await?;
@@ -760,12 +988,14 @@ async fn resolve_pipeline(
             code: "not_found".into(),
             status: Some(404),
             hint: Some("Call list_pipelines to see the app's pipelines.".into()),
+            approval: None,
         }),
         _ => Err(ToolError {
             message: format!("More than one pipeline is named {value:?}."),
             code: "ambiguous".into(),
             status: None,
             hint: Some("Pass the pipeline ID from list_pipelines.".into()),
+            approval: None,
         }),
     }
 }
@@ -1038,6 +1268,51 @@ pub async fn call(
             let seconds = args.limit("timeout_seconds", 45, MAX_WAIT.as_secs() as i64)? as u64;
             wait_for_build(api, &args.str("build_id")?, seconds, cancel).await
         }
+        "pause_release" => release_action(api, &args, "pause").await,
+        "halt_release" => release_action(api, &args, "halt").await,
+        "resume_release" => release_action(api, &args, "resume").await,
+        "update_rollout" => release_action(api, &args, "raise").await,
+        "complete_release" => release_action(api, &args, "complete").await,
+        "approve_release" => release_action(api, &args, "approve").await,
+        "promote_build" => {
+            let app_id = resolve_app_id(api, &args.str("app")?).await?;
+            let wanted = args.str("environment")?;
+            let found = api
+                .get(&format!("/v1/projects/{}/environments", enc(&app_id)))
+                .await?;
+            let environment = list(&found, "environments")
+                .into_iter()
+                .find(|env| {
+                    ["id", "key", "name"].iter().any(|field| {
+                        env.get(*field).and_then(Value::as_str) == Some(wanted.as_str())
+                    })
+                })
+                .ok_or_else(|| {
+                    ToolError::usage(format!(
+                        "No environment {wanted} in this app. Environments: {}",
+                        list(&found, "environments")
+                            .iter()
+                            .filter_map(|env| env.get("name").and_then(Value::as_str))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ))
+                })?;
+            let mut body =
+                json!({"build_id": args.str("build_id")?, "environment_id": id_of(&environment)});
+            if let Some(reason) = args.opt_str("reason")? {
+                body["reason"] = json!(reason);
+            }
+            let answer = api
+                .post_idempotent(
+                    &format!("/v1/projects/{}/promotions", enc(&app_id)),
+                    Some(body),
+                    Some(&idempotency_key(&args)?),
+                )
+                .await?;
+            Ok(
+                json!({"promotion": answer, "next": "Follow the release with get_release or list_releases."}),
+            )
+        }
         "cancel_build" => {
             let answer = api
                 .post(
@@ -1110,8 +1385,66 @@ pub async fn call(
                 "sent_at": share.get("sent_at"),
             }))
         }
+        "get_approval_request" => {
+            let found = api
+                .get(&format!(
+                    "/v1/approval-requests/{}",
+                    enc(&args.str("approval_request_id")?)
+                ))
+                .await?;
+            let mut out = shape::approval(&found);
+            let next = match found.get("status").and_then(Value::as_str) {
+                Some("pending") => "Still waiting for a person. Ask again in a minute or two.",
+                Some("running") => "Approved and running now. Ask again in a few seconds.",
+                Some("approved") => "Approved. result holds the call's answer.",
+                Some("failed") => "Approved, but the call could not run. result says why.",
+                Some("denied") => "A person said no. Do not send the call again unless asked.",
+                _ => "Nobody answered in time. Send the call again to ask again.",
+            };
+            out["next"] = json!(next);
+            Ok(out)
+        }
         other => Err(ToolError::usage(format!("Unknown tool {other}"))),
     }
+}
+
+/// The caller's idempotency key, or a new one so the API still records
+/// the call once.
+fn idempotency_key(args: &Args<'_>) -> Result<String, ToolError> {
+    Ok(args
+        .opt_str("idempotency_key")?
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()))
+}
+
+async fn release_action(api: &ApiClient, args: &Args<'_>, action: &str) -> ToolResult {
+    let mut body = json!({});
+    if let Some(reason) = args.opt_str("reason")? {
+        body["reason"] = json!(reason);
+    }
+    if action == "raise"
+        && let Some(fraction) = args.raw("fraction")
+    {
+        let fraction = fraction
+            .as_f64()
+            .filter(|f| *f > 0.0 && *f <= 1.0)
+            .ok_or_else(|| {
+                ToolError::usage(
+                    "fraction must be a number above 0 and at most 1, such as 0.2 for 20%",
+                )
+            })?;
+        body["fraction"] = json!(fraction);
+    }
+    let answer = api
+        .post_idempotent(
+            &format!("/v1/releases/{}/{action}", enc(&args.str("release_id")?)),
+            Some(body),
+            Some(&idempotency_key(args)?),
+        )
+        .await?;
+    Ok(json!({
+        "release": shape::release(&answer),
+        "next": "Check the release with get_release. The store can take a few minutes to show the change.",
+    }))
 }
 
 fn started(created: &Value) -> Value {
@@ -1270,4 +1603,15 @@ async fn diagnose(api: &ApiClient, build_id: &str, tail: usize) -> ToolResult {
         Err(failure) => return Err(failure.into()),
     }
     Ok(result)
+}
+
+/// What an agent is told when the API answers `status` with `body`, if the
+/// call is held for a person's approval.
+#[cfg(test)]
+pub(super) fn waiting_for_approval_for_tests(status: u16, body: &Value) -> Option<Value> {
+    super::client::held_for_approval(
+        axum::http::StatusCode::from_u16(status).ok()?,
+        &serde_json::to_vec(body).ok()?,
+    )
+    .map(|approval| waiting_for_approval(&approval))
 }

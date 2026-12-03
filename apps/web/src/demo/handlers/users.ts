@@ -29,7 +29,9 @@ export const userHandlers = [
     const direction = url.searchParams.get('direction') === 'asc' ? 1 : -1
     const limit = Math.min(Number(url.searchParams.get('limit')) || 20, 100)
     const offset = Math.max(Number(url.searchParams.get('offset')) || 0, 0)
+    const kind = url.searchParams.get('kind')
     const users = demoState.users
+      .filter((user) => (kind ? (user.kind ?? 'person') === kind : true))
       .filter((user) =>
         query
           ? [user.email, user.display_name, user.role, user.status]
@@ -78,6 +80,46 @@ export const userHandlers = [
       email: body.email,
       role: body.role,
       status: 'invited' as const,
+      created_at: ago(0),
+      updated_at: ago(0),
+    }
+    demoState.users.push(user)
+    return HttpResponse.json({ user }, { status: 201 })
+  }),
+
+  demoApi.createServiceAccount(async ({ request }) => {
+    await delay(300)
+    const forbidden = requireAdmin(request)
+    if (forbidden) return forbidden
+    const body = z
+      .object({
+        name: z.string().trim().min(1).max(64),
+        role: z.enum(['admin', 'developer', 'qa_viewer']),
+      })
+      .parse(await request.json())
+    if (
+      demoState.users.some(
+        (user) =>
+          user.kind === 'service' &&
+          user.display_name?.toLowerCase() === body.name.toLowerCase(),
+      )
+    ) {
+      return HttpResponse.json(
+        {
+          error: `A service account named ${body.name} already exists`,
+          code: 'service_account_exists',
+        },
+        { status: 409 },
+      )
+    }
+    const id = `usr-demo-svc-${crypto.randomUUID().slice(0, 8)}`
+    const user = {
+      id,
+      email: `service-account+${id}@oore.invalid`,
+      display_name: body.name,
+      role: body.role,
+      status: 'active' as const,
+      kind: 'service' as const,
       created_at: ago(0),
       updated_at: ago(0),
     }

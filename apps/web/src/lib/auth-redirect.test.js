@@ -34,6 +34,14 @@ test('sign-in never redirects off the app or back into sign-in', () => {
 test('the login page names where sign-in continues to', () => {
   assert.equal(describeRedirectPath('/builds/b1?install=a'), 'this build')
   assert.equal(describeRedirectPath('/projects/p1/pipelines/x'), 'this app')
+  assert.equal(
+    describeRedirectPath('/device?code=BCDF-GHJK'),
+    'the device sign-in',
+  )
+  assert.equal(
+    describeRedirectPath('/connect?request=abc'),
+    'connecting the app',
+  )
   assert.equal(describeRedirectPath('/settings/users'), 'Settings')
   assert.equal(describeRedirectPath('/elsewhere'), 'the page you opened')
 })

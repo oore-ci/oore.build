@@ -370,3 +370,224 @@ async fn build_tools_go_through_the_api_checks() {
             .contains("invalid_arguments")
     );
 }
+
+#[tokio::test]
+async fn a_call_that_waits_for_a_person_says_so() {
+    let d = daemon().await;
+    enable(&d.pool).await;
+    sqlx::query(
+        "INSERT INTO builds (id, project_id, pipeline_id, build_number, status, trigger_type, \
+           queued_at, created_at, updated_at) \
+         VALUES ('b3', 'p1', 'pl1', 13, 'running', 'manual', 0, 0, 0)",
+    )
+    .execute(&d.pool)
+    .await
+    .unwrap();
+    let created: Value = reqwest::Client::new()
+        .post(format!("{}/v1/api-tokens", d.base))
+        .bearer_auth(&d.dev)
+        .json(&json!({"name": "agent", "role": "developer", "abilities": ["build"], "approval_abilities": ["build"]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = created["token"].as_str().unwrap();
+
+    let waiting = call(&d, token, "cancel_build", json!({"build_id": "b3"})).await;
+    assert_ne!(waiting["isError"], true, "{waiting}");
+    let text = waiting["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with(
+            "Waiting for a person to approve. Nothing was done yet. Approval request "
+        ),
+        "{text}"
+    );
+    assert_eq!(waiting["structuredContent"]["waiting_for_approval"], true);
+    assert!(
+        text.ends_with("Ask again with get_approval_request."),
+        "{text}"
+    );
+    let status: String = sqlx::query_scalar("SELECT status FROM builds WHERE id = 'b3'")
+        .fetch_one(&d.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "running");
+
+    let id: String = sqlx::query_scalar("SELECT id FROM approval_requests")
+        .fetch_one(&d.pool)
+        .await
+        .unwrap();
+    let read = call(
+        &d,
+        token,
+        "get_approval_request",
+        json!({"approval_request_id": id}),
+    )
+    .await;
+    assert_eq!(read["structuredContent"]["status"], "pending", "{read}");
+    assert_eq!(read["structuredContent"]["summary"], "Cancel a build");
+}
+
+/// Makes an API token as `session` with the given abilities.
+async fn token_with(d: &Daemon, session: &str, abilities: Value) -> String {
+    let response = reqwest::Client::new()
+        .post(format!("{}/v1/api-tokens", d.base))
+        .bearer_auth(session)
+        .json(&json!({"name": "agent", "role": "developer", "abilities": abilities}))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let body: Value = response.json().await.unwrap();
+    assert!(status.is_success(), "{status}: {body}");
+    body["token"].as_str().unwrap().to_string()
+}
+
+const OPERATE_TOOLS: [&str; 2] = ["pause_release", "halt_release"];
+const MANAGE_TOOLS: [&str; 5] = [
+    "resume_release",
+    "update_rollout",
+    "complete_release",
+    "approve_release",
+    "promote_build",
+];
+
+#[tokio::test]
+async fn release_tools_need_a_token_with_the_ability() {
+    let d = daemon().await;
+    enable(&d.pool).await;
+    let body = rpc("tools/list", json!({}));
+    let names = |token: String| {
+        let d = &d;
+        let body = &body;
+        async move { tool_names(&answer(post(d, Some(&token), body).await).await) }
+    };
+
+    // A sign-in session never sees them, though it may act in the web app.
+    let session = names(d.dev.clone()).await;
+    for tool in OPERATE_TOOLS.iter().chain(MANAGE_TOOLS.iter()) {
+        assert!(
+            !session.contains(&tool.to_string()),
+            "{tool} in {session:?}"
+        );
+    }
+
+    // Nor does a token made before abilities existed, whatever its role implies.
+    let legacy = crate::token::generate_token();
+    sqlx::query(
+        "INSERT INTO api_tokens (id, name, token_hash, prefix, created_by, role, created_at) \
+         VALUES ('old', 'old', ?1, ?2, 'dev', 'developer', 0)",
+    )
+    .bind(crate::token::hash_token(&legacy))
+    .bind(&legacy[..8])
+    .execute(&d.pool)
+    .await
+    .unwrap();
+    let old = names(legacy).await;
+    assert!(old.contains(&"run_build".to_string()), "{old:?}");
+    assert!(!old.contains(&"pause_release".to_string()), "{old:?}");
+
+    // release_operate shows pause and halt only, marked destructive.
+    let operator = token_with(&d, &d.dev, json!(["build", "release_operate"])).await;
+    let listed = answer(post(&d, Some(&operator), &body).await).await;
+    let operate = tool_names(&listed);
+    for tool in OPERATE_TOOLS {
+        assert!(operate.contains(&tool.to_string()), "{tool} missing");
+        let described = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == tool)
+            .unwrap();
+        assert_eq!(described["annotations"]["destructiveHint"], true);
+        assert_eq!(described["annotations"]["readOnlyHint"], false);
+    }
+    for tool in MANAGE_TOOLS {
+        assert!(!operate.contains(&tool.to_string()), "{tool} listed");
+    }
+    // A tool that is not listed cannot be called either.
+    let refused = answer(
+        post(
+            &d,
+            Some(&operator),
+            &rpc(
+                "tools/call",
+                json!({"name": "resume_release", "arguments": {"release_id": "r1"}}),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert!(refused.get("error").is_some(), "{refused}");
+
+    // A read-only token sees no build or release tools.
+    let reader = token_with(&d, &d.dev, json!(["read"])).await;
+    let read = names(reader).await;
+    assert!(!read.contains(&"run_build".to_string()), "{read:?}");
+    assert!(!read.contains(&"pause_release".to_string()), "{read:?}");
+
+    // release_manage shows the rest.
+    let manager = token_with(&d, &d.dev, json!(["release_manage"])).await;
+    let manage = names(manager).await;
+    for tool in MANAGE_TOOLS {
+        assert!(manage.contains(&tool.to_string()), "{tool} missing");
+    }
+
+    // The API still checks every call: another person's app is out of reach.
+    sqlx::query(
+        "INSERT INTO releases (id, project_id, build_id, artifact_id, store, track, state, \
+         rollout_fraction, created_at, updated_at) \
+         VALUES ('r2', 'p2', 'b2', NULL, 'google_play', 'production', 'rolling', 0.2, 0, 0)",
+    )
+    .execute(&d.pool)
+    .await
+    .unwrap();
+    let result = call(&d, &operator, "pause_release", json!({"release_id": "r2"})).await;
+    assert_eq!(result["isError"], true, "{result}");
+    let state: String = sqlx::query_scalar("SELECT state FROM releases WHERE id = 'r2'")
+        .fetch_one(&d.pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "rolling");
+
+    // A fraction outside (0, 1] is refused before the API is called.
+    let result = call(
+        &d,
+        &token_with(&d, &d.dev, json!(["release_manage"])).await,
+        "update_rollout",
+        json!({"release_id": "r2", "fraction": 1.5}),
+    )
+    .await;
+    assert_eq!(result["isError"], true, "{result}");
+}
+
+#[test]
+fn an_approval_request_is_reported_as_waiting() {
+    // The API's 202 body is an ApprovalRequest.
+    let pending = json!({
+        "id": "apr_1", "status": "pending", "ability": "release_manage",
+        "method": "POST", "path": "/v1/releases/r1/complete",
+        "summary": "Complete a release", "token_id": "t1", "token_name": "agent",
+        "requested_by_email": "dev@example.com", "created_at": 0, "expires_at": 86400,
+        "url": "https://oore.example/approvals/apr_1", "can_decide": false,
+    });
+    let reported = super::tools::waiting_for_approval_for_tests(202, &pending).unwrap();
+    assert_eq!(reported["waiting_for_approval"], true);
+    assert_eq!(reported["approval_request"]["id"], "apr_1");
+    assert_eq!(
+        reported["approval_request"]["url"],
+        "https://oore.example/approvals/apr_1"
+    );
+    // Who asked is not repeated to the agent.
+    assert!(reported["approval_request"].get("token_id").is_none());
+    let next = reported["next"].as_str().unwrap();
+    assert!(next.contains("apr_1"), "{next}");
+    assert!(next.contains("get_approval_request"), "{next}");
+    // An accepted release action is an ordinary answer, not a wait.
+    let release = json!({"id": "r1", "state": "paused", "status": "pending"});
+    assert!(super::tools::waiting_for_approval_for_tests(202, &release).is_none());
+    // Only a 202 is a wait.
+    assert!(super::tools::waiting_for_approval_for_tests(200, &pending).is_none());
+}

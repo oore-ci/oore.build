@@ -29,6 +29,27 @@ You need the Owner, Admin or Developer role. QA Viewers cannot create tokens.
 From a terminal, `oore token create --name release-bot --role developer`
 does the same and prints the token once.
 
+## Sign in from another device
+
+On a server, a container or any machine without your browser, run
+`oore login --url <instance>`. It shows a code such as `WDJB-MJHT` and a link
+to **/device** in the web app, and waits.
+
+1. Open the link, signed in as yourself. Without the link, open **/device**
+   and type the code.
+2. Check that the device name, address and code match the machine you are
+   signing in. Approve only a code you started yourself: the device gets a
+   token that acts as you.
+3. Choose what it can do, its apps and when it expires (90 days unless you
+   pick another), then select **Approve**, or **Deny**.
+
+The CLI receives an API token named after the device, such as
+`oore CLI on build-box`, with your role at most and the abilities you chose.
+It shows in **Settings > API tokens** like any other token and is revoked
+there. Codes work for 10 minutes and only once, and only a person signed in
+to the web app can approve one: an API token cannot. The audit log records
+each approval and denial.
+
 ## What a token may do
 
 A token acts as the person who created it, limited by the role you chose.
@@ -65,6 +86,55 @@ abilities and its app list. A token created with another token can only
 narrow it. Tokens made before abilities existed keep what their role implied:
 Owners and Admins all abilities, Developers `read`, `build`,
 `release_operate` and `manage`, QA Viewers `read`.
+
+## Tokens for CI jobs and agents: service accounts
+
+A token you make acts as you. If you leave or lose access, every job that uses it stops, and until then its work shows up as yours. For a CI job or an agent, make a service account instead and give the token to it.
+
+A service account has a name, a role and app access like a person, but it cannot sign in and has no email or password.
+
+1. In **Settings > Users**, choose **New service account**. Give it a name, such as `deploy-bot`, and a role. Owners and admins can do this; only the owner can make an admin.
+2. Use **Give app access** on its row to add it to the apps it works on.
+3. Choose **Create token** on its row, or pick it under **Acts as** when you create a token.
+
+The token acts as the service account. It can do no more than the account's role and apps, its own abilities and apps, and your own rights. The audit log names the account, with a robot icon, rather than a person.
+
+**Disable** a service account to stop all its tokens at once. Disabling revokes them, so make new tokens if you enable it again.
+
+From the API, `POST /v1/service-accounts` creates one and `POST /v1/api-tokens` with `service_account_id` makes its token. `GET /v1/users?kind=service` lists them.
+
+## Ask a person first
+
+A token can hold an ability but wait for a person before each call that uses
+it. Use it for an agent you want to prepare a rollout or a promotion, but
+not ship one on its own.
+
+In the create dialog, or when you approve a sign-in from another device, turn
+on **Ask a person first** next to an ability. From
+a terminal, add `--ask-first`, such as
+`oore token create --name release-agent --ask-first release_manage`. The
+API field is `approval_abilities`. Any ability but `read` can ask first;
+reading never waits.
+
+A call that needs a gated ability does not run. It answers `202` with an
+approval request: its `id`, what was asked, which token asked, and a `url`
+to the page where a person decides. Oore sends the **Agent waiting for
+approval** notification to your channels and to people with browser
+notifications on.
+
+- **Approvals**, in the sidebar, lists waiting requests first. A person who could
+  make the call themselves approves or denies it. On approval the call runs
+  once, as the token, and the answer is kept on the request.
+- Poll `GET /v1/approval-requests/{id}`: `pending`, then `approved` with the
+  call's answer in `result`, or `denied`, `failed` (the token was revoked
+  before approval) or `expired`. Requests expire after 24 hours.
+- The CLI prints `Waiting for approval: <url>` and exits `2`. Add `--wait` to
+  `oore build run` or a release command to wait for the answer instead.
+- MCP tools answer "Waiting for a person to approve" with the request's id;
+  ask again with `get_approval_request`.
+
+A token made by a gated token keeps its gates. API tokens cannot approve
+requests, and the audit log records who asked and who decided.
 
 ## See what a token did
 

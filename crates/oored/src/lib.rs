@@ -1,8 +1,11 @@
+#[cfg(test)]
+mod agent_api_tests;
 pub mod api_tokens;
 pub mod app_store_connect;
 pub mod app_store_connect_keys;
 pub mod app_store_publish;
 pub mod apple_api;
+pub mod approval_requests;
 pub mod artifact_install;
 pub mod artifact_sizes;
 pub mod artifact_tokens;
@@ -11,6 +14,7 @@ pub mod audit_logs;
 pub mod auth;
 pub mod background;
 pub mod build_analysis;
+pub mod build_diagnosis;
 pub mod build_failure_hint;
 pub mod build_feedback;
 pub mod build_insights;
@@ -18,11 +22,14 @@ pub mod build_trends;
 pub mod builds;
 pub mod commit_checks;
 pub mod crypto;
+pub mod device_login;
 pub mod device_registration;
 pub mod environments;
+pub mod error_catalog;
 pub mod events;
 pub mod extractors;
 pub mod frontend_pairing;
+pub mod idempotency;
 pub mod incidents;
 pub mod instance_settings;
 pub mod integrations;
@@ -30,6 +37,7 @@ pub mod key_check;
 pub mod local_recovery;
 pub mod logs;
 pub mod mcp;
+pub mod meta;
 pub mod notification_channels;
 pub mod notification_dispatch;
 pub mod observability;
@@ -53,6 +61,8 @@ pub mod releases;
 pub mod repository_config_files;
 pub mod repository_workflows;
 pub mod retention;
+#[cfg(test)]
+mod route_spec_parity;
 pub mod runners;
 pub mod runtime_updates;
 pub mod sample_app;
@@ -155,6 +165,13 @@ pub struct AppState {
     pub recovery_capabilities: local_recovery::RecoveryCapabilityStore,
     /// Outbound store client for release rollout changes and health.
     pub release_store: Arc<dyn releases::ReleaseStoreClient>,
+    /// Rate limits on sign-in from another device.
+    pub device_login: device_login::DeviceLoginLimiter,
+    /// The finished API router, for running an approved call through every
+    /// layer (`approval_requests`). Set once the router is built.
+    pub api_router: std::sync::OnceLock<Router>,
+    /// Rate limits and client metadata cache for MCP sign-in with OAuth.
+    pub mcp_oauth: mcp::oauth::OAuthState,
 }
 
 // ── Constants ────────────────────────────────────────────────────
@@ -782,7 +799,7 @@ async fn commit_setup_oidc_owner(
 
 // ── Handlers ─────────────────────────────────────────────────────
 
-fn installed_runtime_metadata() -> HealthResponse {
+pub(crate) fn installed_runtime_metadata() -> HealthResponse {
     let install_root = std::env::var_os("OORE_INSTALL_ROOT")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".oore")));
@@ -2489,6 +2506,9 @@ pub async fn build_router_with_recovery(
             ),
             Arc::new(release_store),
         )),
+        device_login: device_login::DeviceLoginLimiter::default(),
+        api_router: std::sync::OnceLock::new(),
+        mcp_oauth: mcp::oauth::OAuthState::default(),
     });
 
     // Start background tasks (lease timeout, build timeout, heartbeat monitor)
@@ -2539,7 +2559,13 @@ pub async fn build_router_with_recovery(
             Method::DELETE,
             Method::OPTIONS,
         ])
-        .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION]);
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            idempotency::IDEMPOTENCY_KEY,
+            axum::http::HeaderName::from_static("last-event-id"),
+        ])
+        .expose_headers([idempotency::IDEMPOTENT_REPLAYED]);
 
     // Webhook routes are mounted OUTSIDE the CORS layer since they're called by providers
     let webhook_routes = Router::new()
@@ -2578,10 +2604,15 @@ pub async fn build_router_with_recovery(
         )
         .with_state(shared_state.clone());
 
+    // Requests that start something take an Idempotency-Key.
+    let idem = || axum_mw::from_fn_with_state(shared_state.clone(), idempotency::idempotent);
+
     let router = Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/v1/public/setup-status", get(setup_status))
+        .route("/v1/openapi.json", get(meta::get_openapi))
+        .route("/v1/meta", get(meta::get_meta))
         .route("/v1/frontend/pair", post(frontend_pairing::pair))
         .route(
             "/v1/setup/bootstrap-token/verify",
@@ -2614,6 +2645,32 @@ pub async fn build_router_with_recovery(
             post(auth::trusted_proxy_login),
         )
         .route("/v1/auth/logout", post(auth::logout))
+        .route("/v1/auth/device/start", post(device_login::start))
+        .route("/v1/auth/device/token", post(device_login::poll))
+        .route(
+            "/v1/auth/device/requests/{user_code}",
+            get(device_login::get_request),
+        )
+        .route(
+            "/v1/auth/device/requests/{user_code}/approve",
+            post(device_login::approve),
+        )
+        .route(
+            "/v1/auth/device/requests/{user_code}/deny",
+            post(device_login::deny),
+        )
+        .route(
+            "/v1/mcp/oauth/requests/{request}",
+            get(mcp::oauth::get_request),
+        )
+        .route(
+            "/v1/mcp/oauth/requests/{request}/approve",
+            post(mcp::oauth::approve),
+        )
+        .route(
+            "/v1/mcp/oauth/requests/{request}/deny",
+            post(mcp::oauth::deny),
+        )
         // User management endpoints
         .route("/v1/users/me", get(users::get_me))
         .route(
@@ -2627,7 +2684,7 @@ pub async fn build_router_with_recovery(
         )
         .route(
             "/v1/builds/{build_id}/shares",
-            get(testers::list_build_shares).post(testers::send_build_to_group),
+            get(testers::list_build_shares).merge(post(testers::send_build_to_group).layer(idem())),
         )
         .route(
             "/v1/builds/{build_id}/keep",
@@ -2678,6 +2735,7 @@ pub async fn build_router_with_recovery(
         )
         .route("/v1/users", get(users::list_users))
         .route("/v1/users/invite", post(users::invite_user))
+        .route("/v1/service-accounts", post(users::create_service_account))
         .route(
             "/v1/users/{user_id}/role",
             axum::routing::patch(users::update_user_role),
@@ -2888,6 +2946,7 @@ pub async fn build_router_with_recovery(
             patch(signing_identities::update_signing_identity)
                 .delete(signing_identities::delete_signing_identity),
         )
+        .route("/v1/pipelines", get(pipelines::list_all_pipelines))
         .route("/v1/pipelines/validate", post(pipelines::validate_pipeline))
         .route("/v1/pipelines/plan", post(pipelines::plan_pipeline))
         .route(
@@ -3007,11 +3066,27 @@ pub async fn build_router_with_recovery(
         // Build endpoints
         .route(
             "/v1/projects/{project_id}/builds",
-            post(builds::create_build),
+            post(builds::create_build).layer(idem()),
         )
         .route(
             "/v1/projects/{project_id}/builds/changelog-preview",
             get(builds::preview_build_changelog),
+        )
+        .route(
+            "/v1/approval-requests",
+            get(approval_requests::list_approval_requests),
+        )
+        .route(
+            "/v1/approval-requests/{approval_request_id}",
+            get(approval_requests::get_approval_request),
+        )
+        .route(
+            "/v1/approval-requests/{approval_request_id}/approve",
+            post(approval_requests::approve_approval_request),
+        )
+        .route(
+            "/v1/approval-requests/{approval_request_id}/deny",
+            post(approval_requests::deny_approval_request),
         )
         .route("/v1/builds", get(builds::list_builds))
         .route("/v1/builds/actors", get(builds::list_build_actors))
@@ -3029,10 +3104,17 @@ pub async fn build_router_with_recovery(
         .route("/v1/builds/{build_id}/cancel", post(builds::cancel_build))
         .route("/v1/builds/{build_id}/approve", post(builds::approve_build))
         .route("/v1/builds/{build_id}/reject", post(builds::reject_build))
-        .route("/v1/builds/{build_id}/rerun", post(builds::rerun_build))
+        .route(
+            "/v1/builds/{build_id}/rerun",
+            post(builds::rerun_build).layer(idem()),
+        )
         .route(
             "/v1/builds/{build_id}/rehearsal",
             get(rehearsals::get_build_rehearsal),
+        )
+        .route(
+            "/v1/builds/{build_id}/diagnosis",
+            get(build_diagnosis::get_build_diagnosis),
         )
         .route(
             "/v1/builds/{build_id}/failure-hint",
@@ -3072,7 +3154,8 @@ pub async fn build_router_with_recovery(
         )
         .route(
             "/v1/releases",
-            get(releases::list_releases).post(releases::create_release_handler),
+            get(releases::list_releases)
+                .merge(post(releases::create_release_handler).layer(idem())),
         )
         .route(
             "/v1/releases/store-sync",
@@ -3081,7 +3164,7 @@ pub async fn build_router_with_recovery(
         .route("/v1/releases/{release_id}", get(releases::get_release))
         .route(
             "/v1/releases/{release_id}/{action}",
-            post(releases::release_action),
+            post(releases::release_action).layer(idem()),
         )
         .route("/v1/release-events", get(releases::list_release_activity))
         .route(
@@ -3116,7 +3199,7 @@ pub async fn build_router_with_recovery(
         )
         .route(
             "/v1/projects/{project_id}/promotions",
-            post(environments::promote_build),
+            post(environments::promote_build).layer(idem()),
         )
         .route(
             "/v1/projects/{project_id}/promotions/{promotion_id}/approve",
@@ -3338,6 +3421,15 @@ pub async fn build_router_with_recovery(
                 .put(retention::update_project_retention)
                 .delete(retention::delete_project_retention),
         )
+        // Inside the auth scope: hold calls that wait for a person.
+        .layer(axum_mw::from_fn_with_state(
+            shared_state.clone(),
+            approval_requests::hold_gated_calls,
+        ))
+        .layer(axum_mw::from_fn_with_state(
+            shared_state.clone(),
+            extractors::scope_request_auth,
+        ))
         .layer(cors)
         .with_state(shared_state.clone())
         // Merge webhook routes (outside CORS)
@@ -3348,10 +3440,15 @@ pub async fn build_router_with_recovery(
         .merge(gitlab_flow_routes)
         // Merge the Prometheus /metrics endpoint (uses its own state)
         .merge(observability::metrics_router(metrics_handle))
-        .layer(axum_mw::from_fn(util::normalize_extractor_rejection))
+        .layer(axum_mw::from_fn(
+            error_catalog::normalize_extractor_rejection,
+        ))
+        .layer(axum_mw::from_fn(error_catalog::enrich_api_errors))
         // Request metrics middleware wraps all routes (including /metrics)
         .layer(axum_mw::from_fn(observability::track_http_metrics));
 
+    // An approved call runs through every layer above, like an MCP tool.
+    let _ = shared_state.api_router.set(router.clone());
     // MCP goes last: its tools call the API through every layer above.
     Ok(mcp::mount(router, shared_state))
 }

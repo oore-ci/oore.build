@@ -77,6 +77,36 @@ impl SetupState {
     }
 }
 
+// ── Instance meta (agents and tools) ────────────────────────────
+
+/// How people sign in to this instance.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InstanceAuthMode {
+    /// Passwordless sign-in on the daemon's own machine only.
+    Local,
+    Oidc,
+    TrustedProxy,
+}
+
+/// `GET /v1/meta`: what this instance is and which optional API features it
+/// has, so tools can adapt without guessing from the version.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct InstanceMeta {
+    pub setup_state: SetupState,
+    pub auth_mode: InstanceAuthMode,
+    /// Optional features this daemon has, such as `diagnosis`,
+    /// `log_filters`, `build_wait`, `idempotency` and `mcp`. A new feature
+    /// adds a string; clients ignore ones they do not know.
+    pub features: Vec<String>,
+    /// The daemon's version. Only for a signed-in caller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The release channel it was installed from. Only for a signed-in caller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+}
+
 // ── Public setup status (non-sensitive) ─────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
@@ -438,6 +468,25 @@ pub struct ApiError {
     pub code: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<String>,
+    /// What to do next, in plain words, when Oore knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    /// Whether sending the same request again later may succeed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retryable: Option<bool>,
+    /// The inputs that were rejected, when the request was invalid. Boxed
+    /// to keep error results small.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Box<Vec<ApiErrorField>>>,
+}
+
+/// One rejected input of an invalid request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ApiErrorField {
+    /// Where the input is: a body field such as `name` or `steps[0].run`,
+    /// or a query parameter.
+    pub path: String,
+    pub message: String,
 }
 
 impl ApiError {
@@ -446,7 +495,20 @@ impl ApiError {
             error: error.into(),
             code: code.into(),
             details: None,
+            hint: None,
+            retryable: None,
+            fields: None,
         }
+    }
+
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    pub fn with_fields(mut self, fields: Vec<ApiErrorField>) -> Self {
+        self.fields = Some(Box::new(fields));
+        self
     }
 
     pub fn with_details(mut self, details: impl Into<String>) -> Self {
@@ -759,9 +821,39 @@ impl std::fmt::Display for UserStatus {
     }
 }
 
+/// Whether an account is a person or a service account. Service accounts
+/// cannot sign in; they own API tokens for CI jobs and agents.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UserKind {
+    #[default]
+    Person,
+    Service,
+}
+
+impl UserKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Person => "person",
+            Self::Service => "service",
+        }
+    }
+
+    /// Reads the stored kind. Anything unknown is a person.
+    pub fn from_db(value: &str) -> Self {
+        if value == "service" {
+            Self::Service
+        } else {
+            Self::Person
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct User {
     pub id: String,
+    /// A person's email. Service accounts get a placeholder address that
+    /// cannot receive mail.
     pub email: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
@@ -771,8 +863,24 @@ pub struct User {
     pub status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar_url: Option<String>,
+    /// A person, or a service account that cannot sign in.
+    #[serde(default)]
+    pub kind: UserKind,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct CreateServiceAccountRequest {
+    /// Shown wherever the account acts, such as "deploy-bot".
+    pub name: String,
+    /// `admin`, `developer` or `qa_viewer`. Only the owner can make an admin.
+    pub role: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct CreateServiceAccountResponse {
+    pub user: User,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -1697,6 +1805,12 @@ pub struct Build {
     pub trigger_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trigger_actor: Option<String>,
+    /// The API token that started the build, when one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_token_id: Option<String>,
+    /// That token's name, shown as "via token <name>".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_token_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trigger_event: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2039,6 +2153,10 @@ pub struct BuildChangelogPreviewResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_commit: Option<String>,
     pub target_commit: String,
+    /// Subject line of `target_commit` when it was resolved from the branch
+    /// head. Absent when the request named a commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_commit_title: Option<String>,
     pub markdown: String,
 }
 
@@ -2275,6 +2393,50 @@ pub struct BuildFailureHint {
     /// What usually fixes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix: Option<String>,
+}
+
+/// The step a failed build stopped at.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct BuildDiagnosisStep {
+    /// The step's name in the build, as in `step_results` and log markers.
+    pub name: String,
+    /// The name people see, such as `Check out code` for `checkout`.
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+}
+
+/// One failed test, kept short.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct BuildDiagnosisTest {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// `GET /v1/builds/{build_id}/diagnosis`: why a build failed, in one call.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+pub struct BuildDiagnosis {
+    pub build_id: String,
+    pub build_number: i64,
+    #[schema(value_type = BuildStatus)]
+    pub status: String,
+    /// Absent when no step failed, as for a build that is still running,
+    /// passed, or was cancelled before a step ran.
+    pub failed_step: Option<BuildDiagnosisStep>,
+    /// The log line that explains the failure, with its likely cause and fix.
+    pub hint: Option<BuildFailureHint>,
+    /// The last lines of the failed step's log, or of the whole log when no
+    /// step failed.
+    pub log_tail: Vec<String>,
+    /// More lines came before `log_tail`.
+    pub log_tail_truncated: bool,
+    /// Failed tests, at most 20.
+    pub failed_tests: Vec<BuildDiagnosisTest>,
+    pub failed_tests_total: i64,
+    /// The build's page in the web app, when the instance knows its address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
@@ -3470,6 +3632,11 @@ pub struct InstancePreferences {
     pub runtime_mode: RuntimeMode,
     pub remote_auth_mode: RemoteAuthMode,
     pub direct_macos_runner_paused: bool,
+    /// The MCP server at `/mcp` answers AI agents. Off until an owner turns
+    /// it on.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub mcp_enabled: bool,
     pub restart_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<i64>,
@@ -3489,6 +3656,9 @@ pub struct UpdateInstancePreferencesRequest {
     pub remote_auth_mode: Option<RemoteAuthMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub direct_macos_runner_paused: Option<bool>,
+    /// Turn the MCP server at `/mcp` on or off. Owner only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_enabled: Option<bool>,
 }
 
 // ── Project API types ───────────────────────────────────────────
@@ -4623,6 +4793,20 @@ pub struct PipelineDetailResponse {
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct ListPipelinesResponse {
     pub pipelines: Vec<Pipeline>,
+    pub total: i64,
+}
+
+/// A pipeline with the app it belongs to, for lists across apps.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PipelineListing {
+    #[serde(flatten)]
+    pub pipeline: Pipeline,
+    pub project_name: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct ListAllPipelinesResponse {
+    pub pipelines: Vec<PipelineListing>,
     pub total: i64,
 }
 
@@ -6719,6 +6903,15 @@ pub struct AuditLogEntry {
     /// The actor's display name, when they have one.
     #[serde(default)]
     pub actor_name: Option<String>,
+    /// The API token the actor used, when the action came through one.
+    #[serde(default)]
+    pub token_id: Option<String>,
+    /// That token's name when it acted, shown as "via token <name>".
+    #[serde(default)]
+    pub token_name: Option<String>,
+    /// Whether the actor is a person or a service account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_kind: Option<UserKind>,
     pub action: String,
     #[serde(default)]
     pub category: AuditLogCategory,
@@ -8050,12 +8243,96 @@ pub struct PromotionDecisionRequest {
 
 // ── API Tokens ──────────────────────────────────────────────────
 
+/// What an API token may do, on top of its role. A token may do the least
+/// of its creator's own rights, its role, its abilities and its app list.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenAbility {
+    /// Read apps, pipelines, builds, logs, artifacts and releases.
+    Read,
+    /// Start, cancel, re-run and retry builds, set release notes and send
+    /// builds to testers.
+    Build,
+    /// Pause or halt a store release.
+    ReleaseOperate,
+    /// Raise, resume, complete, approve and promote store releases, and
+    /// approve gated builds.
+    ReleaseManage,
+    /// Change pipelines, secrets, signing, members and settings.
+    Manage,
+}
+
+impl TokenAbility {
+    pub const ALL: [Self; 5] = [
+        Self::Read,
+        Self::Build,
+        Self::ReleaseOperate,
+        Self::ReleaseManage,
+        Self::Manage,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Build => "build",
+            Self::ReleaseOperate => "release_operate",
+            Self::ReleaseManage => "release_manage",
+            Self::Manage => "manage",
+        }
+    }
+
+    /// The abilities a token of `role` held before abilities existed.
+    pub fn implied_by_role(role: &str) -> Vec<Self> {
+        match role {
+            "owner" | "admin" => Self::ALL.to_vec(),
+            "developer" => vec![Self::Read, Self::Build, Self::ReleaseOperate, Self::Manage],
+            _ => vec![Self::Read],
+        }
+    }
+}
+
+impl std::str::FromStr for TokenAbility {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|ability| ability.as_str() == value)
+            .ok_or_else(|| {
+                format!(
+                    "unknown ability '{value}'; use read, build, release_operate, release_manage or manage"
+                )
+            })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CreateApiTokenRequest {
     pub name: String,
     pub role: String,
+    /// Unix time the token stops working. Leave out for a token that never
+    /// expires; the web UI and CLI suggest 90 days.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+    /// What the token may do. Leave out for `read` and `build`. `read` is
+    /// always included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abilities: Option<Vec<TokenAbility>>,
+    /// Apps the token may reach. Leave out or empty for every app you reach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_ids: Option<Vec<String>>,
+    /// Make the token for this service account instead of yourself. The
+    /// token acts as the service account. Owners and admins only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_account_id: Option<String>,
+    /// Abilities whose calls wait for a person to approve them ("ask a
+    /// person first"): any of `build`, `release_operate`, `release_manage`
+    /// and `manage` the token holds. A token made with a token keeps that
+    /// token's list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_abilities: Option<Vec<TokenAbility>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -8066,6 +8343,15 @@ pub struct CreateApiTokenResponse {
     pub role: String,
     pub created_at: i64,
     pub expires_at: Option<i64>,
+    /// Abilities the token holds.
+    #[serde(default)]
+    pub abilities: Vec<TokenAbility>,
+    /// Apps the token may reach. Empty means every app its creator reaches.
+    #[serde(default)]
+    pub project_ids: Vec<String>,
+    /// Abilities whose calls wait for a person to approve them.
+    #[serde(default)]
+    pub approval_abilities: Vec<TokenAbility>,
     /// The plaintext token. Only returned on creation, never again.
     pub token: String,
 }
@@ -8084,6 +8370,103 @@ pub struct ApiTokenSummary {
     pub last_used_at: Option<i64>,
     pub is_expired: bool,
     pub is_revoked: bool,
+    /// Abilities the token holds. Tokens made before abilities existed show
+    /// the abilities their role implies.
+    #[serde(default)]
+    pub abilities: Vec<TokenAbility>,
+    /// Whether `abilities` was chosen when the token was made, rather than
+    /// implied by its role.
+    #[serde(default)]
+    pub abilities_chosen: bool,
+    /// Apps the token may reach. Empty means every app its creator reaches.
+    #[serde(default)]
+    pub project_ids: Vec<String>,
+    /// Whether the token acts as a service account (`created_by`) rather
+    /// than a person.
+    #[serde(default)]
+    pub service_account: bool,
+    /// The person who made a service account's token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issued_by_email: Option<String>,
+    /// Abilities whose calls wait for a person to approve them.
+    #[serde(default)]
+    pub approval_abilities: Vec<TokenAbility>,
+}
+
+/// Where an approval request stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalRequestStatus {
+    /// Waiting for a person.
+    Pending,
+    /// Approved, and the call is running now.
+    Running,
+    /// Approved and run. `result` holds the call's answer, which may itself
+    /// be an error.
+    Approved,
+    /// Approved, but the call could not run, for example because its token
+    /// was revoked. `result` says why.
+    Failed,
+    Denied,
+    /// Nobody answered in time.
+    Expired,
+}
+
+/// The answer of an approved call, as the API gave it.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ApprovalRequestResult {
+    /// The HTTP status the call answered with.
+    pub status: u16,
+    /// The JSON body it answered with, when it was JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<serde_json::Value>,
+}
+
+/// A call an API token made that waits for a person to approve it ("ask a
+/// person first"). A gated call answers 202 with this.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ApprovalRequest {
+    pub id: String,
+    pub status: ApprovalRequestStatus,
+    /// The ability the call needs.
+    pub ability: TokenAbility,
+    pub method: String,
+    /// Path and query of the call.
+    pub path: String,
+    /// What the call does, in a few words.
+    pub summary: String,
+    /// The JSON body of the call, with secret-looking values hidden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_body: Option<serde_json::Value>,
+    pub token_id: String,
+    pub token_name: String,
+    /// Email of the person who owns the token.
+    pub requested_by_email: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    /// The page in Oore where a person approves or denies it, when the
+    /// instance has a public web address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub created_at: i64,
+    pub expires_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by_email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<ApprovalRequestResult>,
+    /// Whether the caller may approve or deny it.
+    #[serde(default)]
+    pub can_decide: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ListApprovalRequestsResponse {
+    pub approval_requests: Vec<ApprovalRequest>,
+    pub total: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -8095,6 +8478,164 @@ pub struct ListApiTokensResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct RevokeApiTokenResponse {
     pub revoked: bool,
+}
+
+// ── Sign in from another device ─────────────────────────────────
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct StartDeviceLoginRequest {
+    /// What asks to sign in, such as "oore CLI on build-box". The API token
+    /// is named after it. Shown to the person who approves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StartDeviceLoginResponse {
+    /// Secret the device polls with. Keep it on the device.
+    pub device_code: String,
+    /// Short code the person confirms in the browser, shown as `XXXX-XXXX`.
+    pub user_code: String,
+    /// Web page where a signed-in person approves the code.
+    pub verification_url: String,
+    /// The same page with the code filled in.
+    pub verification_url_complete: String,
+    /// Seconds until the codes stop working.
+    pub expires_in: i64,
+    /// Seconds to wait between polls.
+    pub interval: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DeviceLoginTokenRequest {
+    pub device_code: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceLoginStatus {
+    Pending,
+    Approved,
+    Denied,
+    /// Approved, and the device has picked up its token.
+    Consumed,
+    Expired,
+}
+
+/// A device waiting for a person to approve it, as the approval page shows
+/// it.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DeviceLoginRequestSummary {
+    /// The code, shown as `XXXX-XXXX`.
+    pub user_code: String,
+    /// What asks to sign in. The token is named after it.
+    pub client_name: String,
+    /// The address the request came from, as the daemon saw it.
+    pub requester_ip: Option<String>,
+    pub requester_user_agent: Option<String>,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub status: DeviceLoginStatus,
+    /// The role the token gets: your own.
+    #[schema(value_type = UserRole)]
+    pub role: String,
+    /// Abilities you may give the token.
+    pub available_abilities: Vec<TokenAbility>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct ApproveDeviceLoginRequest {
+    /// What the token may do. Leave out for `read` and `build`. `read` is
+    /// always included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abilities: Option<Vec<TokenAbility>>,
+    /// Apps the token may reach. Leave out or empty for every app you reach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_ids: Option<Vec<String>>,
+    /// Unix time the token stops working. Leave out for 90 days.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    /// Abilities whose calls wait for a person to approve them ("ask a
+    /// person first"): any of `build`, `release_operate`, `release_manage`
+    /// and `manage` the token holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_abilities: Option<Vec<TokenAbility>>,
+}
+
+// ── MCP sign-in with OAuth ───────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum McpOAuthRequestStatus {
+    Pending,
+    Approved,
+    Denied,
+    /// Approved, and the client has traded its code for a token.
+    Consumed,
+    Expired,
+}
+
+/// A chat client asking to connect to Oore's MCP server, as the consent
+/// page shows it.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct McpOAuthRequestSummary {
+    /// The client's identifier: the HTTPS URL of its metadata document.
+    pub client_id: String,
+    /// The host of `client_id`, the part people can check.
+    pub client_host: String,
+    /// The name the client gives itself. The token is named after it.
+    pub client_name: String,
+    /// The client's home page, from its metadata document.
+    pub client_uri: Option<String>,
+    /// The client's logo, from its metadata document.
+    pub logo_uri: Option<String>,
+    /// Where the browser goes after you decide.
+    pub redirect_uri: String,
+    /// The host of `redirect_uri`.
+    pub redirect_host: String,
+    /// The browser returns to a program on this computer (`localhost`),
+    /// which any app on it could pretend to be.
+    pub redirect_is_local: bool,
+    /// Abilities the client asked for. Only a suggestion: you decide.
+    pub requested_abilities: Vec<TokenAbility>,
+    /// The address the request came from, as the daemon saw it.
+    pub requester_ip: Option<String>,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub status: McpOAuthRequestStatus,
+    /// The role the token gets: your own.
+    #[schema(value_type = UserRole)]
+    pub role: String,
+    /// Abilities you may give the token.
+    pub available_abilities: Vec<TokenAbility>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct ApproveMcpOAuthRequest {
+    /// What the token may do. Leave out for `read` and `build`. `read` is
+    /// always included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abilities: Option<Vec<TokenAbility>>,
+    /// Apps the token may reach. Leave out or empty for every app you reach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_ids: Option<Vec<String>>,
+    /// Unix time the token stops working. Leave out for 90 days.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    /// Abilities whose calls wait for a person to approve them ("ask a
+    /// person first"): any of `build`, `release_operate`, `release_manage`
+    /// and `manage` the token holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_abilities: Option<Vec<TokenAbility>>,
+}
+
+/// The outcome of approving or denying a client.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct McpOAuthDecision {
+    pub status: McpOAuthRequestStatus,
+    /// Send the browser here: the client's redirect URI with the
+    /// authorization code, or with `error=access_denied`.
+    pub redirect_to: String,
 }
 
 #[cfg(test)]

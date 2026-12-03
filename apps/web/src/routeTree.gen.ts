@@ -10,13 +10,18 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as ApprovalsRouteRouteImport } from './routes/approvals/route'
 import { Route as BuildsRouteRouteImport } from './routes/builds/route'
+import { Route as ConnectRouteImport } from './routes/connect'
+import { Route as DeviceRouteImport } from './routes/device'
 import { Route as InsightsRouteImport } from './routes/insights'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as ProjectsRouteRouteImport } from './routes/projects/route'
 import { Route as SettingsRouteRouteImport } from './routes/settings/route'
 import { Route as SetupRouteImport } from './routes/setup'
 import { Route as AccountNotificationsRouteImport } from './routes/account/notifications'
+import { Route as ApprovalsIndexRouteImport } from './routes/approvals/index'
+import { Route as ApprovalsApprovalIdRouteImport } from './routes/approvals/$approvalId'
 import { Route as AuthCallbackRouteImport } from './routes/auth/callback'
 import { Route as BuildsIndexRouteImport } from './routes/builds/index'
 import { Route as BuildsBuildIdRouteImport } from './routes/builds/$buildId'
@@ -64,9 +69,24 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApprovalsRouteRoute = ApprovalsRouteRouteImport.update({
+  id: '/approvals',
+  path: '/approvals',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const BuildsRouteRoute = BuildsRouteRouteImport.update({
   id: '/builds',
   path: '/builds',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ConnectRoute = ConnectRouteImport.update({
+  id: '/connect',
+  path: '/connect',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DeviceRoute = DeviceRouteImport.update({
+  id: '/device',
+  path: '/device',
   getParentRoute: () => rootRouteImport,
 } as any)
 const InsightsRoute = InsightsRouteImport.update({
@@ -98,6 +118,16 @@ const AccountNotificationsRoute = AccountNotificationsRouteImport.update({
   id: '/account/notifications',
   path: '/account/notifications',
   getParentRoute: () => rootRouteImport,
+} as any)
+const ApprovalsIndexRoute = ApprovalsIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => ApprovalsRouteRoute,
+} as any)
+const ApprovalsApprovalIdRoute = ApprovalsApprovalIdRouteImport.update({
+  id: '/$approvalId',
+  path: '/$approvalId',
+  getParentRoute: () => ApprovalsRouteRoute,
 } as any)
 const AuthCallbackRoute = AuthCallbackRouteImport.update({
   id: '/auth/callback',
@@ -337,9 +367,12 @@ const ProjectsProjectIdPipelinesPipelineIdEditRoute =
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/approvals': typeof ApprovalsRouteRouteWithChildren
   '/builds': typeof BuildsRouteRouteWithChildren
   '/projects': typeof ProjectsRouteRouteWithChildren
   '/settings': typeof SettingsRouteRouteWithChildren
+  '/connect': typeof ConnectRoute
+  '/device': typeof DeviceRoute
   '/insights': typeof InsightsRoute
   '/login': typeof LoginRoute
   '/setup': typeof SetupRouteWithChildren
@@ -347,6 +380,7 @@ export interface FileRoutesByFullPath {
   '/settings/notifications': typeof SettingsNotificationsRouteRouteWithChildren
   '/settings/sources': typeof SettingsSourcesRouteRouteWithChildren
   '/account/notifications': typeof AccountNotificationsRoute
+  '/approvals/$approvalId': typeof ApprovalsApprovalIdRoute
   '/auth/callback': typeof AuthCallbackRoute
   '/builds/$buildId': typeof BuildsBuildIdRoute
   '/releases/$releaseId': typeof ReleasesReleaseIdRoute
@@ -366,6 +400,7 @@ export interface FileRoutesByFullPath {
   '/setup/oidc': typeof SetupOidcRoute
   '/setup/owner': typeof SetupOwnerRoute
   '/setup/trusted-proxy': typeof SetupTrustedProxyRoute
+  '/approvals/': typeof ApprovalsIndexRoute
   '/builds/': typeof BuildsIndexRoute
   '/projects/': typeof ProjectsIndexRoute
   '/settings/': typeof SettingsIndexRoute
@@ -388,9 +423,12 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/connect': typeof ConnectRoute
+  '/device': typeof DeviceRoute
   '/insights': typeof InsightsRoute
   '/login': typeof LoginRoute
   '/account/notifications': typeof AccountNotificationsRoute
+  '/approvals/$approvalId': typeof ApprovalsApprovalIdRoute
   '/auth/callback': typeof AuthCallbackRoute
   '/builds/$buildId': typeof BuildsBuildIdRoute
   '/releases/$releaseId': typeof ReleasesReleaseIdRoute
@@ -410,6 +448,7 @@ export interface FileRoutesByTo {
   '/setup/oidc': typeof SetupOidcRoute
   '/setup/owner': typeof SetupOwnerRoute
   '/setup/trusted-proxy': typeof SetupTrustedProxyRoute
+  '/approvals': typeof ApprovalsIndexRoute
   '/builds': typeof BuildsIndexRoute
   '/projects': typeof ProjectsIndexRoute
   '/settings': typeof SettingsIndexRoute
@@ -432,9 +471,12 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/approvals': typeof ApprovalsRouteRouteWithChildren
   '/builds': typeof BuildsRouteRouteWithChildren
   '/projects': typeof ProjectsRouteRouteWithChildren
   '/settings': typeof SettingsRouteRouteWithChildren
+  '/connect': typeof ConnectRoute
+  '/device': typeof DeviceRoute
   '/insights': typeof InsightsRoute
   '/login': typeof LoginRoute
   '/setup': typeof SetupRouteWithChildren
@@ -442,6 +484,7 @@ export interface FileRoutesById {
   '/settings/notifications': typeof SettingsNotificationsRouteRouteWithChildren
   '/settings/sources': typeof SettingsSourcesRouteRouteWithChildren
   '/account/notifications': typeof AccountNotificationsRoute
+  '/approvals/$approvalId': typeof ApprovalsApprovalIdRoute
   '/auth/callback': typeof AuthCallbackRoute
   '/builds/$buildId': typeof BuildsBuildIdRoute
   '/releases/$releaseId': typeof ReleasesReleaseIdRoute
@@ -461,6 +504,7 @@ export interface FileRoutesById {
   '/setup/oidc': typeof SetupOidcRoute
   '/setup/owner': typeof SetupOwnerRoute
   '/setup/trusted-proxy': typeof SetupTrustedProxyRoute
+  '/approvals/': typeof ApprovalsIndexRoute
   '/builds/': typeof BuildsIndexRoute
   '/projects/': typeof ProjectsIndexRoute
   '/settings/': typeof SettingsIndexRoute
@@ -485,9 +529,12 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/approvals'
     | '/builds'
     | '/projects'
     | '/settings'
+    | '/connect'
+    | '/device'
     | '/insights'
     | '/login'
     | '/setup'
@@ -495,6 +542,7 @@ export interface FileRouteTypes {
     | '/settings/notifications'
     | '/settings/sources'
     | '/account/notifications'
+    | '/approvals/$approvalId'
     | '/auth/callback'
     | '/builds/$buildId'
     | '/releases/$releaseId'
@@ -514,6 +562,7 @@ export interface FileRouteTypes {
     | '/setup/oidc'
     | '/setup/owner'
     | '/setup/trusted-proxy'
+    | '/approvals/'
     | '/builds/'
     | '/projects/'
     | '/settings/'
@@ -536,9 +585,12 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/connect'
+    | '/device'
     | '/insights'
     | '/login'
     | '/account/notifications'
+    | '/approvals/$approvalId'
     | '/auth/callback'
     | '/builds/$buildId'
     | '/releases/$releaseId'
@@ -558,6 +610,7 @@ export interface FileRouteTypes {
     | '/setup/oidc'
     | '/setup/owner'
     | '/setup/trusted-proxy'
+    | '/approvals'
     | '/builds'
     | '/projects'
     | '/settings'
@@ -579,9 +632,12 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/approvals'
     | '/builds'
     | '/projects'
     | '/settings'
+    | '/connect'
+    | '/device'
     | '/insights'
     | '/login'
     | '/setup'
@@ -589,6 +645,7 @@ export interface FileRouteTypes {
     | '/settings/notifications'
     | '/settings/sources'
     | '/account/notifications'
+    | '/approvals/$approvalId'
     | '/auth/callback'
     | '/builds/$buildId'
     | '/releases/$releaseId'
@@ -608,6 +665,7 @@ export interface FileRouteTypes {
     | '/setup/oidc'
     | '/setup/owner'
     | '/setup/trusted-proxy'
+    | '/approvals/'
     | '/builds/'
     | '/projects/'
     | '/settings/'
@@ -631,9 +689,12 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  ApprovalsRouteRoute: typeof ApprovalsRouteRouteWithChildren
   BuildsRouteRoute: typeof BuildsRouteRouteWithChildren
   ProjectsRouteRoute: typeof ProjectsRouteRouteWithChildren
   SettingsRouteRoute: typeof SettingsRouteRouteWithChildren
+  ConnectRoute: typeof ConnectRoute
+  DeviceRoute: typeof DeviceRoute
   InsightsRoute: typeof InsightsRoute
   LoginRoute: typeof LoginRoute
   SetupRoute: typeof SetupRouteWithChildren
@@ -651,11 +712,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/approvals': {
+      id: '/approvals'
+      path: '/approvals'
+      fullPath: '/approvals'
+      preLoaderRoute: typeof ApprovalsRouteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/builds': {
       id: '/builds'
       path: '/builds'
       fullPath: '/builds'
       preLoaderRoute: typeof BuildsRouteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/connect': {
+      id: '/connect'
+      path: '/connect'
+      fullPath: '/connect'
+      preLoaderRoute: typeof ConnectRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/device': {
+      id: '/device'
+      path: '/device'
+      fullPath: '/device'
+      preLoaderRoute: typeof DeviceRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/insights': {
@@ -699,6 +781,20 @@ declare module '@tanstack/react-router' {
       fullPath: '/account/notifications'
       preLoaderRoute: typeof AccountNotificationsRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/approvals/': {
+      id: '/approvals/'
+      path: '/'
+      fullPath: '/approvals/'
+      preLoaderRoute: typeof ApprovalsIndexRouteImport
+      parentRoute: typeof ApprovalsRouteRoute
+    }
+    '/approvals/$approvalId': {
+      id: '/approvals/$approvalId'
+      path: '/$approvalId'
+      fullPath: '/approvals/$approvalId'
+      preLoaderRoute: typeof ApprovalsApprovalIdRouteImport
+      parentRoute: typeof ApprovalsRouteRoute
     }
     '/auth/callback': {
       id: '/auth/callback'
@@ -990,6 +1086,20 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface ApprovalsRouteRouteChildren {
+  ApprovalsApprovalIdRoute: typeof ApprovalsApprovalIdRoute
+  ApprovalsIndexRoute: typeof ApprovalsIndexRoute
+}
+
+const ApprovalsRouteRouteChildren: ApprovalsRouteRouteChildren = {
+  ApprovalsApprovalIdRoute: ApprovalsApprovalIdRoute,
+  ApprovalsIndexRoute: ApprovalsIndexRoute,
+}
+
+const ApprovalsRouteRouteWithChildren = ApprovalsRouteRoute._addFileChildren(
+  ApprovalsRouteRouteChildren,
+)
+
 interface BuildsRouteRouteChildren {
   BuildsBuildIdRoute: typeof BuildsBuildIdRoute
   BuildsIndexRoute: typeof BuildsIndexRoute
@@ -1156,9 +1266,12 @@ const SetupRouteWithChildren = SetupRoute._addFileChildren(SetupRouteChildren)
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  ApprovalsRouteRoute: ApprovalsRouteRouteWithChildren,
   BuildsRouteRoute: BuildsRouteRouteWithChildren,
   ProjectsRouteRoute: ProjectsRouteRouteWithChildren,
   SettingsRouteRoute: SettingsRouteRouteWithChildren,
+  ConnectRoute: ConnectRoute,
+  DeviceRoute: DeviceRoute,
   InsightsRoute: InsightsRoute,
   LoginRoute: LoginRoute,
   SetupRoute: SetupRouteWithChildren,

@@ -22,7 +22,7 @@ export interface AuditFact {
 export interface AuditDescription {
   /** Who did it: a person, `Oore` for the server, `Someone` when unknown. */
   actor: string
-  actorKind: 'person' | 'system' | 'unknown'
+  actorKind: 'person' | 'service' | 'system' | 'unknown'
   /** Labelled details for the expanded row. */
   facts: Array<AuditFact>
   /** One short line of the facts that matter most, when there are any. */
@@ -339,6 +339,36 @@ const TEMPLATES = new Map<string, Template>(
       (d) => joined([labelled(d, 'reason')]),
     ),
     local_recovery_capability_minted: simple('created a recovery sign-in link'),
+    mcp_oauth_approved: (c) => ({
+      say: [plain('connected '), named(text(c.d, 'client_name'), 'an app')],
+      meta: joined([text(c.d, 'redirect_host'), text(c.d, 'abilities')]),
+    }),
+    mcp_oauth_denied: (c) => ({
+      say: [
+        plain('refused to connect '),
+        named(text(c.d, 'client_name'), 'an app'),
+      ],
+      meta: joined([text(c.d, 'ip')]),
+    }),
+    mcp_oauth_code_reused: (c) => ({
+      say: [
+        plain('revoked the token of '),
+        named(text(c.d, 'client_name'), 'an app'),
+        plain(' after its sign-in code was used twice'),
+      ],
+      meta: joined([text(c.d, 'ip')]),
+    }),
+    device_login_approved: (c) => ({
+      say: [plain('signed in '), named(text(c.d, 'client_name'), 'a device')],
+      meta: joined([text(c.d, 'ip'), text(c.d, 'abilities')]),
+    }),
+    device_login_denied: (c) => ({
+      say: [
+        plain('denied sign-in for '),
+        named(text(c.d, 'client_name'), 'a device'),
+      ],
+      meta: joined([text(c.d, 'ip')]),
+    }),
     local_recovery_capability_mint_failed: simple(
       'could not create a recovery sign-in link',
       (d) => joined([labelled(d, 'reason')]),
@@ -380,6 +410,13 @@ const TEMPLATES = new Map<string, Template>(
           `${amount(c.d, 'revoked_api_tokens', 'API token')} revoked`,
       ]),
     }),
+    service_account_created: (c) => ({
+      say: [
+        plain('created the service account '),
+        person(c, c.entry.resource_id),
+      ],
+      meta: role(c.d, 'role') && `${role(c.d, 'role')} role`,
+    }),
     user_enabled: (c) => ({
       say: [plain('enabled '), person(c, c.entry.resource_id), plain(' again')],
     }),
@@ -388,6 +425,9 @@ const TEMPLATES = new Map<string, Template>(
       meta: joined([
         role(c.d, 'role') && `${role(c.d, 'role')} role`,
         text(c.d, 'prefix') && `Starts with ${text(c.d, 'prefix')}`,
+        text(c.d, 'service_account') &&
+          `For ${c.name(text(c.d, 'service_account')) ?? 'a service account'}`,
+        text(c.d, 'via') && `Through ${text(c.d, 'via')}`,
       ]),
     }),
     api_token_revoked: onResource('revoked the API token', 'a token'),
@@ -979,7 +1019,13 @@ export function describeAuditEntry(entry: AuditLogEntry): AuditDescription {
       actor ??
       (entry.actor_id ? 'A removed user' : problem ? 'Someone' : 'Oore'),
     actorKind:
-      actor || entry.actor_id ? 'person' : problem ? 'unknown' : 'system',
+      entry.actor_kind === 'service'
+        ? 'service'
+        : actor || entry.actor_id
+          ? 'person'
+          : problem
+            ? 'unknown'
+            : 'system',
     say: described?.say ?? fallbackSay(entry.action),
     meta: described?.meta ?? (template ? null : note),
     problem,

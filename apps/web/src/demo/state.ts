@@ -1,9 +1,12 @@
 import type {
   ApiTokenSummary,
+  ApprovalRequest,
   Artifact,
   ArtifactStorageSettings,
   AuditLogEntry,
   Build,
+  DeviceLoginRequestSummary,
+  McpOAuthRequestSummary,
   BuildEvent,
   BuildFeedback,
   BuildLogChunk,
@@ -34,6 +37,7 @@ import type { JsonObject } from '@/lib/types'
 import type { Project, ProjectRole } from '@oore/client/models'
 import { demoArtifacts } from './data/artifacts'
 import { demoAuditLogs } from './data/audit-logs'
+import { demoApprovalRequests } from './data/approval-requests'
 import { demoBuildLogs } from './data/build-logs'
 import { demoBuildTests } from './data/build-tests'
 import { demoBuildFeedback } from './data/build-feedback'
@@ -159,6 +163,11 @@ interface DemoState {
   notificationDeliveries: Array<NotificationDelivery>
   auditLogs: Array<AuditLogEntry>
   apiTokens: Array<ApiTokenSummary>
+  /** Devices waiting at `/device`, keyed by the code they show. */
+  deviceLogins: Array<DemoDeviceLogin>
+  approvalRequests: Array<ApprovalRequest>
+  /** Chat clients waiting at `/connect`, keyed by the id in the link. */
+  mcpOAuthRequests: Array<DemoMcpOAuthRequest>
   artifactStorage: ArtifactStorageSettings
   preferences: InstancePreferences
   externalAccessNetwork: ExternalAccessNetworkSettings
@@ -478,12 +487,118 @@ function makeExtraBuilds(): Array<Build> {
   ]
 }
 
+export type DemoDeviceLogin = Omit<
+  DeviceLoginRequestSummary,
+  'role' | 'available_abilities'
+>
+
+function makeDeviceLogins(): Array<DemoDeviceLogin> {
+  return [
+    {
+      user_code: 'ABCD-EFGH',
+      client_name: 'oore CLI on build-box',
+      requester_ip: '203.0.113.24',
+      requester_user_agent: 'oore/0.1.60 (linux; x86_64)',
+      created_at: ago(40),
+      expires_at: ago(40 - 600),
+      status: 'pending',
+    },
+    {
+      user_code: 'BCDF-GHJK',
+      client_name: 'oore CLI on ci-runner-3',
+      requester_ip: '198.51.100.7',
+      requester_user_agent: 'oore/0.1.60 (linux; aarch64)',
+      created_at: ago(95),
+      expires_at: ago(95 - 600),
+      status: 'pending',
+    },
+  ]
+}
+
+export type DemoMcpOAuthRequest = Omit<
+  McpOAuthRequestSummary,
+  'role' | 'available_abilities'
+> & { request: string; state: string }
+
+function makeMcpOAuthRequests(): Array<DemoMcpOAuthRequest> {
+  return [
+    {
+      request: 'demo-chat',
+      client_id: 'https://chat.example.com/oauth/client-metadata.json',
+      client_host: 'chat.example.com',
+      client_name: 'Example Chat',
+      client_uri: 'https://chat.example.com/',
+      logo_uri: null,
+      redirect_uri: 'https://chat.example.com/api/mcp/auth_callback',
+      redirect_host: 'chat.example.com',
+      redirect_is_local: false,
+      requested_abilities: ['read', 'build'],
+      requester_ip: '203.0.113.80',
+      created_at: ago(30),
+      expires_at: ago(30 - 600),
+      status: 'pending',
+      state: 'demo-state',
+    },
+    {
+      request: 'demo-local',
+      client_id: 'https://tools.example.dev/mcp/client.json',
+      client_host: 'tools.example.dev',
+      client_name: 'Example Desktop Agent',
+      client_uri: null,
+      logo_uri: null,
+      redirect_uri: 'http://127.0.0.1:33418/callback',
+      redirect_host: '127.0.0.1:33418',
+      redirect_is_local: true,
+      requested_abilities: ['read', 'build', 'release_operate'],
+      requester_ip: '198.51.100.12',
+      created_at: ago(70),
+      expires_at: ago(70 - 600),
+      status: 'pending',
+      state: 'demo-state',
+    },
+  ]
+}
+
 function makeApiTokens(): Array<ApiTokenSummary> {
   return [
     {
+      id: 'token-demo-mcp-001',
+      name: 'Example Chat (MCP)',
+      prefix: 'oore_chat7e21',
+      role: 'owner',
+      created_by: USER_IDS.owner,
+      created_by_email: 'demo+owner@oore.build',
+      created_at: ago(86400 * 2),
+      expires_at: ago(-86400 * 88),
+      last_used_at: ago(60 * 25),
+      is_expired: false,
+      is_revoked: false,
+      abilities: ['read', 'build'],
+      abilities_chosen: true,
+      project_ids: [],
+    },
+    {
+      id: 'token-demo-svc-001',
+      name: 'GitHub Actions',
+      prefix: 'oore_gha7c02f',
+      role: 'developer',
+      created_by: USER_IDS.deployBot,
+      created_by_email: 'deploy-bot',
+      service_account: true,
+      issued_by_email: 'demo+admin@oore.build',
+      created_at: ago(86400 * 4 + 3600 * 2),
+      expires_at: ago(-86400 * 86),
+      last_used_at: ago(60 * 25),
+      is_expired: false,
+      is_revoked: false,
+      abilities: ['read', 'build'],
+      abilities_chosen: true,
+      project_ids: [PROJECT_IDS.flutterShop],
+    },
+    {
       id: 'token-demo-001',
       name: 'Production deploys',
-      prefix: 'oore_prod',
+      prefix: 'oore_prod4a1c',
       role: 'developer',
       created_by: USER_IDS.owner,
       created_by_email: 'demo+owner@oore.build',
@@ -492,11 +607,14 @@ function makeApiTokens(): Array<ApiTokenSummary> {
       last_used_at: ago(60 * 8),
       is_expired: false,
       is_revoked: false,
+      abilities: ['read', 'build', 'release_operate', 'manage'],
+      abilities_chosen: false,
+      project_ids: [],
     },
     {
       id: 'token-demo-002',
       name: 'Release automation',
-      prefix: 'oore_rel',
+      prefix: 'oore_rel8b20e',
       role: 'admin',
       created_by: USER_IDS.admin,
       created_by_email: 'demo+admin@oore.build',
@@ -505,11 +623,15 @@ function makeApiTokens(): Array<ApiTokenSummary> {
       last_used_at: ago(3600 * 3),
       is_expired: false,
       is_revoked: false,
+      abilities: ['read', 'build', 'release_operate', 'release_manage'],
+      abilities_chosen: true,
+      approval_abilities: ['release_manage'],
+      project_ids: [PROJECT_IDS.flutterShop],
     },
     {
       id: 'token-demo-003',
       name: 'Local CLI',
-      prefix: 'oore_cli',
+      prefix: 'oore_cli53f9d',
       role: 'developer',
       created_by: USER_IDS.developer,
       created_by_email: 'demo+developer@oore.build',
@@ -518,11 +640,15 @@ function makeApiTokens(): Array<ApiTokenSummary> {
       last_used_at: ago(3600 * 18),
       is_expired: false,
       is_revoked: false,
+      abilities: ['read', 'build'],
+      abilities_chosen: true,
+      approval_abilities: ['build'],
+      project_ids: [],
     },
     {
       id: 'token-demo-004',
       name: 'Old build agent',
-      prefix: 'oore_old',
+      prefix: 'oore_old0c77a',
       role: 'developer',
       created_by: USER_IDS.developer,
       created_by_email: 'demo+developer@oore.build',
@@ -531,11 +657,14 @@ function makeApiTokens(): Array<ApiTokenSummary> {
       last_used_at: ago(86400 * 31),
       is_expired: true,
       is_revoked: false,
+      abilities: ['read', 'build', 'release_operate', 'manage'],
+      abilities_chosen: false,
+      project_ids: [],
     },
     {
       id: 'token-demo-005',
       name: 'Retired integration',
-      prefix: 'oore_ret',
+      prefix: 'oore_ret19e4b',
       role: 'qa_viewer',
       created_by: USER_IDS.owner,
       created_by_email: 'demo+owner@oore.build',
@@ -544,6 +673,9 @@ function makeApiTokens(): Array<ApiTokenSummary> {
       last_used_at: ago(86400 * 90),
       is_expired: false,
       is_revoked: true,
+      abilities: ['read'],
+      abilities_chosen: false,
+      project_ids: [],
     },
   ]
 }
@@ -897,6 +1029,9 @@ export function createDemoState(
     notificationDeliveries,
     auditLogs: clone(demoAuditLogs),
     apiTokens: makeApiTokens(),
+    deviceLogins: makeDeviceLogins(),
+    approvalRequests: clone(demoApprovalRequests),
+    mcpOAuthRequests: makeMcpOAuthRequests(),
     artifactStorage: clone(demoArtifactStorageSettings),
     preferences: clone(demoInstancePreferences),
     externalAccessNetwork: {

@@ -4,8 +4,9 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, InviteUserRequest, InviteUserResponse, ListUsersResponse, OkResponse,
-    ReEnableUserResponse, UpdateUserRoleRequest, UpdateUserRoleResponse, User, UserProfileResponse,
+    ApiError, CreateServiceAccountRequest, CreateServiceAccountResponse, InviteUserRequest,
+    InviteUserResponse, ListUsersResponse, OkResponse, ReEnableUserResponse, UpdateUserRoleRequest,
+    UpdateUserRoleResponse, User, UserKind, UserProfileResponse,
 };
 use serde::Deserialize;
 use sqlx::{QueryBuilder, Row, Sqlite};
@@ -30,6 +31,7 @@ fn row_to_user(row: &sqlx::sqlite::SqliteRow) -> User {
         role: row.get("role"),
         status: row.get("status"),
         avatar_url: row.get("avatar_url"),
+        kind: UserKind::from_db(row.get::<String, _>("kind").as_str()),
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
     }
@@ -42,7 +44,7 @@ async fn fetch_user_by_id(
     let pool = &state.db;
 
     let row = sqlx::query(
-        "SELECT id, email, display_name, role, status, avatar_url, created_at, updated_at \
+        "SELECT id, email, display_name, role, status, avatar_url, kind, created_at, updated_at \
          FROM users WHERE id = ?1",
     )
     .bind(user_id)
@@ -79,6 +81,7 @@ pub struct ListUsersQuery {
     pub direction: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+    pub kind: Option<UserKind>,
 }
 
 /// `GET /v1/users` — list users (owner/admin only).
@@ -106,12 +109,8 @@ pub async fn list_users(
         "DESC"
     };
 
-    let mut count = QueryBuilder::<Sqlite>::new("SELECT COUNT(*) FROM users");
-    if let Some(search) = search {
-        count
-            .push(" WHERE lower(email || ' ' || COALESCE(display_name, '') || ' ' || role || ' ' || status) LIKE ")
-            .push_bind(format!("%{}%", search.to_lowercase()));
-    }
+    let mut count = QueryBuilder::<Sqlite>::new("SELECT COUNT(*) FROM users WHERE 1 = 1");
+    push_user_filters(&mut count, search, params.kind);
     let total: i64 = count
         .build_query_scalar()
         .fetch_one(pool)
@@ -126,13 +125,9 @@ pub async fn list_users(
         })?;
 
     let mut query = QueryBuilder::<Sqlite>::new(
-        "SELECT id, email, display_name, role, status, avatar_url, created_at, updated_at FROM users",
+        "SELECT id, email, display_name, role, status, avatar_url, kind, created_at, updated_at FROM users WHERE 1 = 1",
     );
-    if let Some(search) = search {
-        query
-            .push(" WHERE lower(email || ' ' || COALESCE(display_name, '') || ' ' || role || ' ' || status) LIKE ")
-            .push_bind(format!("%{}%", search.to_lowercase()));
-    }
+    push_user_filters(&mut query, search, params.kind);
     query
         .push(" ORDER BY ")
         .push(order)
@@ -155,6 +150,127 @@ pub async fn list_users(
     let users = rows.iter().map(row_to_user).collect();
 
     Ok(Json(ListUsersResponse { users, total }))
+}
+
+fn push_user_filters(
+    query: &mut QueryBuilder<Sqlite>,
+    search: Option<&str>,
+    kind: Option<UserKind>,
+) {
+    if let Some(search) = search {
+        query
+            .push(" AND lower(email || ' ' || COALESCE(display_name, '') || ' ' || role || ' ' || status) LIKE ")
+            .push_bind(format!("%{}%", search.to_lowercase()));
+    }
+    if let Some(kind) = kind {
+        query.push(" AND kind = ").push_bind(kind.as_str());
+    }
+}
+
+/// Longest service account name.
+const SERVICE_ACCOUNT_NAME_MAX: usize = 64;
+
+/// The placeholder address a service account gets. `.invalid` is reserved,
+/// so no identity provider or mail server will ever use it.
+pub(crate) fn service_account_email(id: &str) -> String {
+    format!("service-account+{id}@oore.invalid")
+}
+
+/// `POST /v1/service-accounts` — create a service account (owner/admin).
+pub async fn create_service_account(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    Json(req): Json<CreateServiceAccountRequest>,
+) -> Result<(StatusCode, Json<CreateServiceAccountResponse>), (StatusCode, Json<ApiError>)> {
+    check_permission(&state.enforcer, &auth.0.role, "users", "write").await?;
+    auth.require_admin_or_above()?;
+
+    let name = req.name.trim();
+    if name.is_empty() || name.chars().count() > SERVICE_ACCOUNT_NAME_MAX {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            "invalid_name",
+            format!(
+                "Give the service account a name of 1 to {SERVICE_ACCOUNT_NAME_MAX} characters"
+            ),
+        ));
+    }
+    let role = req.role.as_str();
+    if !matches!(role, "admin" | "developer" | "qa_viewer") {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            "invalid_role",
+            "Role must be admin, developer, or qa_viewer",
+        ));
+    }
+    if role == "admin" {
+        auth.require_owner()?;
+    }
+
+    let pool = &state.db;
+    let taken: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM users WHERE kind = 'service' AND lower(display_name) = lower(?1)",
+    )
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| {
+        error!(error = %e, "failed to check service account name");
+        api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "store_error",
+            "Failed to create service account",
+        )
+    })?;
+    if taken > 0 {
+        return Err(api_err(
+            StatusCode::CONFLICT,
+            "service_account_exists",
+            format!("A service account named {name} already exists"),
+        ));
+    }
+
+    let id = Uuid::new_v4().to_string();
+    let now = now_unix();
+    sqlx::query(
+        "INSERT INTO users (id, email, oidc_subject, display_name, role, status, kind, invited_by, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, 'active', 'service', ?6, ?7, ?7)",
+    )
+    .bind(&id)
+    .bind(service_account_email(&id))
+    .bind(format!("service-account:{id}"))
+    .bind(name)
+    .bind(role)
+    .bind(&auth.0.user_id)
+    .bind(now)
+    .execute(pool)
+    .await
+    .map_err(|e| {
+        error!(error = %e, "failed to create service account");
+        api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "store_error",
+            "Failed to create service account",
+        )
+    })?;
+
+    let details = serde_json::json!({ "name": name, "role": role }).to_string();
+    let _ = write_audit_log(
+        pool,
+        Some(&auth.0.user_id),
+        "service_account_created",
+        "user",
+        Some(&id),
+        Some(&details),
+    )
+    .await;
+    info!(user_id = %id, role = %role, "service account created");
+
+    let user = fetch_user_by_id(&state, &id).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(CreateServiceAccountResponse { user }),
+    ))
 }
 
 /// `POST /v1/users/invite` — invite a user (owner/admin only).
@@ -254,6 +370,7 @@ pub async fn invite_user(
         role: role.to_string(),
         status: "invited".to_string(),
         avatar_url: None,
+        kind: UserKind::Person,
         created_at: now,
         updated_at: now,
     };
@@ -578,4 +695,286 @@ pub async fn re_enable_user(
     info!(user_id = %user_id, enabled_by = %auth.0.email, "user re-enabled");
     let user = fetch_user_by_id(&state, &user_id).await?;
     Ok(Json(ReEnableUserResponse { user }))
+}
+
+#[cfg(test)]
+mod service_account_tests {
+    use serde_json::{Value, json};
+    use sqlx::SqlitePool;
+
+    struct Daemon {
+        base: String,
+        owner: String,
+        developer: String,
+        pool: SqlitePool,
+        client: reqwest::Client,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Daemon {
+        async fn call(&self, method: &str, token: &str, path: &str, body: Value) -> (u16, Value) {
+            let url = format!("{}{path}", self.base);
+            let request = match method {
+                "GET" => self.client.get(url),
+                "POST" => self.client.post(url).json(&body),
+                "PATCH" => self.client.patch(url).json(&body),
+                "DELETE" => self.client.delete(url),
+                _ => unreachable!(),
+            };
+            let response = request.bearer_auth(token).send().await.unwrap();
+            let status = response.status().as_u16();
+            (status, response.json().await.unwrap_or(Value::Null))
+        }
+    }
+
+    async fn daemon() -> Daemon {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::SetupStore::connect(dir.path().join("data/oore.db"))
+            .await
+            .unwrap();
+        let pool = store.pool().clone();
+        for statement in [
+            "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
+             VALUES ('own', 'owner@example.com', 'own', 'owner', 0, 0), \
+                    ('dev', 'dev@example.com', 'dev', 'developer', 0, 0)",
+            "INSERT INTO projects (id, name, created_by, created_at, updated_at) \
+             VALUES ('p1', 'Kite', 'own', 0, 0), ('p2', 'Coin', 'own', 0, 0)",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+        let sessions = crate::session::SessionStore::new(pool.clone());
+        let owner = sessions.create_session("own", 3600).await.unwrap();
+        let developer = sessions.create_session("dev", 3600).await.unwrap();
+        let metrics = crate::observability::metrics_builder()
+            .build_recorder()
+            .handle();
+        let router = crate::build_router(store, vec![7u8; 32], metrics)
+            .await
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        Daemon {
+            base,
+            owner,
+            developer,
+            pool,
+            client: reqwest::Client::new(),
+            _dir: dir,
+        }
+    }
+
+    fn project_ids(list: &Value) -> Vec<String> {
+        let mut ids: Vec<String> = list["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["id"].as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    #[tokio::test]
+    async fn a_service_account_owns_tokens_that_act_as_it() {
+        let d = daemon().await;
+
+        // Only owners and admins make service accounts.
+        let (status, _) = d
+            .call(
+                "POST",
+                &d.developer,
+                "/v1/service-accounts",
+                json!({"name": "deploy-bot", "role": "developer"}),
+            )
+            .await;
+        assert_eq!(status, 403);
+
+        let (status, created) = d
+            .call(
+                "POST",
+                &d.owner,
+                "/v1/service-accounts",
+                json!({"name": "deploy-bot", "role": "developer"}),
+            )
+            .await;
+        assert_eq!(status, 201, "{created}");
+        let account = created["user"]["id"].as_str().unwrap().to_string();
+        assert_eq!(created["user"]["kind"], "service");
+        assert_eq!(created["user"]["display_name"], "deploy-bot");
+
+        // Names are unique among service accounts.
+        let (status, _) = d
+            .call(
+                "POST",
+                &d.owner,
+                "/v1/service-accounts",
+                json!({"name": "Deploy-Bot", "role": "qa_viewer"}),
+            )
+            .await;
+        assert_eq!(status, 409);
+
+        // Users can be listed by kind.
+        let (_, people) = d
+            .call("GET", &d.owner, "/v1/users?kind=person", json!({}))
+            .await;
+        assert_eq!(people["total"], 2);
+        let (_, services) = d
+            .call("GET", &d.owner, "/v1/users?kind=service", json!({}))
+            .await;
+        assert_eq!(services["total"], 1);
+        assert_eq!(services["users"][0]["id"], account.as_str());
+
+        // Give it one app.
+        sqlx::query(
+            "INSERT INTO project_members (id, project_id, user_id, role, created_by, created_at, updated_at) \
+             VALUES ('m1', 'p1', ?1, 'developer', 'own', 0, 0)",
+        )
+        .bind(&account)
+        .execute(&d.pool)
+        .await
+        .unwrap();
+
+        // Its token cannot outrank it.
+        let (status, _) = d
+            .call(
+                "POST",
+                &d.owner,
+                "/v1/api-tokens",
+                json!({"name": "ci", "role": "admin", "service_account_id": account}),
+            )
+            .await;
+        assert_eq!(status, 400);
+        // A developer cannot make tokens for it.
+        let (status, _) = d
+            .call(
+                "POST",
+                &d.developer,
+                "/v1/api-tokens",
+                json!({"name": "ci", "role": "developer", "service_account_id": account}),
+            )
+            .await;
+        assert_eq!(status, 403);
+
+        let (status, token) = d
+            .call(
+                "POST",
+                &d.owner,
+                "/v1/api-tokens",
+                json!({"name": "ci", "role": "developer", "service_account_id": account}),
+            )
+            .await;
+        assert_eq!(status, 200, "{token}");
+        let token = token["token"].as_str().unwrap().to_string();
+
+        // The token acts as the service account and sees only its app.
+        let (status, me) = d.call("GET", &token, "/v1/users/me", json!({})).await;
+        assert_eq!(status, 200, "{me}");
+        assert_eq!(me["user"]["id"], account.as_str());
+        assert_eq!(me["user"]["kind"], "service");
+        let (status, projects) = d.call("GET", &token, "/v1/projects", json!({})).await;
+        assert_eq!(status, 200, "{projects}");
+        assert_eq!(project_ids(&projects), vec!["p1".to_string()]);
+
+        // The token list says whose token it is and who made it.
+        let (_, tokens) = d.call("GET", &d.owner, "/v1/api-tokens", json!({})).await;
+        let listed = &tokens["tokens"][0];
+        assert_eq!(listed["service_account"], true);
+        assert_eq!(listed["created_by"], account.as_str());
+        assert_eq!(listed["created_by_email"], "deploy-bot");
+        assert_eq!(listed["issued_by_email"], "owner@example.com");
+
+        // The audit log names the account as a service account.
+        crate::store::write_audit_log(&d.pool, Some(&account), "test_action", "test", None, None)
+            .await
+            .unwrap();
+        let (_, log) = d.call("GET", &d.owner, "/v1/audit-logs", json!({})).await;
+        let entry = log["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["action"] == "test_action")
+            .unwrap_or_else(|| panic!("{log}"));
+        assert_eq!(entry["actor_kind"], "service");
+        assert_eq!(entry["actor_name"], "deploy-bot");
+
+        // Disabling the account stops its tokens at once.
+        let (status, _) = d
+            .call(
+                "DELETE",
+                &d.owner,
+                &format!("/v1/users/{account}"),
+                json!({}),
+            )
+            .await;
+        assert_eq!(status, 200);
+        let (status, _) = d.call("GET", &token, "/v1/users/me", json!({})).await;
+        assert_eq!(status, 401);
+        let (status, _) = d
+            .call(
+                "POST",
+                &d.owner,
+                "/v1/api-tokens",
+                json!({"name": "again", "role": "developer", "service_account_id": account}),
+            )
+            .await;
+        assert_eq!(status, 409);
+    }
+
+    #[tokio::test]
+    async fn a_service_account_cannot_sign_in() {
+        let d = daemon().await;
+        let (_, created) = d
+            .call(
+                "POST",
+                &d.owner,
+                "/v1/service-accounts",
+                json!({"name": "bot", "role": "qa_viewer"}),
+            )
+            .await;
+        let account = created["user"]["id"].as_str().unwrap().to_string();
+        assert!(
+            created["user"]["email"]
+                .as_str()
+                .unwrap()
+                .ends_with("@oore.invalid")
+        );
+
+        // Even a session row made behind the daemon's back is not honoured.
+        let sessions = crate::session::SessionStore::new(d.pool.clone());
+        let session = sessions.create_session(&account, 3600).await.unwrap();
+        let (status, _) = d.call("GET", &session, "/v1/users/me", json!({})).await;
+        assert_eq!(status, 401);
+
+        // Only the owner makes admin service accounts.
+        sqlx::query("UPDATE users SET role = 'admin' WHERE id = 'dev'")
+            .execute(&d.pool)
+            .await
+            .unwrap();
+        let (status, _) = d
+            .call(
+                "POST",
+                &d.developer,
+                "/v1/service-accounts",
+                json!({"name": "admin-bot", "role": "admin"}),
+            )
+            .await;
+        assert_eq!(status, 403);
+        let (status, _) = d
+            .call(
+                "POST",
+                &d.developer,
+                "/v1/service-accounts",
+                json!({"name": "dev-bot", "role": "developer"}),
+            )
+            .await;
+        assert_eq!(status, 201);
+    }
 }

@@ -100,6 +100,16 @@ pub(crate) struct TokenCreateArgs {
     #[arg(long = "ability", value_enum, value_name = "ABILITY")]
     abilities: Vec<TokenAbility>,
 
+    /// Make the token for this service account, by name or ID, so it acts
+    /// as the account rather than you. Owners and admins only.
+    #[arg(long = "service-account", value_name = "NAME_OR_ID")]
+    service_account: Option<String>,
+    /// Ask a person first: calls that need this ability wait until a person
+    /// approves them in Oore. Repeat for several. Gives the token the
+    /// ability too. Not for `read`.
+    #[arg(long = "ask-first", value_enum, value_name = "ABILITY")]
+    ask_first: Vec<TokenAbility>,
+
     #[command(flatten)]
     connection: ApiConnectionArgs,
 
@@ -181,14 +191,36 @@ fn create_body(args: &TokenCreateArgs, name: &str, now: i64) -> anyhow::Result<V
     if !apps.is_empty() {
         body["project_ids"] = json!(apps);
     }
-    if !args.abilities.is_empty() {
+    if args.ask_first.contains(&TokenAbility::Read) {
+        return Err(admin_api::UsageError(
+            "--ask-first read is not possible: reading never waits for a person".into(),
+        )
+        .into());
+    }
+    if !args.abilities.is_empty() || !args.ask_first.is_empty() {
+        // Without --ability the token reads and builds; asking first for an
+        // ability also gives it.
+        let chosen: Vec<TokenAbility> = if args.abilities.is_empty() {
+            vec![TokenAbility::Read, TokenAbility::Build]
+        } else {
+            args.abilities.clone()
+        };
         let mut abilities = Vec::new();
-        for ability in &args.abilities {
+        for ability in chosen.iter().chain(&args.ask_first) {
             if !abilities.contains(&ability.as_str()) {
                 abilities.push(ability.as_str());
             }
         }
         body["abilities"] = json!(abilities);
+    }
+    if !args.ask_first.is_empty() {
+        let mut gated = Vec::new();
+        for ability in &args.ask_first {
+            if !gated.contains(&ability.as_str()) {
+                gated.push(ability.as_str());
+            }
+        }
+        body["approval_abilities"] = json!(gated);
     }
     Ok(body)
 }
@@ -196,8 +228,16 @@ fn create_body(args: &TokenCreateArgs, name: &str, now: i64) -> anyhow::Result<V
 async fn create(args: TokenCreateArgs) -> anyhow::Result<()> {
     let name = args.name.trim();
     anyhow::ensure!(!name.is_empty(), "--name must not be empty");
-    let body = create_body(&args, name, now())?;
+    let mut body = create_body(&args, name, now())?;
     let api = Api::connect(&args.connection)?;
+    if let Some(account) = args
+        .service_account
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+    {
+        body["service_account_id"] = json!(resolve_service_account(&api, account).await?);
+    }
     let created = call(
         &api,
         reqwest::Method::POST,
@@ -224,6 +264,43 @@ async fn create(args: TokenCreateArgs) -> anyhow::Result<()> {
     // Only the token goes to stdout, so `$(oore token create ...)` captures it.
     println!("{}", token.token);
     Ok(())
+}
+
+/// The ID of the service account named `wanted` (or with that ID).
+async fn resolve_service_account(api: &Api, wanted: &str) -> anyhow::Result<String> {
+    let mut url = api_url(api, &["users"])?;
+    url.query_pairs_mut()
+        .append_pair("kind", "service")
+        .append_pair("limit", "100");
+    let listed = call(
+        api,
+        reqwest::Method::GET,
+        url,
+        None,
+        "service account lookup",
+    )
+    .await?;
+    let accounts = listed["users"].as_array().cloned().unwrap_or_default();
+    pick_service_account(&accounts, wanted).ok_or_else(|| {
+        admin_api::UsageError(format!(
+            "no service account named or with ID {wanted}; create one in Settings > Users"
+        ))
+        .into()
+    })
+}
+
+fn pick_service_account(accounts: &[Value], wanted: &str) -> Option<String> {
+    accounts
+        .iter()
+        .find(|a| a["id"].as_str() == Some(wanted))
+        .or_else(|| {
+            accounts.iter().find(|a| {
+                a["display_name"]
+                    .as_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(wanted))
+            })
+        })
+        .and_then(|a| a["id"].as_str().map(str::to_string))
 }
 
 async fn list(args: TokenListArgs) -> anyhow::Result<()> {
@@ -345,6 +422,8 @@ mod tests {
             expires: "never".into(),
             apps: apps.into_iter().map(str::to_string).collect(),
             abilities,
+            service_account: None,
+            ask_first: vec![],
             connection: ApiConnectionArgs::default(),
             json: false,
         };
@@ -365,11 +444,33 @@ mod tests {
         .unwrap();
         assert_eq!(narrow["project_ids"], json!(["proj_1"]));
         assert_eq!(narrow["abilities"], json!(["build", "release_operate"]));
+        let mut gated = args(vec![], vec![]);
+        gated.ask_first = vec![TokenAbility::ReleaseManage];
+        let gated = create_body(&gated, "agent", 0).unwrap();
+        assert_eq!(
+            gated["abilities"],
+            json!(["read", "build", "release_manage"])
+        );
+        assert_eq!(gated["approval_abilities"], json!(["release_manage"]));
+        let mut reading = args(vec![], vec![]);
+        reading.ask_first = vec![TokenAbility::Read];
+        assert!(create_body(&reading, "agent", 0).is_err());
         assert_eq!(
             access_label(&json!({ "abilities": ["read", "build"], "project_ids": ["a", "b"] })),
             "read, build on 2 apps"
         );
         assert_eq!(access_label(&json!({})), "role");
+
+        let accounts = [
+            json!({"id": "u1", "display_name": "deploy-bot"}),
+            json!({"id": "u2", "display_name": "release-agent"}),
+        ];
+        assert_eq!(
+            pick_service_account(&accounts, "Deploy-Bot").as_deref(),
+            Some("u1")
+        );
+        assert_eq!(pick_service_account(&accounts, "u2").as_deref(), Some("u2"));
+        assert_eq!(pick_service_account(&accounts, "nobody"), None);
     }
 
     #[test]

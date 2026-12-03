@@ -16,6 +16,8 @@ export type ApiTokenSort =
 
 export interface ApiTokensSearch {
   direction?: 'asc' | 'desc'
+  /** Open the create dialog for this service account. */
+  for?: string
   page?: number
   pageSize?: 20 | 50 | 100
   q?: string
@@ -36,7 +38,9 @@ export function parseApiTokensSearch(search: SearchInput): ApiTokensSearch {
   const q = searchString(search, 'q')?.trim() ?? ''
   const sort = searchChoice(search, 'sort', API_TOKEN_SORTS)
 
+  const serviceAccount = searchString(search, 'for')?.trim()
   return {
+    for: serviceAccount || undefined,
     q: q || undefined,
     sort,
     direction: searchString(search, 'direction') === 'asc' ? 'asc' : undefined,

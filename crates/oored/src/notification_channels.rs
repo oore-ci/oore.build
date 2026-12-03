@@ -139,6 +139,7 @@ const VALID_EVENTS: &[&str] = &[
     "release_failed",
     "qa_feedback",
     "signing_expiring",
+    "approval_requested",
 ];
 
 fn validate_events(events: &[String]) -> Result<(), (StatusCode, Json<ApiError>)> {
