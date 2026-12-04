@@ -90,7 +90,6 @@ export function DashboardViewAll(props: Pick<LinkProps, 'to' | 'search'>) {
       size="sm"
       className="-me-2"
       render={<Link {...props} />}
-      nativeButton={false}
     >
       View all
       <HugeiconsIcon icon={ChevronRightIcon} data-icon="inline-end" />

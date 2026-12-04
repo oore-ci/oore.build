@@ -253,7 +253,6 @@ export function ProjectSettingsForm({
                           type="button"
                           variant="outline"
                           render={<Link to="/settings/sources" />}
-                          nativeButton={false}
                         >
                           Connect source
                         </Button>

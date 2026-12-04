@@ -1,5 +1,9 @@
-import { mergeProps } from '@base-ui/react/merge-props'
-import { useRender } from '@base-ui/react/use-render'
+import {
+  mergeProps,
+  renderElement,
+  type RenderProp,
+} from '@ui-sdk/react/primitive'
+import type * as React from 'react'
 
 import { textVariants, type TextVariantProps } from '@/lib/recipes'
 import { cn } from '@/lib/utils'
@@ -10,13 +14,10 @@ export function Text({
   render,
   variant,
   ...props
-}: useRender.ComponentProps<'p'> & TextVariantProps) {
-  return useRender({
-    defaultTagName: 'p',
-    props: mergeProps<'p'>(
-      { className: cn(textVariants({ variant }), className) },
-      props,
-    ),
+}: React.ComponentProps<'p'> & { render?: RenderProp } & TextVariantProps) {
+  return renderElement(
+    'p',
+    mergeProps({ className: cn(textVariants({ variant }), className) }, props),
     render,
-  })
+  )
 }

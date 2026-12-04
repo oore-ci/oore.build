@@ -143,7 +143,6 @@ export default function SetupChecklist({
           <Button
             size="sm"
             render={<Link to="/projects/$projectId" params={{ projectId }} />}
-            nativeButton={false}
           >
             Continue
             <HugeiconsIcon icon={ArrowRight01Icon} />
@@ -250,7 +249,6 @@ function SetupAction({
                 search={{ tab: 'settings' }}
               />
             }
-            nativeButton={false}
           >
             Connect repository
           </Button>
@@ -276,7 +274,6 @@ function SetupAction({
                 search={{ run: '1' }}
               />
             }
-            nativeButton={false}
           >
             Run first build
           </Button>
@@ -293,7 +290,6 @@ function SetupAction({
             render={
               <Link to="/builds/$buildId" params={{ buildId: latestBuildId }} />
             }
-            nativeButton={false}
           >
             View build
           </Button>
@@ -305,7 +301,6 @@ function SetupAction({
           <Button
             size="sm"
             render={<Link to="/projects/$projectId" params={{ projectId }} />}
-            nativeButton={false}
           >
             <HugeiconsIcon icon={Download04Icon} />
             Install

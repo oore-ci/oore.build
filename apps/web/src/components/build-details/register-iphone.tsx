@@ -37,7 +37,6 @@ export function RegisterIphone({ pipelineId }: { pipelineId: string }) {
           variant="outline"
           className="w-full"
           render={<a href={registration.profile_url} />}
-          nativeButton={false}
         >
           Download the profile
         </Button>

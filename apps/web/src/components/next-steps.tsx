@@ -86,7 +86,6 @@ export function NextSteps({ projectId }: { projectId: string }) {
                         search={{ tab: 'settings' }}
                       />
                     }
-                    nativeButton={false}
                   >
                     {step.action}
                   </Button>

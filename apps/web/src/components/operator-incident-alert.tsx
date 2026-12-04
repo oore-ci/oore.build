@@ -76,7 +76,6 @@ export function OperatorIncidentAlert({
           {incident.occurrence_count === 1 ? 'time' : 'times'}.
         </span>
         <Button
-          nativeButton={false}
           render={<Link {...incidentLinkProps(incident)} onClick={onRead} />}
           size="sm"
           variant="outline"

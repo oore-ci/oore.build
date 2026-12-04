@@ -85,15 +85,13 @@ export const OidcIssuerUrlAutocomplete = React.forwardRef<
     <Combobox
       items={ISSUER_PRESETS.map((preset) => preset.value)}
       value={value}
-      inputValue={value}
-      onInputValueChange={onValueChange}
+      query={value}
+      onQueryChange={onValueChange}
       onValueChange={(next) => {
         const parsed = z.string().safeParse(next)
         if (parsed.success) onValueChange(parsed.data)
       }}
-      openOnInputClick
-      itemToStringValue={(item) => item}
-      filter={(item, query) => {
+      filter={({ value: item }, query) => {
         const preset = ISSUER_PRESETS_BY_VALUE.get(item)
         const q = query.trim().toLowerCase()
         if (!q) return true

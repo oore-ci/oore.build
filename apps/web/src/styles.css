@@ -1,3 +1,4 @@
+@import '@ui-sdk/core/layer.css';
 @import 'tailwindcss';
 @import 'tw-animate-css';
 @import 'shadcn/tailwind.css';
@@ -258,17 +259,17 @@
 
 @media (max-width: 639px), (pointer: coarse) {
   [data-button-size],
-  [data-slot='input'],
+  [data-slot='input']:not([data-input-group-control]),
   [data-slot='native-select'],
   [data-slot='select-trigger'],
   [data-slot='select-item'],
-  [data-slot='dropdown-menu-item'],
-  [data-slot='dropdown-menu-sub-trigger'],
-  [data-slot='dropdown-menu-checkbox-item'],
-  [data-slot='dropdown-menu-radio-item'],
+  [data-slot='menu-item'],
+  [data-slot='menu-sub-trigger'],
+  [data-slot='menu-checkbox-item'],
+  [data-slot='menu-radio-item'],
   [data-slot='command-item'],
-  [data-slot='collapsible-trigger'],
-  [data-slot='sidebar-menu-button'] {
+  [data-slot='collapsible-trigger']:not([data-sidebar='group-label']),
+  [data-sidebar='menu-button'] {
     min-height: 44px;
   }
 
@@ -282,19 +283,19 @@
    * of growing, so dense rows keep their rhythm.
    */
   [data-slot='checkbox']::after,
-  [data-slot='radio-group-item']::after,
+  [data-slot='radio']::after,
   [data-slot='switch']::after {
     inset: min(0px, calc((100% - 44px) / 2));
   }
 
-  [data-slot='tabs-trigger'],
-  [data-slot='toggle-group-item'],
+  [data-slot='tabs-tab'],
+  [data-slot='toggle-group'] [data-slot='toggle'],
   [data-slot='breadcrumb-link'] {
     position: relative;
   }
 
-  [data-slot='tabs-trigger']::before,
-  [data-slot='toggle-group-item']::before,
+  [data-slot='tabs-tab']::before,
+  [data-slot='toggle-group'] [data-slot='toggle']::before,
   [data-slot='breadcrumb-link']::before {
     content: '';
     position: absolute;

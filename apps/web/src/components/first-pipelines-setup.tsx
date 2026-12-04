@@ -89,7 +89,6 @@ export function FirstPipelinesSetup({ project }: { project: Project }) {
           params={{ projectId: project.id }}
         />
       }
-      nativeButton={false}
     >
       Set up another way
     </Button>
@@ -120,7 +119,6 @@ export function FirstPipelinesSetup({ project }: { project: Project }) {
                 params={{ projectId: project.id }}
               />
             }
-            nativeButton={false}
           >
             Add pipeline
           </Button>

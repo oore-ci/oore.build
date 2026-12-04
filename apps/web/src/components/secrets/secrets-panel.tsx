@@ -158,7 +158,6 @@ function OwnerScopeLink({ target }: { target: SecretTarget }) {
     <Button
       variant="ghost"
       size="xs"
-      nativeButton={false}
       render={
         target.scope === 'instance' ? (
           <Link to="/settings/secrets" />

@@ -35,7 +35,7 @@
 - Use TanStack Router file-based routing in `apps/web`.
 - Use TanStack Query for server state.
 - Use Zustand for shared client state.
-- Use shadcn with Base UI primitives.
+- Use shadcn with UI SDK primitives (`@ui-sdk/react`, style `ui-sdk-rhea`). Before changing a component, read `apps/web/node_modules/@ui-sdk/react/docs/llms.txt` and the component's page there. `apps/docs` stays on Base UI through Fumadocs.
 - Keep `apps/web/components.json` and `apps/docs/components.json` identical.
 - Use Hugeicons for authored icons.
 - Use the tokens from `apps/web/src/styles.css` for colors.

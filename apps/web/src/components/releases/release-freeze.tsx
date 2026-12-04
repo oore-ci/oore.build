@@ -123,7 +123,7 @@ function FreezeDialog({
               <Checkbox
                 id="freeze-every-app"
                 checked={everyApp}
-                onCheckedChange={(checked) => setEveryApp(checked)}
+                onCheckedChange={(checked) => setEveryApp(checked === true)}
               />
               <Label htmlFor="freeze-every-app">Freeze every app</Label>
             </Row>

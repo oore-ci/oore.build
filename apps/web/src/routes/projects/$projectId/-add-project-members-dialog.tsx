@@ -296,9 +296,9 @@ export function AddProjectMembersDialog({ projectId }: { projectId: string }) {
                 setSelected(value)
                 setFailures([])
               }}
-              inputValue={inputValue}
-              onInputValueChange={setInputValue}
-              itemToStringLabel={candidateLabel}
+              query={inputValue}
+              onQueryChange={setInputValue}
+              itemToLabel={candidateLabel}
               isItemEqualToValue={(item, value) => item.id === value.id}
             >
               <ComboboxChips ref={anchor} className="max-h-48 overflow-y-auto">
@@ -306,7 +306,7 @@ export function AddProjectMembersDialog({ projectId }: { projectId: string }) {
                   {(values: Array<ProjectMemberCandidate>) => (
                     <>
                       {values.map((user) => (
-                        <ComboboxChip key={user.id}>
+                        <ComboboxChip key={user.id} value={user}>
                           {user.display_name ?? user.email}
                         </ComboboxChip>
                       ))}

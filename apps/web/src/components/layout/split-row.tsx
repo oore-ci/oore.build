@@ -1,5 +1,9 @@
-import { mergeProps } from '@base-ui/react/merge-props'
-import { useRender } from '@base-ui/react/use-render'
+import {
+  mergeProps,
+  renderElement,
+  type RenderProp,
+} from '@ui-sdk/react/primitive'
+import type * as React from 'react'
 
 import { splitRowVariants } from '@/lib/recipes'
 import { cn } from '@/lib/utils'
@@ -9,13 +13,10 @@ export function SplitRow({
   className,
   render,
   ...props
-}: useRender.ComponentProps<'div'>) {
-  return useRender({
-    defaultTagName: 'div',
-    props: mergeProps<'div'>(
-      { className: cn(splitRowVariants(), className) },
-      props,
-    ),
+}: React.ComponentProps<'div'> & { render?: RenderProp }) {
+  return renderElement(
+    'div',
+    mergeProps({ className: cn(splitRowVariants(), className) }, props),
     render,
-  })
+  )
 }
