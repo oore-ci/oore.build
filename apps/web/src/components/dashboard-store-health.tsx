@@ -433,7 +433,6 @@ function AppCard({ app, anchor }: { app: StoreAppVitals; anchor?: string }) {
             <Button
               variant="outline"
               size="xs"
-              nativeButton={false}
               render={<Link to="/settings/secrets" hash="store-credentials" />}
             >
               Fix in Store credentials
@@ -441,7 +440,6 @@ function AppCard({ app, anchor }: { app: StoreAppVitals; anchor?: string }) {
             <Button
               variant="ghost"
               size="xs"
-              nativeButton={false}
               render={
                 <a
                   href={`https://docs.oore.build/${DOCS_PATH[app.store]}`}

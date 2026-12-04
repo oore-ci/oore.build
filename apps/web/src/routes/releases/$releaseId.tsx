@@ -85,12 +85,7 @@ function ReleaseRedirect() {
           <AlertDescription className="flex items-center justify-between gap-3">
             <span>This release could not be loaded.</span>
             <span className="flex gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                render={<Link to="/" />}
-                nativeButton={false}
-              >
+              <Button variant="outline" size="sm" render={<Link to="/" />}>
                 Home
               </Button>
               <Button

@@ -70,7 +70,6 @@ export function PipelineSigningSection({
         <Button
           size="sm"
           variant="ghost"
-          nativeButton={false}
           render={
             <Link
               to="/projects/$projectId"

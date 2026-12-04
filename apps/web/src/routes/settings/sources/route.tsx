@@ -32,7 +32,6 @@ function SourceSetupLayout() {
             variant="outline"
             size="sm"
             render={<Link to="/projects" search={{ openCreate: 1 }} />}
-            nativeButton={false}
           >
             Continue setup
           </Button>

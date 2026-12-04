@@ -59,7 +59,6 @@ export function DashboardGettingStarted({
       <Button
         onClick={() => updateProgress(scope, { projectDraft: { name: '' } })}
         render={<Link to="/settings/sources" />}
-        nativeButton={false}
       >
         <HugeiconsIcon icon={Link04Icon} data-icon="inline-start" />
         Connect GitHub or GitLab
@@ -70,10 +69,7 @@ export function DashboardGettingStarted({
       </Text>
     )
   ) : (
-    <Button
-      render={<Link to="/projects" search={{ openCreate: 1 }} />}
-      nativeButton={false}
-    >
+    <Button render={<Link to="/projects" search={{ openCreate: 1 }} />}>
       <HugeiconsIcon icon={Add01Icon} data-icon="inline-start" />
       Add your app
     </Button>
@@ -107,7 +103,6 @@ export function DashboardGettingStarted({
                   rel="noopener noreferrer"
                 />
               }
-              nativeButton={false}
             >
               Setup guide
             </Button>
@@ -126,7 +121,6 @@ export function DashboardGettingStarted({
               size="sm"
               className="-me-2"
               render={<Link to="/settings/runners" />}
-              nativeButton={false}
             >
               Runners
             </Button>
@@ -175,7 +169,6 @@ export function DashboardGettingStarted({
               render={
                 <a href={DEMO_URL} target="_blank" rel="noopener noreferrer" />
               }
-              nativeButton={false}
             >
               Open the demo
             </Button>

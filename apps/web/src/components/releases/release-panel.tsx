@@ -311,7 +311,6 @@ function StoreActionNotice({ release }: { release: Release }) {
                   <Button
                     size="sm"
                     variant="outline"
-                    nativeButton={false}
                     render={
                       <a href={refusal.href} target="_blank" rel="noreferrer" />
                     }
@@ -417,7 +416,6 @@ function RejectionNotice({ release }: { release: Release }) {
             <Button
               size="sm"
               variant="outline"
-              nativeButton={false}
               render={
                 <a
                   href={release.console_url}

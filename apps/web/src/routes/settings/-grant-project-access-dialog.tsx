@@ -200,7 +200,7 @@ export function GrantProjectAccessDialog({
                 setProjects(value)
                 setFailures([])
               }}
-              itemToStringLabel={(project: Project) => project.name}
+              itemToLabel={(project: Project) => project.name}
               isItemEqualToValue={(item, value) => item.id === value.id}
             >
               <ComboboxChips ref={anchor} className="max-h-48 overflow-y-auto">
@@ -208,7 +208,7 @@ export function GrantProjectAccessDialog({
                   {(values: Array<Project>) => (
                     <>
                       {values.map((project) => (
-                        <ComboboxChip key={project.id}>
+                        <ComboboxChip key={project.id} value={project}>
                           {project.name}
                         </ComboboxChip>
                       ))}

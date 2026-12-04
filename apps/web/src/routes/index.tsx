@@ -288,7 +288,6 @@ function IndexPage() {
                   rel="noopener noreferrer"
                 />
               }
-              nativeButton={false}
             >
               Setup guide
             </Button>

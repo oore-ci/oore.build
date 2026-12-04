@@ -63,7 +63,6 @@ export function AppOutputs({
                     search={{ install: artifact.id }}
                   />
                 }
-                nativeButton={false}
               >
                 <HugeiconsIcon icon={Download04Icon} />
                 Install

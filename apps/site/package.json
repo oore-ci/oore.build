@@ -10,10 +10,11 @@
     "lint": "oxlint --type-aware ."
   },
   "dependencies": {
-    "@base-ui/react": "^1.7.0",
     "@fontsource-variable/dm-sans": "^5.3.0",
     "@hugeicons/core-free-icons": "^4.3.0",
     "@hugeicons/react": "^1.1.10",
+    "@ui-sdk/core": "0.1.0-beta.24",
+    "@ui-sdk/react": "0.1.0-beta.24",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "react": "19.2.8",

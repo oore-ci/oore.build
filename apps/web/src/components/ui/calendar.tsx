@@ -238,7 +238,9 @@ function CalendarDayButton({
         defaultClassNames.day,
         className,
       )}
-      {...props}
+      // SAFETY: DayButton props are button props; its handlers type the
+      // target as HTMLButtonElement, which Button renders.
+      {...(props as React.ComponentProps<typeof Button>)}
     />
   )
 }

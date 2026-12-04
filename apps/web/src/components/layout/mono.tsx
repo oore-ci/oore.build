@@ -1,5 +1,9 @@
-import { mergeProps } from '@base-ui/react/merge-props'
-import { useRender } from '@base-ui/react/use-render'
+import {
+  mergeProps,
+  renderElement,
+  type RenderProp,
+} from '@ui-sdk/react/primitive'
+import type * as React from 'react'
 
 import { monoVariants, type MonoVariantProps } from '@/lib/recipes'
 import { cn } from '@/lib/utils'
@@ -10,13 +14,10 @@ export function Mono({
   render,
   size,
   ...props
-}: useRender.ComponentProps<'span'> & MonoVariantProps) {
-  return useRender({
-    defaultTagName: 'span',
-    props: mergeProps<'span'>(
-      { className: cn(monoVariants({ size }), className) },
-      props,
-    ),
+}: React.ComponentProps<'span'> & { render?: RenderProp } & MonoVariantProps) {
+  return renderElement(
+    'span',
+    mergeProps({ className: cn(monoVariants({ size }), className) }, props),
     render,
-  })
+  )
 }

@@ -1,7 +1,9 @@
 import * as React from 'react'
-import { mergeProps } from '@base-ui/react/merge-props'
-import { useRender } from '@base-ui/react/use-render'
-
+import {
+  mergeProps,
+  renderElement,
+  type RenderProp,
+} from '@ui-sdk/react/primitive'
 import { cn } from '@/lib/utils'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
@@ -47,20 +49,18 @@ function BreadcrumbLink({
   className,
   render,
   ...props
-}: useRender.ComponentProps<'a'>) {
-  return useRender({
-    defaultTagName: 'a',
-    props: mergeProps<'a'>(
+}: React.ComponentProps<'a'> & { render?: RenderProp }) {
+  return renderElement(
+    'a',
+    mergeProps(
+      { 'data-slot': 'breadcrumb-link' },
       {
         className: cn('transition-colors hover:text-foreground', className),
       },
       props,
     ),
     render,
-    state: {
-      slot: 'breadcrumb-link',
-    },
-  })
+  )
 }
 
 function BreadcrumbPage({ className, ...props }: React.ComponentProps<'span'>) {

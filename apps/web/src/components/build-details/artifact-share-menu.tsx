@@ -214,7 +214,7 @@ export default function ArtifactShareMenu({
             <Stack gap={4}>
               <Stack gap={2}>
                 <Label htmlFor="ttl-select">Expires after</Label>
-                <Select
+                <Select<string>
                   items={TTL_OPTIONS}
                   value={ttlSecs}
                   onValueChange={(value) => {
