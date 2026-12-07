@@ -255,16 +255,10 @@ function IntegrationsPage() {
             </Text>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button
-              variant="outline"
-              render={<Link to="/settings/general" />}
-              nativeButton={false}
-            >
+            <Button variant="outline" render={<Link to="/settings/general" />}>
               Open General settings
             </Button>
-            <Button render={<Link to="/projects" />} nativeButton={false}>
-              Go to apps
-            </Button>
+            <Button render={<Link to="/projects" />}>Go to apps</Button>
           </div>
         </section>
       ) : null}
@@ -400,11 +394,7 @@ function IntegrationsPage() {
                   </Stack>
                 </CardContent>
                 <CardFooter>
-                  <Button
-                    render={<Link to={provider.to} />}
-                    nativeButton={false}
-                    size="sm"
-                  >
+                  <Button render={<Link to={provider.to} />} size="sm">
                     <HugeiconsIcon
                       icon={Link04Icon}
                       data-icon="inline-start"

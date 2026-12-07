@@ -198,7 +198,6 @@ function ArtifactRow({
                 search={{ install: artifact.id }}
               />
             }
-            nativeButton={false}
             disabled={expired}
             aria-label={`Install ${artifact.name}`}
             title="Install"

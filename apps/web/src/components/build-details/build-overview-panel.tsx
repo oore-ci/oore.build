@@ -203,7 +203,6 @@ function AppsSection({
                       search={{ install: artifact.id }}
                     />
                   }
-                  nativeButton={false}
                 >
                   <HugeiconsIcon icon={Download04Icon} size={14} />
                   Install

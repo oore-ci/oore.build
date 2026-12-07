@@ -106,7 +106,6 @@ export default function OperatorArtifactInstallPage({
             resetScroll
           />
         }
-        nativeButton={false}
         className="hidden w-fit sm:inline-flex"
       >
         <HugeiconsIcon icon={ArrowLeft01Icon} />
@@ -207,7 +206,6 @@ export default function OperatorArtifactInstallPage({
                   resetScroll
                 />
               }
-              nativeButton={false}
               aria-label="Back to build"
               className="min-h-11 sm:hidden"
             >

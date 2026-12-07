@@ -407,7 +407,6 @@ function RunnersSettingsPage() {
             </code>
             <Button
               variant="outline"
-              nativeButton={false}
               render={
                 <a
                   href="https://docs.oore.build/operate/runners/direct"

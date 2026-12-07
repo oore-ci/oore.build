@@ -399,7 +399,6 @@ export function ProjectPipelinesTab({
             {canWritePipelines ? (
               <EmptyContent>
                 <Button
-                  nativeButton={false}
                   render={
                     <Link
                       to="/projects/$projectId/pipelines/new"
@@ -426,7 +425,6 @@ export function ProjectPipelinesTab({
             actions={
               canWritePipelines ? (
                 <Button
-                  nativeButton={false}
                   render={
                     <Link
                       to="/projects/$projectId/pipelines/new"

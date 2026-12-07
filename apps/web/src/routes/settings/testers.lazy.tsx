@@ -137,7 +137,7 @@ function GroupDialog({
                       id={id}
                       checked={members.has(user.id)}
                       onCheckedChange={(checked) =>
-                        toggle(user.id, user.email, checked)
+                        toggle(user.id, user.email, checked === true)
                       }
                     />
                     <Label

@@ -220,7 +220,7 @@ export function BuildDetailPage({
   const approveMutation = useBuildApprovalDecision('approve')
   const rejectMutation = useBuildApprovalDecision('reject')
   const [rejectOpen, setRejectOpen] = useState(false)
-  const [chosenTab, setActiveTab] = useState<string | number | null>(null)
+  const [chosenTab, setActiveTab] = useState<string | null>(null)
   const [logFocus, setLogFocus] = useState<LogFocusRequest | null>(null)
   const feedbackQuery = useBuildFeedback(buildId)
   const feedback = feedbackQuery.data?.feedback ?? NO_FEEDBACK
@@ -561,7 +561,6 @@ export function BuildDetailPage({
                 variant="outline"
                 size="sm"
                 render={<Link to="/builds" />}
-                nativeButton={false}
               >
                 Back to builds
               </Button>
@@ -749,7 +748,6 @@ export function BuildDetailPage({
                     search={{ install: installableApps[0].id }}
                   />
                 }
-                nativeButton={false}
               >
                 <HugeiconsIcon icon={Download04Icon} size={14} />
                 Install

@@ -401,12 +401,7 @@ function PipelineConfigAlert({
       </AlertDescription>
       {editLink ? (
         <AlertAction>
-          <Button
-            variant="outline"
-            size="sm"
-            render={editLink}
-            nativeButton={false}
-          >
+          <Button variant="outline" size="sm" render={editLink}>
             Edit
           </Button>
         </AlertAction>
@@ -1073,7 +1068,6 @@ function PipelineDetailPage() {
                   <Button
                     variant="outline"
                     size="sm"
-                    nativeButton={false}
                     render={
                       <Link
                         to="/projects/$projectId"

@@ -218,7 +218,7 @@ export default function CreateProjectDialog({
         onOpenChange={handleOpenChange}
       >
         <DrawerContent
-          initialFocus={titleRef}
+          initialFocus={() => titleRef.current}
           className="data-[swipe-axis=x]:[--drawer-content-width:calc(100%-1rem)] data-[swipe-axis=x]:sm:[--drawer-content-width:30rem]"
         >
           <DrawerHeader>
@@ -344,7 +344,6 @@ export default function CreateProjectDialog({
                               type="button"
                               variant="outline"
                               render={<Link to="/settings/sources" />}
-                              nativeButton={false}
                               onClick={() =>
                                 updateProgress(scope, {
                                   projectDraft: form.getValues(),

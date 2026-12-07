@@ -40,23 +40,23 @@ export default function QaProjectPicker({
   return (
     <Combobox
       items={projects}
-      filter={null}
+      filter={false}
       value={project}
       open={open}
       onOpenChange={onOpenChange}
       onValueChange={(nextProject) => {
         if (nextProject) onProjectChange(nextProject.id)
       }}
-      onInputValueChange={(value, details) => {
+      onQueryChange={(value, details) => {
         if (
           details.reason === 'input-change' ||
-          details.reason === 'input-clear'
+          details.reason === 'clear-press'
         ) {
           onSearchProjects(value)
         }
       }}
       isItemEqualToValue={(item, value) => item.id === value.id}
-      itemToStringLabel={(item) => item.name}
+      itemToLabel={(item) => item.name}
     >
       <ComboboxTrigger
         ref={triggerRef}

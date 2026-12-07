@@ -77,7 +77,6 @@ function ViewAllLink({
           search={{ tab }}
         />
       }
-      nativeButton={false}
     >
       View all
     </Button>
@@ -183,7 +182,6 @@ function LatestApps({
                   aria-label={`Install ${projectName} for ${label}`}
                 />
               }
-              nativeButton={false}
             >
               <HugeiconsIcon icon={Download04Icon} data-icon="inline-start" />
               Install

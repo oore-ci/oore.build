@@ -119,13 +119,13 @@ export function ProjectFilter({
       items={options}
       value={selectedOption}
       disabled={projectsQuery.isLoading}
-      filter={null}
+      filter={false}
       isItemEqualToValue={(item, value) => item.id === value.id}
-      itemToStringLabel={(item) => item.name}
-      onInputValueChange={(value, details) => {
+      itemToLabel={(item) => item.name}
+      onQueryChange={(value, details) => {
         if (
           details.reason === 'input-change' ||
-          details.reason === 'input-clear'
+          details.reason === 'clear-press'
         ) {
           updateSearch(value)
         }
@@ -233,13 +233,13 @@ export function PipelineFilter({
       items={options}
       value={selectedOption}
       disabled={!scopeProjectId || pipelinesQuery.isLoading}
-      filter={null}
+      filter={false}
       isItemEqualToValue={(item, value) => item.id === value.id}
-      itemToStringLabel={(item) => item.name}
-      onInputValueChange={(value, details) => {
+      itemToLabel={(item) => item.name}
+      onQueryChange={(value, details) => {
         if (
           details.reason === 'input-change' ||
-          details.reason === 'input-clear'
+          details.reason === 'clear-press'
         ) {
           updateSearch(value)
         }
@@ -393,13 +393,13 @@ function ValueFilter({
     <Combobox
       items={options}
       value={selected}
-      filter={null}
+      filter={false}
       isItemEqualToValue={(item, other) => item.id === other.id}
-      itemToStringLabel={(item) => item.name}
-      onInputValueChange={(next, details) => {
+      itemToLabel={(item) => item.name}
+      onQueryChange={(next, details) => {
         if (
           details.reason === 'input-change' ||
-          details.reason === 'input-clear'
+          details.reason === 'clear-press'
         ) {
           setTyped(next)
           onSearch?.(next.trim())
