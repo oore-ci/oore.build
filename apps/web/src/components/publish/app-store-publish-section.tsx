@@ -713,7 +713,6 @@ export function AppStorePublishSection({
       <Button
         variant="outline"
         size="sm"
-        nativeButton={false}
         render={
           <Link
             to="/projects/$projectId/pipelines/$pipelineId"
@@ -770,7 +769,6 @@ export function AppStorePublishSection({
               <Button
                 variant="outline"
                 size="sm"
-                nativeButton={false}
                 render={
                   <a href={item.console_url} target="_blank" rel="noreferrer" />
                 }

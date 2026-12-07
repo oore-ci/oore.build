@@ -170,10 +170,7 @@ function NotificationsPage() {
       <PageHeader
         title="Notifications"
         actions={
-          <Button
-            render={<Link to="/settings/notifications/new" />}
-            nativeButton={false}
-          >
+          <Button render={<Link to="/settings/notifications/new" />}>
             <HugeiconsIcon icon={Add01Icon} />
             Add channel
           </Button>
@@ -211,10 +208,7 @@ function NotificationsPage() {
             </EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
-            <Button
-              render={<Link to="/settings/notifications/new" />}
-              nativeButton={false}
-            >
+            <Button render={<Link to="/settings/notifications/new" />}>
               <HugeiconsIcon icon={Add01Icon} />
               Add channel
             </Button>

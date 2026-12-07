@@ -47,7 +47,7 @@ export function BuildsEmptyState({
         </EmptyHeader>
         <EmptyContent>
           {capabilities.writeProjects ? (
-            <Button render={<Link to="/projects" />} nativeButton={false}>
+            <Button render={<Link to="/projects" />}>
               Set up an app
               <HugeiconsIcon icon={ArrowRight01Icon} data-icon="inline-end" />
             </Button>

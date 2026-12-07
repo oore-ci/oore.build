@@ -972,7 +972,6 @@ export function GooglePlayPublishSection({
       <Button
         variant="outline"
         size="sm"
-        nativeButton={false}
         render={
           <Link
             to="/projects/$projectId/pipelines/$pipelineId"

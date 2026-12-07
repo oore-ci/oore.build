@@ -56,7 +56,6 @@ export default function InstanceSwitcher() {
         <SidebarMenuItem>
           <DropdownMenu>
             <DropdownMenuTrigger
-              openOnHover
               render={
                 <SidebarMenuButton
                   size="lg"

@@ -344,7 +344,6 @@ function ProjectDetailPage() {
                 variant="outline"
                 size="sm"
                 render={<Link to="/projects" />}
-                nativeButton={false}
               >
                 Back to apps
               </Button>
@@ -460,7 +459,6 @@ function ProjectDetailPage() {
     <Button onClick={() => setTab('settings')}>Connect repository</Button>
   ) : projectHasSource && pipelineCount === 0 && canWritePipelines ? (
     <Button
-      nativeButton={false}
       render={
         <Link to="/projects/$projectId/pipelines/new" params={{ projectId }} />
       }

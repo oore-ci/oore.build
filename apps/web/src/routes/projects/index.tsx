@@ -240,7 +240,6 @@ function ProjectsListPage() {
                       onClick={() =>
                         updateProgress(scope, { projectDraft: { name: '' } })
                       }
-                      nativeButton={false}
                     >
                       <HugeiconsIcon icon={Link04Icon} />
                       Connect source

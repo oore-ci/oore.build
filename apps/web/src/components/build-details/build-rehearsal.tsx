@@ -76,7 +76,6 @@ function CheckRow({ item }: { item: StoreReadinessItem }) {
         <Button
           variant="outline"
           size="xs"
-          nativeButton={false}
           render={
             <a href={item.console_url} target="_blank" rel="noreferrer" />
           }

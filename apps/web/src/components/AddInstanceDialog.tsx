@@ -229,7 +229,6 @@ export default function AddInstanceDialog({
                         rel="noopener noreferrer"
                       />
                     }
-                    nativeButton={false}
                   >
                     Sign in to server
                     <HugeiconsIcon

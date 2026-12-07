@@ -49,11 +49,7 @@ export function NotFoundState({
         <EmptyDescription>{description}</EmptyDescription>
       </EmptyHeader>
       <EmptyContent>
-        <Button
-          variant="outline"
-          render={<Link to={backTo} />}
-          nativeButton={false}
-        >
+        <Button variant="outline" render={<Link to={backTo} />}>
           <HugeiconsIcon icon={backTo === '/' ? Home01Icon : ArrowLeft02Icon} />
           {backLabel}
         </Button>

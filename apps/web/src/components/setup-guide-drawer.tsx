@@ -196,7 +196,7 @@ function TargetLink({
     />
   )
   return (
-    <Button size="sm" variant="outline" nativeButton={false} render={link}>
+    <Button size="sm" variant="outline" render={link}>
       {target.label}
     </Button>
   )
@@ -322,7 +322,6 @@ export function SetupGuideDrawer({
                   <Row>
                     <Button
                       size="sm"
-                      nativeButton={false}
                       render={
                         <Link
                           to="/projects/$projectId"

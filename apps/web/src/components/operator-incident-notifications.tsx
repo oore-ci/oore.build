@@ -113,7 +113,7 @@ export function OperatorIncidentNotifications() {
           <DropdownMenuLabel>For you</DropdownMenuLabel>
           {inboxQuery.isError ? (
             <DropdownMenuItem
-              closeOnClick={false}
+              closeOnSelect={false}
               onClick={() => void inboxQuery.refetch()}
               className="text-xs text-destructive"
             >

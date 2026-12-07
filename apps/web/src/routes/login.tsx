@@ -589,7 +589,9 @@ function LoginPage() {
               <RadioGroup
                 aria-label="Saved instances"
                 value={activeInstanceId ?? ''}
-                onValueChange={setActiveInstance}
+                onValueChange={(id) => {
+                  if (id) setActiveInstance(id)
+                }}
               >
                 {instanceList.map((inst) => {
                   const isActive = inst.id === activeInstanceId

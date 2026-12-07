@@ -220,19 +220,11 @@ function CompleteStep() {
               <div className="space-y-4">
                 <Separator />
                 {isOidcMode ? (
-                  <Button
-                    render={<Link to="/login" />}
-                    nativeButton={false}
-                    className="w-full"
-                  >
+                  <Button render={<Link to="/login" />} className="w-full">
                     Sign in to Oore
                   </Button>
                 ) : (
-                  <Button
-                    render={<Link to="/" />}
-                    nativeButton={false}
-                    className="w-full"
-                  >
+                  <Button render={<Link to="/" />} className="w-full">
                     Build your first app
                   </Button>
                 )}

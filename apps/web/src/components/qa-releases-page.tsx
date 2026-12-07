@@ -204,7 +204,6 @@ function CurrentRelease({
                     resetScroll
                   />
                 }
-                nativeButton={false}
                 size="icon"
                 className="min-w-11 sm:hidden"
                 aria-label={`Android${platforms.android.file_size != null ? ` ${formatFileSize(platforms.android.file_size)}` : ''}`}
@@ -225,7 +224,6 @@ function CurrentRelease({
                     resetScroll
                   />
                 }
-                nativeButton={false}
                 className="hidden sm:inline-flex"
                 variant={
                   preferredArtifact?.artifact_type === 'apk'
@@ -260,7 +258,6 @@ function CurrentRelease({
                     resetScroll
                   />
                 }
-                nativeButton={false}
                 size="icon"
                 className="min-w-11 sm:hidden"
                 aria-label={`iOS${platforms.ios.file_size != null ? ` ${formatFileSize(platforms.ios.file_size)}` : ''}`}
@@ -281,7 +278,6 @@ function CurrentRelease({
                     resetScroll
                   />
                 }
-                nativeButton={false}
                 className="hidden sm:inline-flex"
                 variant={
                   preferredArtifact?.artifact_type === 'ipa'
@@ -326,7 +322,6 @@ function CurrentRelease({
                 resetScroll
               />
             }
-            nativeButton={false}
             variant="ghost"
             className="ml-auto"
           >
@@ -641,7 +636,6 @@ function ReleaseWorkspace({
                 resetScroll
               />
             }
-            nativeButton={false}
             variant="outline"
           >
             View build

@@ -868,7 +868,7 @@ export default function TriggerBuildDrawer({
                       <FormLabel>App</FormLabel>
                       <Combobox
                         items={projects}
-                        filter={null}
+                        filter={false}
                         value={
                           projects.find(
                             (project) => project.id === field.value,
@@ -888,10 +888,10 @@ export default function TriggerBuildDrawer({
                             })
                           }
                         }}
-                        onInputValueChange={(value, details) => {
+                        onQueryChange={(value, details) => {
                           if (
                             details.reason === 'input-change' ||
-                            details.reason === 'input-clear'
+                            details.reason === 'clear-press'
                           ) {
                             updateProjectSearch(value)
                           }
@@ -899,12 +899,14 @@ export default function TriggerBuildDrawer({
                         isItemEqualToValue={(item, value) =>
                           item.id === value.id
                         }
-                        itemToStringLabel={(project) => project.name}
+                        itemToLabel={(project) => project.name}
                       >
                         <FormControl>
                           <ComboboxInput
                             className="w-full"
-                            disabled={projectsQuery.isLoading}
+                            // A search refetch must not disable the input mid-typing:
+                            // that blurs it and closes the list.
+                            disabled={projectsQuery.isLoading && !projectSearch}
                             placeholder={
                               projectsQuery.isLoading
                                 ? 'Loading apps...'
@@ -959,7 +961,7 @@ export default function TriggerBuildDrawer({
                       <FormLabel>Pipeline</FormLabel>
                       <Combobox
                         items={pipelines}
-                        filter={null}
+                        filter={false}
                         value={selectedPipeline ?? null}
                         onValueChange={(pipeline) => {
                           field.onChange(pipeline?.id ?? '')
@@ -969,20 +971,23 @@ export default function TriggerBuildDrawer({
                             { shouldDirty: false },
                           )
                         }}
-                        onInputValueChange={(value, details) => {
+                        onQueryChange={(value, details) => {
                           if (
                             details.reason === 'input-change' ||
-                            details.reason === 'input-clear'
+                            details.reason === 'clear-press'
                           ) {
                             updatePipelineSearch(value)
                           }
                         }}
-                        itemToStringLabel={(pipeline) => pipeline.name}
+                        itemToLabel={(pipeline) => pipeline.name}
                       >
                         <FormControl>
                           <ComboboxInput
                             className="w-full"
-                            disabled={!projectId || pipelinesQuery.isLoading}
+                            disabled={
+                              !projectId ||
+                              (pipelinesQuery.isLoading && !pipelineSearch)
+                            }
                             placeholder={
                               projectId
                                 ? pipelinesQuery.isLoading
@@ -1035,17 +1040,21 @@ export default function TriggerBuildDrawer({
                     <FormLabel>Branch</FormLabel>
                     <Combobox
                       items={branchItems}
-                      inputValue={field.value ?? ''}
+                      query={field.value ?? ''}
                       value={
                         branchItems.includes(field.value ?? '')
                           ? field.value
                           : null
                       }
-                      onInputValueChange={(value, details) => {
+                      onQueryChange={(value, details) => {
                         // Closing without a pick resets the input to the
                         // selected item, which a typed branch is not. That
                         // reset is not a user edit; keep what was typed.
-                        if (details.event.type === 'base-ui') return
+                        if (
+                          details.reason !== 'input-change' &&
+                          details.reason !== 'clear-press'
+                        )
+                          return
                         field.onChange(value)
                       }}
                       onValueChange={(value) => {

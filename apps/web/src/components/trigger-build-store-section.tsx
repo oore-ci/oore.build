@@ -173,7 +173,6 @@ export function StoreReadinessChecklist({
                 <Button
                   variant="outline"
                   size="xs"
-                  nativeButton={false}
                   render={
                     <a
                       href={item.console_url}
