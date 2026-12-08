@@ -336,10 +336,13 @@ Publish settings for that store:
   come from them.
 - **App Store Connect** (`app_store` or `testflight`): the file's destination,
   groups, `submit_for_review` and `phased_release` replace the settings' own.
-  The App Store Connect API key comes from the pipeline's iOS signing
-  settings, which must export App Store IPAs, and App Store Connect publishing
-  must be on. The export compliance answer still comes from the settings, and
-  release notes from the app version.
+  The App Store Connect API key comes from the app's App Store Connect
+  connection under **Stores** (or the pipeline's own key with **Upload with
+  this pipeline's signing key**). The build must export App Store IPAs: the workflow's
+  `signing.ios` identity holds App Store profiles, or the pipeline's iOS
+  signing exports for the App Store. App Store Connect publishing on the
+  pipeline is optional; when it is on, the export compliance answer comes from
+  it. Release notes come from the app version.
 
 Stores the file does not name, version 1 files and files without `publish`
 keep the pipeline's Publish settings exactly. Turning a workflow's

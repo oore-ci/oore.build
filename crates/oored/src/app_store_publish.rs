@@ -35,6 +35,7 @@ use crate::releases::{
     self, BoxFuture, NewRelease, Promoted, PromotionRefused, PromotionTarget, ReleaseActor,
     ReleaseChange, ReleaseDeps, ReleaseError, ReleaseStoreClient, StoreChange,
 };
+use crate::signing_identities::JobAppStore;
 use crate::store::write_audit_log;
 use crate::store_readiness;
 use crate::util::{api_err, now_unix};
@@ -284,6 +285,19 @@ async fn load_signing_key_row_as(
     .await
 }
 
+/// Whether the pipeline's app holds an iOS identity with App Store profiles.
+async fn app_has_app_store_identity(pool: &SqlitePool, pipeline_id: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM project_signing_identities i \
+         JOIN pipelines p ON p.project_id = i.project_id \
+         WHERE p.id = ?1 AND i.kind = 'ios_distribution' \
+           AND json_extract(i.summary, '$.export_method') = 'app_store')",
+    )
+    .bind(pipeline_id)
+    .fetch_one(pool)
+    .await
+}
+
 fn decrypt_credentials(
     row: &SigningKeyRow,
     encryption_key: &[u8],
@@ -402,21 +416,27 @@ pub async fn update_pipeline_app_store_publish(
         )
         .await
         .map_err(store_error)?;
-        let Some(signing) = signing.filter(|row| row.enabled != 0) else {
+        let pipeline_exports = signing.as_ref().is_some_and(|row| {
+            row.enabled != 0
+                && IosExportMethod::from_stored(&row.export_method) == IosExportMethod::AppStore
+        });
+        // Workflows can sign with an App Store identity from the app's
+        // signing library while the pipeline's own iOS signing stays ad hoc.
+        if !pipeline_exports
+            && !app_has_app_store_identity(&state.db, &pipeline_id)
+                .await
+                .map_err(store_error)?
+        {
             return Err(api_err(
                 StatusCode::BAD_REQUEST,
                 "invalid_publish_config",
-                "Turn on iOS signing for this pipeline before publishing to App Store Connect",
-            ));
-        };
-        if IosExportMethod::from_stored(&signing.export_method) != IosExportMethod::AppStore {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
-                "invalid_publish_config",
-                "Set the iOS export method to App Store before publishing to App Store Connect",
+                "Sign iOS builds with App Store profiles before publishing to App Store Connect: set the pipeline's iOS export method to App Store, or add an App Store identity to the app's signing library for a workflow to use",
             ));
         }
-        if signing.api_private_key_encrypted.is_none() {
+        if signing
+            .as_ref()
+            .is_none_or(|row| row.api_private_key_encrypted.is_none())
+        {
             return Err(api_err(
                 StatusCode::BAD_REQUEST,
                 "invalid_publish_config",
@@ -481,28 +501,63 @@ pub async fn update_pipeline_app_store_publish(
     ))
 }
 
+/// The App Store settings a build uploads with, or `None` when it should not
+/// upload: publishing is off and its file names no App Store upload, or the
+/// build does not export for the App Store. A workflow that signs iOS with a
+/// library identity exports with that identity's method; other builds follow
+/// the pipeline's iOS signing settings.
+async fn job_config(
+    pool: &SqlitePool,
+    pipeline_id: &str,
+    job: JobAppStore,
+) -> anyhow::Result<Option<(AppStorePublishConfig, Option<SigningKeyRow>)>> {
+    let config = match load_config(pool, pipeline_id).await? {
+        Some((config, _)) if config.enabled => config,
+        // A file that names its upload turns it on; fields it leaves out
+        // keep the saved settings, or their defaults.
+        Some((config, _)) if job.file_upload => AppStorePublishConfig {
+            enabled: true,
+            ..config
+        },
+        None if job.file_upload => AppStorePublishConfig {
+            enabled: true,
+            ..AppStorePublishConfig::default()
+        },
+        _ => return Ok(None),
+    };
+    let signing = load_signing_key_row(pool, pipeline_id).await?;
+    let app_store_export = match job.identity_export {
+        Some(export_method) => export_method == Some(IosExportMethod::AppStore),
+        None => signing.as_ref().is_some_and(|signing| {
+            signing.enabled != 0
+                && IosExportMethod::from_stored(&signing.export_method) == IosExportMethod::AppStore
+        }),
+    };
+    Ok(app_store_export.then_some((config, signing)))
+}
+
 /// The App Store part of the runner's publish plan, or `None` when the job
 /// should not upload. Credentials are only released for App Store exports.
+/// They come from the app's App Store Connect connection, unless the
+/// pipeline uploads with its signing key.
 pub(crate) async fn runner_plan(
     pool: &SqlitePool,
     encryption_key: &[u8],
     pipeline_id: &str,
+    job: JobAppStore,
 ) -> anyhow::Result<Option<RunnerAppStorePublishPlan>> {
-    let Some((config, _)) = load_config(pool, pipeline_id).await? else {
+    let Some((config, signing)) = job_config(pool, pipeline_id, job).await? else {
         return Ok(None);
     };
-    if !config.enabled {
-        return Ok(None);
-    }
-    let Some(signing) = load_signing_key_row(pool, pipeline_id).await? else {
-        return Ok(None);
+    let credentials = match &signing {
+        Some(signing) => decrypt_credentials(signing, encryption_key)?,
+        None => None,
     };
-    if signing.enabled == 0
-        || IosExportMethod::from_stored(&signing.export_method) != IosExportMethod::AppStore
-    {
-        return Ok(None);
-    }
-    let Some(credentials) = decrypt_credentials(&signing, encryption_key)? else {
+    let Some(credentials) = credentials else {
+        // The file's upload then fails its publish step, saying what to set up.
+        if job.file_upload {
+            return Ok(None);
+        }
         anyhow::bail!(
             "App Store publishing is on but the pipeline has no App Store Connect API key"
         );
@@ -517,24 +572,15 @@ pub(crate) async fn runner_plan(
     }))
 }
 
-/// Whether builds of this pipeline upload to App Store Connect: publishing is
-/// on and the pipeline signs App Store exports.
+/// Whether a build uploads to App Store Connect: publishing is on for it and
+/// it exports for the App Store.
 pub(crate) async fn publishing_enabled(
     pool: &SqlitePool,
     pipeline_id: &str,
+    job_id: &str,
 ) -> anyhow::Result<bool> {
-    let enabled = load_config(pool, pipeline_id)
-        .await?
-        .is_some_and(|(config, _)| config.enabled);
-    if !enabled {
-        return Ok(false);
-    }
-    Ok(load_signing_key_row(pool, pipeline_id)
-        .await?
-        .is_some_and(|signing| {
-            signing.enabled != 0
-                && IosExportMethod::from_stored(&signing.export_method) == IosExportMethod::AppStore
-        }))
+    let job = crate::signing_identities::job_app_store(pool, job_id).await?;
+    Ok(job_config(pool, pipeline_id, job).await?.is_some())
 }
 
 // ── Upload outcome ──────────────────────────────────────────────
