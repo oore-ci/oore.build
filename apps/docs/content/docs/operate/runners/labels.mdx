@@ -23,7 +23,8 @@ Label rules, the detected labels, and the disk-space thresholds are listed in
 
 Open **Settings > Runners**. The **Labels** column shows each runner's labels.
 Every runner reports detected labels such as `macos`, `macos-15`, `xcode-16`,
-and `arm64`. They update on the next heartbeat after a macOS or Xcode upgrade.
+and `arm64`. [Linux runners](/operate/runners/linux) report `linux`, their
+distribution such as `ubuntu` and `ubuntu-24`, and their CPU. They update on the next heartbeat after a macOS or Xcode upgrade.
 
 If the detected labels already tell your runners apart, skip to step 3.
 
@@ -49,7 +50,9 @@ To label a runner when you register it by hand, pass `--label` to
    the labels that connected runners report.
 3. Select **Save changes**.
 
-An empty field means `macos`.
+An empty field means `macos`. Enter `linux` to build an Android-only pipeline
+on a Linux runner. A pipeline that builds iOS or macOS, or uses
+`isolation: vm`, always needs a Mac.
 
 If the repository has a `.oore.yaml` with `runs_on`, set the same labels in
 both places. The scheduler reads only the pipeline's labels. The runner checks

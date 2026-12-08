@@ -15,7 +15,7 @@ oore runner uninstall-service
 oore runner list [--json]
 ```
 
-To add a build Mac, install the Runner profile instead. See [Add a Direct macOS runner](/operate/runners/direct).
+To add a build Mac, install the Runner profile instead. See [Add a Direct macOS runner](/operate/runners/direct). To add a Linux machine for Android builds, see [Add a Linux runner](/operate/runners/linux).
 
 ## `oore runner list`
 
@@ -57,7 +57,9 @@ Run `oore runner register` first.
 
 ## `oore runner install-service`
 
-Installs and starts a registered runner as a boot-time macOS service.
+Installs and starts a registered runner as a boot-time service: a launchd service on macOS, and the systemd unit `oore-runner.service` on Linux.
+
+On Linux, run it as the build account, not with `sudo`. It asks for `sudo` to install the unit, and the unit keeps the `PATH`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `JAVA_HOME`, `GRADLE_USER_HOME`, `PUB_CACHE`, `FLUTTER_ROOT` and `XDG_CACHE_HOME` of the shell it ran in. `--managed-local` is macOS only.
 
 | Option            | Purpose                                                                                     |
 | ----------------- | ------------------------------------------------------------------------------------------- |
@@ -77,7 +79,7 @@ Other installations refuse it. If the runner service or its config does not matc
 
 ## `oore runner uninstall-service`
 
-Stops and removes the macOS runner service that `install-service` created.
+Stops and removes the runner service that `install-service` created. On Linux, the runner's registration and caches are kept.
 
 A profile installation refuses this command. Run `oore uninstall` to remove the whole role.
 

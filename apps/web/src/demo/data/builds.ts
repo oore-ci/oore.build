@@ -354,7 +354,7 @@ export const demoBuilds: Array<Build> = [
     commit_sha: 'c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2',
     branch: 'develop',
     config_snapshot: {},
-    runner_id: RUNNER_IDS.macMini,
+    runner_id: RUNNER_IDS.linuxBuilder,
     step_results: [
       {
         name: 'flutter pub get',
@@ -527,7 +527,7 @@ export const demoBuilds: Array<Build> = [
     commit_sha: 'f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5',
     branch: 'develop',
     config_snapshot: {},
-    runner_id: RUNNER_IDS.macMini,
+    runner_id: RUNNER_IDS.linuxBuilder,
     step_results: [
       {
         name: 'flutter pub get',
@@ -666,7 +666,7 @@ export const demoBuilds: Array<Build> = [
     commit_sha: 'd0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9',
     branch: 'develop',
     config_snapshot: {},
-    runner_id: RUNNER_IDS.macMini,
+    runner_id: RUNNER_IDS.linuxBuilder,
     exit_code: 0,
     queued_at: ago(115200),
     started_at: ago(115140),

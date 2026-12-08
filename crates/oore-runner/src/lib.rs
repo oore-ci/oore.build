@@ -350,13 +350,54 @@ pub fn runner_version_for_executable(executable: &Path) -> String {
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
 }
 
+/// The Linux distribution from `/etc/os-release`: its id (such as `ubuntu`),
+/// version (such as `24.04`) and the name people know it by.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct LinuxRelease {
+    id: String,
+    version: String,
+    pretty_name: String,
+}
+
+fn parse_os_release(text: &str) -> LinuxRelease {
+    let mut release = LinuxRelease::default();
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .to_string();
+        match key.trim() {
+            "ID" => release.id = value,
+            "VERSION_ID" => release.version = value,
+            "PRETTY_NAME" => release.pretty_name = value,
+            _ => {}
+        }
+    }
+    release
+}
+
+fn linux_release() -> LinuxRelease {
+    ["/etc/os-release", "/usr/lib/os-release"]
+        .into_iter()
+        .find_map(|path| fs::read_to_string(path).ok())
+        .map(|text| parse_os_release(&text))
+        .unwrap_or_default()
+}
+
 pub async fn detect_capabilities() -> serde_json::Value {
-    let os_version = std::process::Command::new("sw_vers")
-        .arg("-productVersion")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map_or_default(|s| s.trim().to_string());
+    let linux = (std::env::consts::OS == "linux").then(linux_release);
+    let os_version = match &linux {
+        Some(release) => release.version.clone(),
+        None => std::process::Command::new("sw_vers")
+            .arg("-productVersion")
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map_or_default(|s| s.trim().to_string()),
+    };
 
     let xcode_version = std::process::Command::new("xcodebuild")
         .arg("-version")
@@ -376,7 +417,7 @@ pub async fn detect_capabilities() -> serde_json::Value {
         .unwrap_or_default();
     let toolchain = toolchain::refresh().await;
 
-    serde_json::json!({
+    let mut capabilities = serde_json::json!({
         "os": std::env::consts::OS,
         "os_version": os_version,
         "arch": arch,
@@ -385,7 +426,12 @@ pub async fn detect_capabilities() -> serde_json::Value {
         "version": version,
         "protocol_version": RUNNER_PROTOCOL_VERSION,
         "toolchain": toolchain,
-    })
+    });
+    if let Some(release) = linux.filter(|release| !release.id.is_empty()) {
+        capabilities["distro"] = release.id.into();
+        capabilities["os_name"] = release.pretty_name.into();
+    }
+    capabilities
 }
 
 pub fn get_hostname() -> String {
@@ -979,6 +1025,9 @@ fn find_apksigner() -> PathBuf {
     let roots = roots.chain(
         std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Android/sdk")),
     );
+    #[cfg(not(target_os = "macos"))]
+    let roots =
+        roots.chain(std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Android/Sdk")));
 
     for root in roots {
         let build_tools = root.join("build-tools");
@@ -1039,6 +1088,15 @@ fn find_android_signing_java() -> Option<ResolvedAndroidJava> {
                 return Some(java);
             }
         }
+    }
+
+    // Elsewhere, the JDK that /usr/bin/java and friends point into.
+    #[cfg(not(target_os = "macos"))]
+    if let Some(java) = fixed_system_executable("java")
+        && let Some(home) = java.parent().and_then(Path::parent)
+        && let Some(java) = resolve_android_signing_java(home)
+    {
+        return Some(java);
     }
 
     None
@@ -4752,6 +4810,36 @@ fn require_runner_labels(
     Ok(())
 }
 
+/// Runners on Linux build Android on the host. Stop before any command runs
+/// when the plan needs a Mac, which the scheduler prevents unless a
+/// repository file asks for more than the pipeline does.
+fn require_host_can_build(
+    os: &str,
+    platforms: &[BuildPlatform],
+    isolation: BuildIsolation,
+) -> anyhow::Result<()> {
+    if os == "macos" || !oore_contract::needs_macos_host(platforms, isolation) {
+        return Ok(());
+    }
+    if isolation == BuildIsolation::Vm {
+        anyhow::bail!(
+            "This runner runs {os}, and isolation: vm needs a Mac with Tart. Use isolation: host, or run the pipeline on a macOS runner"
+        );
+    }
+    let apple = platforms
+        .iter()
+        .filter_map(|platform| match platform {
+            BuildPlatform::Ios => Some("iOS"),
+            BuildPlatform::Macos => Some("macOS"),
+            BuildPlatform::Android => None,
+        })
+        .collect::<Vec<_>>();
+    anyhow::bail!(
+        "This runner runs {os}, and {} builds need a Mac. Build only Android on this runner, or add `macos` to the pipeline's runner labels",
+        apple.join(" and ")
+    )
+}
+
 fn resolve_execution_plan(
     workspace: &Path,
     snapshot: &serde_json::Value,
@@ -5814,6 +5902,10 @@ async fn execute_build_steps(
     .await
     .is_ok_and(|plan| plan.google_play.is_some());
     let execution_plan = match resolve_execution_plan(&workspace, snapshot, build_play_bundle)
+        .and_then(|plan| {
+            require_host_can_build(std::env::consts::OS, &plan.platforms, plan.isolation)?;
+            Ok(plan)
+        })
         .and_then(|plan| apply_secret_references(plan, &secrets))
     {
         Ok(plan) => plan,
@@ -9958,10 +10050,11 @@ mod step_retry_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        choose_ios_export_method, load_ui_execution_config, pubspec_version_name,
-        require_runner_labels, resolve_execution_plan,
+        LinuxRelease, choose_ios_export_method, load_ui_execution_config, parse_os_release,
+        pubspec_version_name, require_host_can_build, require_runner_labels,
+        resolve_execution_plan,
     };
-    use oore_contract::{BuildIsolation, IosExportMethod, StepPhase};
+    use oore_contract::{BuildIsolation, BuildPlatform, IosExportMethod, StepPhase};
     use serde_json::json;
 
     struct TempDir(std::path::PathBuf);
@@ -10225,6 +10318,40 @@ mod tests {
         assert!(bundle.contains("jarsigner -keystore \"$dir/keystore.jks\""));
         assert!(bundle.contains("verified=\"$(jarsigner -verify \"$dir/signed-0.aab\")\""));
         assert!(!bundle.contains("-strict"));
+    }
+
+    #[test]
+    fn linux_runners_refuse_builds_that_need_a_mac() {
+        let android = [BuildPlatform::Android];
+        assert!(require_host_can_build("linux", &android, BuildIsolation::Host).is_ok());
+        assert!(require_host_can_build("macos", &[BuildPlatform::Ios], BuildIsolation::Vm).is_ok());
+        let error = require_host_can_build(
+            "linux",
+            &[BuildPlatform::Android, BuildPlatform::Ios],
+            BuildIsolation::Host,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("iOS builds need a Mac"), "{error}");
+        let error = require_host_can_build("linux", &android, BuildIsolation::Vm)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("isolation: vm"), "{error}");
+    }
+
+    #[test]
+    fn os_release_names_the_distribution() {
+        let release = parse_os_release(
+            "PRETTY_NAME=\"Ubuntu 24.04.5 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nID=ubuntu\nID_LIKE=debian\n",
+        );
+        assert_eq!(
+            release,
+            LinuxRelease {
+                id: "ubuntu".into(),
+                version: "24.04".into(),
+                pretty_name: "Ubuntu 24.04.5 LTS".into(),
+            }
+        );
     }
 
     #[test]

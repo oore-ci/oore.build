@@ -12,8 +12,9 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, Pipeline, PipelineHealth, PipelineHealthState, RepositoryConfigFile,
-    RepositoryConfigFilePipeline, RepositoryConfigFilesResponse, RepositoryWorkflowPreview,
+    ApiError, Pipeline, PipelineExecutionConfig, PipelineHealth, PipelineHealthState,
+    RepositoryConfigFile, RepositoryConfigFilePipeline, RepositoryConfigFilesResponse,
+    RepositoryWorkflowPreview,
 };
 use sqlx::Row;
 use tracing::{error, info, warn};
@@ -376,7 +377,7 @@ pub(crate) async fn refresh(
     resolve_legacy_config_paths(pool, project_id, &cache)
         .await
         .map_err(store_error)?;
-    let added_pipelines = auto_add_pipelines(pool, project_id, &cache, &previous_seen)
+    let added_pipelines = auto_add_pipelines(pool, project_id, &cache, &found, &previous_seen)
         .await
         .map_err(store_error)?;
     info!(
@@ -469,6 +470,7 @@ async fn auto_add_pipelines(
     pool: &sqlx::SqlitePool,
     project_id: &str,
     cache: &BranchCache,
+    found: &[RepositoryWorkflowPreview],
     previous_seen: &HashMap<String, i64>,
 ) -> Result<Vec<String>, sqlx::Error> {
     let enabled: bool =
@@ -487,12 +489,35 @@ async fn auto_add_pipelines(
             continue;
         }
         let name = suggested_pipeline_name(&file.path);
-        let id =
-            crate::pipelines::insert_pipeline_for_file(pool, project_id, &name, &file.path).await?;
+        let execution_config = scheduling_seed(found.iter().find(|f| f.path == file.path));
+        let id = crate::pipelines::insert_pipeline_for_file(
+            pool,
+            project_id,
+            &name,
+            &file.path,
+            &execution_config,
+        )
+        .await?;
         info!(project_id, pipeline_id = %id, path = %file.path, "pipeline added from a repository config file");
         added.push(id);
     }
     Ok(added)
+}
+
+/// The scheduler reads a pipeline's own settings, not its file, to pick a
+/// runner. So a pipeline added for a file starts with the file's platforms,
+/// runner labels and isolation: a file with `runs_on: linux` must not wait
+/// for a Mac.
+fn scheduling_seed(file: Option<&RepositoryWorkflowPreview>) -> PipelineExecutionConfig {
+    let mut config = PipelineExecutionConfig::default();
+    if let Some(execution) = file.and_then(|file| file.execution.as_ref()) {
+        if !execution.platforms.is_empty() {
+            config.platforms = execution.platforms.clone();
+        }
+        config.runs_on = execution.runs_on.clone();
+        config.isolation = execution.isolation;
+    }
+    config
 }
 
 /// Pipelines of a project with the cached file each builds from.

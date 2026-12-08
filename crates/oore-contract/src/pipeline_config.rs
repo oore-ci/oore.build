@@ -2236,6 +2236,17 @@ impl ConfigV2 {
         }
         if let Err(error) = normalize_runner_labels(&self.runs_on) {
             errors.push(format!("runs_on {error}"));
+        } else {
+            let platforms = self
+                .targets
+                .iter()
+                .map(|(platform, _)| platform.clone())
+                .collect::<Vec<_>>();
+            if let Some(conflict) =
+                crate::runs_on_host_conflict(&self.runs_on, &platforms, self.isolation)
+            {
+                errors.push(format!("runs_on {conflict}"));
+            }
         }
         errors
     }
