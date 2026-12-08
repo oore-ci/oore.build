@@ -581,7 +581,9 @@ export function BuildDetailPage({
   if (!data) return null
 
   const { build, events } = data
-  const retryableSteps = canTriggerBuild ? (data.retryable_steps ?? []) : []
+  // A rehearsal's uploads are offered as its release, on the rehearsal card.
+  const retryableSteps =
+    canTriggerBuild && !build.rehearsal ? (data.retryable_steps ?? []) : []
   const firstRetryLabel = retryableSteps[0]
     ? retryStepLabel(retryableSteps[0])
     : null
@@ -942,7 +944,11 @@ export function BuildDetailPage({
       ) : null}
 
       {build.rehearsal ? (
-        <BuildRehearsalCard build={build} canRelease={canTriggerBuild} />
+        <BuildRehearsalCard
+          build={build}
+          canRelease={canTriggerBuild}
+          releasableSteps={data.retryable_steps ?? []}
+        />
       ) : null}
 
       {stateSummary && !failedAtRehearsal ? (

@@ -180,6 +180,24 @@ function demoRetryableSteps(build: (typeof demoState.builds)[number]) {
     (step) => step.name === 'artifacts' && step.status === 'succeeded',
   )
   if (!terminal || !stored) return []
+  const retried = demoState.builds
+    .filter((other) => other.source_build_id === build.id)
+    .flatMap((other) => other.retry_steps ?? [])
+  if (build.rehearsal) {
+    // A rehearsal releases the files it checked, store by store.
+    const rehearsed = new Map([
+      ['publish-play', 'rehearse-play'],
+      ['publish-app-store', 'rehearse-app-store'],
+    ])
+    return RETRYABLE_STEPS.filter(
+      (name) =>
+        !retried.includes(name) &&
+        steps.some(
+          (step) =>
+            step.name === rehearsed.get(name) && step.status === 'succeeded',
+        ),
+    )
+  }
   return RETRYABLE_STEPS.filter((name) =>
     steps.some((step) => step.name === name && step.status !== 'succeeded'),
   )
@@ -747,6 +765,9 @@ export const buildHandlers = [
       status: 'queued',
       trigger_type: 'manual',
       trigger_event: 'retry',
+      // Releasing a rehearsal uploads for real.
+      rehearsal: undefined,
+      config_snapshot: { ...build.config_snapshot, rehearsal: undefined },
       source_build_id: build.id,
       retry_steps: retryable.slice(position),
       step_results: undefined,

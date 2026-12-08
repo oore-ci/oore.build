@@ -169,6 +169,64 @@ pub(crate) async fn expiring(
     Ok(found)
 }
 
+/// The certificate and profiles a pipeline signs its iOS builds with, from
+/// its own signing settings or the library identity it uses, as what each
+/// file is and when it expires, soonest first.
+pub(crate) async fn pipeline_files(
+    pool: &SqlitePool,
+    pipeline_id: &str,
+) -> sqlx::Result<Vec<(String, i64)>> {
+    let settings: Option<(Option<String>, Option<i64>)> = sqlx::query_as(
+        "SELECT identity_id, p12_expires_at FROM pipeline_ios_signing_settings WHERE pipeline_id = ?1",
+    )
+    .bind(pipeline_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((identity_id, certificate)) = settings else {
+        return Ok(Vec::new());
+    };
+    let mut files = Vec::new();
+    match identity_id {
+        Some(identity_id) => {
+            let summary: Option<String> =
+                sqlx::query_scalar("SELECT summary FROM project_signing_identities WHERE id = ?1")
+                    .bind(&identity_id)
+                    .fetch_optional(pool)
+                    .await?;
+            let summary: LibrarySummary = summary
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+            if let Some(at) = summary.expires_at {
+                files.push(("Distribution certificate".to_string(), at));
+            }
+            for profile in summary.profiles {
+                if let Some(at) = profile.expires_at {
+                    files.push((format!("Profile for {}", profile.bundle_id), at));
+                }
+            }
+        }
+        None => {
+            if let Some(at) = certificate {
+                files.push(("Distribution certificate".to_string(), at));
+            }
+            let profiles: Vec<(String, Option<i64>)> = sqlx::query_as(
+                "SELECT bundle_id, expires_at FROM pipeline_ios_provisioning_profiles \
+                 WHERE pipeline_id = ?1",
+            )
+            .bind(pipeline_id)
+            .fetch_all(pool)
+            .await?;
+            for (bundle_id, expires_at) in profiles {
+                if let Some(at) = expires_at {
+                    files.push((format!("Profile for {bundle_id}"), at));
+                }
+            }
+        }
+    }
+    files.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    Ok(files)
+}
+
 /// Reminders due now: each file whose band has no reminder yet. Records
 /// them as sent, so a reminder is never repeated. A file already in the 7 day
 /// band gets that reminder only, not the 30 day one too.
@@ -250,6 +308,45 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_pipeline_lists_its_own_files_or_its_identity_files() {
+        let pool = pool().await;
+        assert!(pipeline_files(&pool, "pl1").await.unwrap().is_empty());
+        set_certificate(&pool, NOW + 40 * DAY).await;
+        sqlx::query(
+            "INSERT INTO pipeline_ios_provisioning_profiles (id, pipeline_id, bundle_id, expires_at, created_at, updated_at) \
+             VALUES ('pp1', 'pl1', 'com.shop', ?1, 0, 0)",
+        )
+        .bind(NOW + 10 * DAY)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            pipeline_files(&pool, "pl1").await.unwrap(),
+            [
+                ("Profile for com.shop".to_string(), NOW + 10 * DAY),
+                ("Distribution certificate".to_string(), NOW + 40 * DAY),
+            ]
+        );
+
+        sqlx::query(
+            "INSERT INTO project_signing_identities (id, project_id, name, kind, summary, material_encrypted, created_at, updated_at) \
+             VALUES ('i1', 'p1', 'App Store', 'ios_distribution', ?1, 'x', 0, 0)",
+        )
+        .bind(serde_json::json!({ "expires_at": NOW + 5 * DAY, "profiles": [] }).to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE pipeline_ios_signing_settings SET identity_id = 'i1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            pipeline_files(&pool, "pl1").await.unwrap(),
+            [("Distribution certificate".to_string(), NOW + 5 * DAY)]
+        );
     }
 
     #[test]

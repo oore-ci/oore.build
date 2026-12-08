@@ -32,6 +32,16 @@ use crate::util::{api_err, now_unix};
 
 type ApiFailure = (StatusCode, Json<ApiError>);
 
+/// The rehearsal check that must have passed before a rehearsal's stored
+/// bundle or IPA can be released to that store.
+fn rehearsal_step(publish_step: &str) -> Option<&'static str> {
+    match publish_step {
+        PUBLISH_PLAY_STEP => Some("rehearse-play"),
+        PUBLISH_APP_STORE_STEP => Some("rehearse-app-store"),
+        _ => None,
+    }
+}
+
 /// The step that stores the build's artifacts. A retry needs it to have
 /// succeeded, so every artifact the build produced is stored intact.
 const ARTIFACTS_STEP: &str = "artifacts";
@@ -86,6 +96,9 @@ pub(crate) fn set_retry_snapshot(
     let Some(steps) = retry_steps else {
         return;
     };
+    // Uploads retried from a rehearsal release the files it checked; a full
+    // re-run of a rehearsal stays a rehearsal.
+    snapshot.remove("rehearsal");
     snapshot.insert("retry_steps".to_string(), serde_json::json!(steps));
     if published_from_file(source_step_results, steps) {
         snapshot.insert(RETRY_PUBLISH_FROM_FILE.to_string(), Value::Bool(true));
@@ -205,7 +218,9 @@ async fn steps_taken_by_retries(
 /// Store uploads of `build` that can run again, in run order: the build has
 /// finished with its artifacts stored, the upload did not already succeed
 /// here or in a retry, no retry of it is under way, publishing to that store
-/// is on, and the artifact it uploads is stored.
+/// is on, and the artifact it uploads is stored. For a release rehearsal,
+/// these are the stores whose rehearsal check passed: running the upload
+/// releases the rehearsed bundle or IPA.
 pub(crate) async fn retryable_steps(
     pool: &SqlitePool,
     build: &Build,
@@ -228,6 +243,9 @@ pub(crate) async fn retryable_steps(
     let mut artifacts = None;
     for step in RETRYABLE_BUILD_STEPS {
         if succeeded(step) || taken.iter().any(|name| name == step) {
+            continue;
+        }
+        if build.rehearsal && !rehearsal_step(step).is_some_and(succeeded) {
             continue;
         }
         let ready = match step {
@@ -735,6 +753,59 @@ mod tests {
                 .is_empty(),
             "a retry already uploaded it"
         );
+    }
+
+    #[tokio::test]
+    async fn a_rehearsal_offers_only_the_stores_whose_check_passed() {
+        let steps = serde_json::json!([
+            step("artifacts", "succeeded"),
+            step("rehearse-play", "failed"),
+        ]);
+        let pool = pool_with_failed_publish(&steps.to_string()).await;
+        sqlx::query("UPDATE builds SET config_snapshot = '{\"rehearsal\":true}' WHERE id = 'b1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        store_artifact(&pool, "app-release.aab").await;
+        assert!(
+            retryable_steps(&pool, &build(&pool).await)
+                .await
+                .unwrap()
+                .is_empty(),
+            "Google Play would refuse the rehearsed bundle"
+        );
+
+        let passed = serde_json::json!([
+            step("artifacts", "succeeded"),
+            step("rehearse-play", "succeeded"),
+        ])
+        .to_string();
+        sqlx::query("UPDATE builds SET status = 'succeeded', step_results = ?1 WHERE id = 'b1'")
+            .bind(&passed)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            retryable_steps(&pool, &build(&pool).await).await.unwrap(),
+            vec![PUBLISH_PLAY_STEP.to_string()]
+        );
+    }
+
+    #[test]
+    fn releasing_a_rehearsal_drops_the_rehearsal_flag() {
+        let mut snapshot = serde_json::json!({ "rehearsal": true })
+            .as_object()
+            .unwrap()
+            .clone();
+        set_retry_snapshot(&mut snapshot, None, None);
+        assert_eq!(
+            snapshot["rehearsal"],
+            serde_json::json!(true),
+            "a full re-run rehearses again"
+        );
+        let play = [PUBLISH_PLAY_STEP.to_string()];
+        set_retry_snapshot(&mut snapshot, Some(&play), None);
+        assert!(!snapshot.contains_key("rehearsal"));
     }
 
     #[test]
