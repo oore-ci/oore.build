@@ -1,0 +1,102 @@
+---
+title: 'Run UI tests on simulators and emulators'
+status: preview
+description: 'Give a step a device, and Oore boots a clean iOS simulator or Android emulator for it, runs your integration tests, and removes the device after.'
+---
+
+A step with `device` runs on a fresh iOS simulator or Android emulator. The
+runner creates and boots the device before the step, points `flutter test` at
+it, saves a screenshot when the step fails, and deletes the device after, so
+every build starts from a clean device. Results show on the build's Tests tab
+like unit tests.
+
+## What you need
+
+- A pipeline that reads a version 2 `.oore.yaml`. See
+  [Move a pipeline into `.oore.yaml`](/build/pipelines/oore-yaml).
+- On the runner Mac, for iOS: Xcode with at least one iOS simulator runtime
+  (`xcodebuild -downloadPlatform iOS`).
+- On the runner Mac, for Android: the Android SDK with `emulator`,
+  `platform-tools` and the command-line tools. Oore installs a system image
+  with `sdkmanager` the first time a step needs one that is missing.
+- Integration tests in the app, such as
+  [`integration_test`](https://docs.flutter.dev/testing/integration-tests).
+
+## 1. Add a device step
+
+```yaml
+version: 2
+
+targets:
+  android:
+    build: flutter build apk --release
+  ios:
+    build: flutter build ipa --release
+
+steps:
+  - name: Get packages
+    run: flutter pub get
+  - name: UI tests
+    device: [ios, android]
+    run: flutter test integration_test
+  - build
+```
+
+A list runs the step once per device, as `UI tests (iOS)` and
+`UI tests (Android)`. A single device keeps the step's name.
+
+## 2. Pick a model and OS
+
+`ios` and `android` take the newest the runner has: the newest iOS runtime
+with the newest iPhone it supports, and the newest installed Android system
+image on a `pixel_7` profile. Name them to pin a device:
+
+```yaml
+- name: UI tests on older phones
+  device:
+    - { platform: ios, model: iPhone 15, os: '17.5' }
+    - { platform: android, model: pixel_6, os: '33' }
+  run: flutter test integration_test
+```
+
+For iOS, `model` is a simulator device type from `xcrun simctl list
+devicetypes` and `os` a runtime version such as `18.2` or `18`. For Android,
+`model` is a profile from `avdmanager list device -c` and `os` an API level.
+
+## 3. Use other test tools
+
+Plain `flutter test`, `flutter drive` and `patrol test` commands get
+`-d <device>` added. Any other command can read the device from the
+environment:
+
+| Variable               | Value                                                  |
+| ---------------------- | ------------------------------------------------------ |
+| `OORE_DEVICE_ID`       | Simulator UDID or emulator serial, such as `emulator-5554` |
+| `OORE_DEVICE_PLATFORM` | `ios` or `android`                                     |
+| `OORE_DEVICE_NAME`     | Such as `iPhone 16 (iOS 18.2)` or `pixel_7 (API 35)`   |
+
+```yaml
+- name: Maestro flows
+  device: android
+  run: flutter build apk --debug && adb install build/app/outputs/flutter-apk/app-debug.apk && maestro --device "$OORE_DEVICE_ID" test .maestro
+  reports: { tests: build/maestro.xml }
+```
+
+Write JUnit XML to the path in `reports.tests`, or into
+`$OORE_TEST_REPORTS_DIR`, and the results reach the Tests tab.
+
+## When a step fails
+
+Before removing the device, Oore saves a screenshot of its screen and uploads
+it as a build artifact named `device-failure-<step>.png`, even though the
+build stops at that step. The build log says when the device booted and how
+long it took.
+
+## Limits
+
+- Android emulators need hardware acceleration, which a macOS VM does not
+  have. A file with `isolation: vm` cannot use `device: android`; iOS
+  simulators work in both.
+- Steps run one device at a time; a list runs its devices one after another.
+- A first boot of a new simulator runtime or emulator image takes a few
+  minutes. Later builds reuse the downloaded runtime and image.

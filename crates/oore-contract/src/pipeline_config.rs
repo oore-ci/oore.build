@@ -64,6 +64,9 @@ pub struct PlanStep {
     /// Workspace-relative test report (`.json` or JUnit `.xml`) the step writes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub test_report: Option<String>,
+    /// Simulator or emulator the runner boots for this step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<DeviceSpec>,
 }
 
 /// What a build runs, resolved from a v1 or v2 configuration.
@@ -835,6 +838,7 @@ pub fn plan_execution_config(
                 platform,
                 flavor: None,
                 test_report: None,
+                device: None,
             });
         }
     }
@@ -1188,6 +1192,154 @@ pub struct InlineStep {
     pub run: String,
     #[serde(default)]
     pub reports: Option<StepReports>,
+    /// Devices to run the step on, one step per device.
+    #[serde(default, deserialize_with = "deserialize_devices")]
+    pub device: Vec<DeviceSpec>,
+}
+
+/// Most devices one step may list.
+pub const MAX_STEP_DEVICES: usize = 8;
+
+/// The kind of device a step runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DevicePlatform {
+    /// An iOS simulator.
+    Ios,
+    /// An Android emulator.
+    Android,
+}
+
+impl DevicePlatform {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DevicePlatform::Ios => "ios",
+            DevicePlatform::Android => "android",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            DevicePlatform::Ios => "iOS",
+            DevicePlatform::Android => "Android",
+        }
+    }
+}
+
+/// A simulator or emulator a step runs on. `model` and `os` default to the
+/// newest the runner has installed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceSpec {
+    pub platform: DevicePlatform,
+    /// iOS: a simulator device type such as `iPhone 16`. Android: an
+    /// `avdmanager` device profile such as `pixel_7`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// iOS: a runtime version such as `18.2` or `18`. Android: an API level
+    /// such as `34`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+}
+
+impl DeviceSpec {
+    /// Short label for step names, such as `iOS` or `Android pixel_7 34`.
+    pub fn label(&self) -> String {
+        let mut label = self.platform.title().to_string();
+        for part in [&self.model, &self.os].into_iter().flatten() {
+            label.push(' ');
+            label.push_str(part.trim());
+        }
+        label
+    }
+
+    fn check(&self, path: &str, errors: &mut Vec<String>) {
+        for (key, value) in [("model", &self.model), ("os", &self.os)] {
+            let Some(value) = value else { continue };
+            let value = value.trim();
+            if value.is_empty() {
+                errors.push(format!("{path}.{key} must not be empty"));
+            } else if value.len() > 64
+                || !value.chars().all(|c| {
+                    c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-' | '(' | ')')
+                })
+            {
+                errors.push(format!(
+                    "{path}.{key} must be at most 64 letters, digits, spaces, dots, dashes, underscores or parentheses"
+                ));
+            }
+        }
+        if self.platform == DevicePlatform::Android
+            && let Some(os) = &self.os
+            && !os.trim().is_empty()
+            && !os.trim().chars().all(|c| c.is_ascii_digit())
+        {
+            errors.push(format!(
+                "{path}.os must be an Android API level such as `34`"
+            ));
+        }
+    }
+}
+
+fn deserialize_devices<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<DeviceSpec>, D::Error> {
+    struct DeviceEntry(DeviceSpec);
+
+    impl<'de> Deserialize<'de> for DeviceEntry {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct EntryVisitor;
+            impl<'de> Visitor<'de> for EntryVisitor {
+                type Value = DeviceEntry;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("`ios`, `android`, or a device with `platform`, `model` and `os`")
+                }
+                fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                    let platform = match value.trim() {
+                        "ios" => DevicePlatform::Ios,
+                        "android" => DevicePlatform::Android,
+                        other => {
+                            return Err(E::custom(format!(
+                                "unknown device `{other}`, expected `ios` or `android`"
+                            )));
+                        }
+                    };
+                    Ok(DeviceEntry(DeviceSpec {
+                        platform,
+                        model: None,
+                        os: None,
+                    }))
+                }
+                fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                    DeviceSpec::deserialize(de::value::MapAccessDeserializer::new(map))
+                        .map(DeviceEntry)
+                }
+            }
+            deserializer.deserialize_any(EntryVisitor)
+        }
+    }
+
+    struct DevicesVisitor;
+    impl<'de> Visitor<'de> for DevicesVisitor {
+        type Value = Vec<DeviceSpec>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a device or a list of devices")
+        }
+        fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+            DeviceEntry::deserialize(de::value::StrDeserializer::new(value)).map(|e| vec![e.0])
+        }
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            DeviceEntry::deserialize(de::value::MapAccessDeserializer::new(map)).map(|e| vec![e.0])
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut devices = Vec::new();
+            while let Some(entry) = seq.next_element::<DeviceEntry>()? {
+                devices.push(entry.0);
+            }
+            Ok(devices)
+        }
+    }
+    deserializer.deserialize_any(DevicesVisitor)
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -2595,6 +2747,7 @@ impl ConfigV2 {
                         platform: Some(target.platform.clone()),
                         flavor: flavor.map(str::to_string),
                         test_report: None,
+                        device: None,
                     }),
                     Err(error) => {
                         if is_limit_error(&error) {
@@ -2644,22 +2797,54 @@ impl ConfigV2 {
                     (step, format!("steps[{shared_index}]"))
                 }
             };
-            let name = step.name.trim().to_string();
-            if !names.insert(name.clone()) {
-                let reason = if build_names.contains(&name) {
-                    "is the name of a target build step"
-                } else {
-                    "is used by another step"
-                };
+            let base = step.name.trim().to_string();
+            // A step with several devices runs once per device.
+            let variants: Vec<(String, Option<DeviceSpec>)> = match step.device.as_slice() {
+                [] => vec![(base, None)],
+                [device] => vec![(base, Some(device.clone()))],
+                devices => devices
+                    .iter()
+                    .map(|device| (format!("{base} ({})", device.label()), Some(device.clone())))
+                    .collect(),
+            };
+            if self.isolation == BuildIsolation::Vm
+                && step
+                    .device
+                    .iter()
+                    .any(|device| device.platform == DevicePlatform::Android)
+            {
                 push_unique(
                     &mut errors,
-                    format!("{entries_path}[{index}] name '{name}' {reason}"),
+                    format!(
+                        "{source}.device: Android emulators cannot run inside a macOS VM; set `isolation: host` to run this step"
+                    ),
                 );
-                continue;
             }
             let run_path = format!("{source}.run");
-            match resolver.resolve(&step.run, FlavorScope::Outside, &run_path) {
-                Ok(run) => steps.push(PlanStep {
+            let run = match resolver.resolve(&step.run, FlavorScope::Outside, &run_path) {
+                Ok(run) => run,
+                Err(error) => {
+                    if is_limit_error(&error) {
+                        return Err(vec![error]);
+                    }
+                    push_unique(&mut errors, error);
+                    continue;
+                }
+            };
+            for (name, device) in variants {
+                if !names.insert(name.clone()) {
+                    let reason = if build_names.contains(&name) {
+                        "is the name of a target build step"
+                    } else {
+                        "is used by another step"
+                    };
+                    push_unique(
+                        &mut errors,
+                        format!("{entries_path}[{index}] name '{name}' {reason}"),
+                    );
+                    continue;
+                }
+                steps.push(PlanStep {
                     name,
                     phase: if build_placed {
                         StepPhase::PostBuild
@@ -2667,20 +2852,15 @@ impl ConfigV2 {
                         StepPhase::PreBuild
                     },
                     run: run.trim().to_string(),
-                    source: run_path,
+                    source: run_path.clone(),
                     platform: None,
                     flavor: None,
                     test_report: step
                         .reports
                         .as_ref()
                         .map(|reports| reports.tests.trim().to_string()),
-                }),
-                Err(error) => {
-                    if is_limit_error(&error) {
-                        return Err(vec![error]);
-                    }
-                    push_unique(&mut errors, error)
-                }
+                    device,
+                });
             }
         }
         if !build_placed {
@@ -3020,6 +3200,27 @@ fn check_steps(
                 if step.run.trim().is_empty() {
                     errors.push(format!("{entry_path}.run must not be empty"));
                 }
+                if step.device.len() > MAX_STEP_DEVICES {
+                    errors.push(format!(
+                        "{entry_path}.device lists {} devices (max {MAX_STEP_DEVICES})",
+                        step.device.len()
+                    ));
+                }
+                let mut labels = HashSet::new();
+                for (device_index, device) in step.device.iter().enumerate() {
+                    let device_path = if step.device.len() == 1 {
+                        format!("{entry_path}.device")
+                    } else {
+                        format!("{entry_path}.device[{device_index}]")
+                    };
+                    device.check(&device_path, errors);
+                    if !labels.insert(device.label()) {
+                        errors.push(format!(
+                            "{device_path} repeats the device {}",
+                            device.label()
+                        ));
+                    }
+                }
                 if let Some(reports) = &step.reports {
                     let tests = reports.tests.trim();
                     if let Err(error) = validate_repository_config_path(tests) {
@@ -3117,6 +3318,92 @@ mod tests {
         let error = errors("version: 2\nplatforms: [android]\n");
         assert!(error.contains("unknown field `platforms`"), "{error}");
         assert!(error.contains("line 2 column 1"), "{error}");
+    }
+
+    #[test]
+    fn device_steps_expand_per_device() {
+        let one = plan(
+            &format!(
+                "{BASE}steps:\n  - name: UI tests\n    device: ios\n    run: flutter test integration_test\n"
+            ),
+            None,
+        );
+        let step = one.steps.iter().find(|s| s.name == "UI tests").unwrap();
+        assert_eq!(
+            step.device,
+            Some(DeviceSpec {
+                platform: DevicePlatform::Ios,
+                model: None,
+                os: None
+            })
+        );
+
+        let many = plan(
+            &format!(
+                "{BASE}steps:\n  - name: Smoke\n    device: [ios, {{ platform: android, model: pixel_7, os: '34' }}]\n    run: flutter test integration_test\n  - build\n"
+            ),
+            None,
+        );
+        let names: Vec<&str> = many.steps.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Smoke (iOS)", "Smoke (Android pixel_7 34)", "Build Android"]
+        );
+        assert_eq!(
+            many.steps[1].device.as_ref().unwrap().model.as_deref(),
+            Some("pixel_7")
+        );
+        assert_eq!(many.steps[0].phase, StepPhase::PreBuild);
+
+        // Workflows refer to the step by its own name.
+        let workflow = plan(
+            &format!(
+                "{BASE}steps:\n  - name: Smoke\n    device: [ios, android]\n    run: x\nworkflows:\n  ci:\n    steps: [Smoke, build]\n"
+            ),
+            Some("ci"),
+        );
+        assert_eq!(workflow.steps.len(), 3);
+    }
+
+    #[test]
+    fn device_steps_are_checked() {
+        let error = errors(&format!(
+            "{BASE}steps:\n  - name: T\n    device: windows\n    run: x\n"
+        ));
+        assert!(error.contains("unknown device `windows`"), "{error}");
+        let error = errors(&format!(
+            "{BASE}steps:\n  - name: T\n    device: {{ platform: android, os: tiramisu }}\n    run: x\n"
+        ));
+        assert!(
+            error.contains("steps[0].device.os must be an Android API level"),
+            "{error}"
+        );
+        let error = errors(&format!(
+            "{BASE}steps:\n  - name: T\n    device: {{ platform: ios, model: 'a;b' }}\n    run: x\n"
+        ));
+        assert!(error.contains("steps[0].device.model must be"), "{error}");
+        let error = errors(&format!(
+            "{BASE}steps:\n  - name: T\n    device: [ios, ios]\n    run: x\n"
+        ));
+        assert!(
+            error.contains("steps[0].device[1] repeats the device iOS"),
+            "{error}"
+        );
+
+        let vm =
+            format!("{BASE}isolation: vm\nsteps:\n  - name: T\n    device: android\n    run: x\n");
+        let error = parse_repository_config(&vm)
+            .and_then(|config| config.plan(PlanRequest::default()))
+            .unwrap_err();
+        assert!(
+            error.contains("Android emulators cannot run inside a macOS VM"),
+            "{error}"
+        );
+        // iOS simulators run in a VM.
+        plan(
+            &format!("{BASE}isolation: vm\nsteps:\n  - name: T\n    device: ios\n    run: x\n"),
+            None,
+        );
     }
 
     const BUDGETED: &str = "version: 2\ntargets:\n  android:\n    build: flutter build appbundle --release\n    budgets:\n      mode: fail\n      rules:\n        - { kind: aab, max_increase_bytes: 524288 }\n        - { kind: apk, max_bytes: 60000000, max_increase_percent: 2.5 }\n  ios:\n    build: flutter build ipa --release\n";
