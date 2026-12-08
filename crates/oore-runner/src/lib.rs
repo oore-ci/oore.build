@@ -6506,6 +6506,9 @@ async fn execute_build_steps(
                         &test_reports_dir,
                         &report_path_prefixes,
                         &step_name,
+                        plan_step.device.as_ref().map(|device| {
+                            devices::take_device_name(&workspace, &step_stem, device)
+                        }),
                     )
                     .await;
                     if plan_step.device.is_some() && exit_code != 0 {
@@ -8791,15 +8794,17 @@ async fn report_step_tests(
     reports_dir: &Path,
     workspaces: &[PathBuf],
     step_name: &str,
+    device: Option<String>,
 ) {
     let masker = &log_seq.masker;
-    let Some(report) =
+    let Some(mut report) =
         test_reports::collect_test_reports(reports_dir, workspaces, step_name, |text| {
             masker.mask(text)
         })
     else {
         return;
     };
+    report.device = device;
     let _ = append_runner_log_line(
         client,
         daemon_url,

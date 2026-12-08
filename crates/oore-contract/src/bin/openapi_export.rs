@@ -820,6 +820,7 @@ use utoipa::{
         oore_contract::RunnerTestReport,
         oore_contract::RunnerTestFailure,
         oore_contract::BuildTestSummary,
+        oore_contract::BuildTestStepResult,
         oore_contract::TestRunOutcome,
         oore_contract::BuildTestFailure,
         oore_contract::BuildTestResultsResponse,

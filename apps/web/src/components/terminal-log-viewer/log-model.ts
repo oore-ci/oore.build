@@ -148,8 +148,14 @@ export function findFailureLine(
   )
   if (!group) return null
   const lines = group.logs.filter((chunk) => chunk.content.trim())
+  // A device step ends with the runner removing its simulator or emulator,
+  // which never explains the failure.
+  const explaining = lines.filter(
+    (chunk) => !chunk.content.startsWith('[oore-device]'),
+  )
   const chunk =
     [...lines].reverse().find((candidate) => isErrorLine(candidate.content)) ??
+    explaining.at(-1) ??
     lines.at(-1)
   if (!chunk) return null
   return {

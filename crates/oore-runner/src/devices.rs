@@ -56,6 +56,21 @@ pub(crate) fn state_file(workspace: &Path, step_stem: &str) -> PathBuf {
         .join(format!("{step_stem}.state"))
 }
 
+/// The name of the device a step ran on, such as `iPhone 16 (iOS 18.2)`, as
+/// the wrapper recorded it in the host workspace. Falls back to the
+/// configured device when the wrapper never got that far.
+pub(crate) fn take_device_name(workspace: &Path, step_stem: &str, device: &DeviceSpec) -> String {
+    let path = workspace
+        .join(DEVICES_SUBDIR)
+        .join(format!("{step_stem}.device"));
+    let recorded = std::fs::read_to_string(&path).ok();
+    let _ = std::fs::remove_file(&path);
+    recorded
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| device.label())
+}
+
 /// The step's command, run on a fresh device. `workspace` is where the step
 /// runs: the host workspace, or the guest workspace in a VM.
 pub(crate) fn wrap(
@@ -260,6 +275,8 @@ esac
         assert!(calls.contains("simctl delete FAKE-UDID"), "{calls}");
         assert!(ws.join(CAPTURES_SUBDIR).join("ui.png").exists());
         assert!(!state_file(&ws, "ui").exists());
+        assert_eq!(take_device_name(&ws, "ui", &device), "iPhone 16 (iOS 18.2)");
+        assert_eq!(take_device_name(&ws, "ui", &device), "iOS");
     }
 
     fn executable(path: &Path, body: &str) {

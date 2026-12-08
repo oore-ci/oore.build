@@ -257,6 +257,72 @@ const failedBuildLogsWithSteps = withStepMarkers([
   },
 ])
 
+/** Log lines, with the lines at `stderrAt` on stderr. */
+function lines(
+  contents: Array<string>,
+  stderrAt: Array<number> = [],
+): Array<BuildLogChunk> {
+  return contents.map((content, sequence) => ({
+    sequence,
+    content,
+    stream: stderrAt.includes(sequence) ? 'stderr' : 'stdout',
+  }))
+}
+
+const deviceTestsFailedLogs = withStepMarkers([
+  {
+    name: 'Get packages',
+    command: 'flutter pub get',
+    status: 'succeeded',
+    logs: lines(['Resolving dependencies...', 'Got dependencies!']),
+  },
+  {
+    name: 'Unit tests',
+    command: 'flutter test',
+    status: 'succeeded',
+    logs: lines([
+      '00:11 +58: All tests passed!',
+      '[oore-tests] 58 tests: 58 passed, 0 failed, 0 skipped',
+    ]),
+  },
+  {
+    name: 'UI tests (iOS)',
+    command: 'flutter test integration_test -d "$OORE_DEVICE_ID"',
+    status: 'succeeded',
+    logs: lines([
+      '[oore-device] This step runs on an iOS simulator, created for it and removed after',
+      '[oore-device] booting iPhone 16 (iOS 18.2)',
+      '[oore-device] iPhone 16 (iOS 18.2) is ready after 41s (5B7E0C9A-3F21-4D8E-9A61-2C4F8E7D1B03)',
+      'Running Xcode build...',
+      'Xcode build done.                                           62.4s',
+      '01:52 +12: All tests passed!',
+      '[oore-tests] 12 tests: 12 passed, 0 failed, 0 skipped',
+      '[oore-device] removed iPhone 16 (iOS 18.2)',
+    ]),
+  },
+  {
+    name: 'UI tests (Android)',
+    command: 'flutter test integration_test -d "$OORE_DEVICE_ID"',
+    status: 'failed',
+    logs: lines(
+      [
+        '[oore-device] This step runs on an Android emulator, created for it and removed after',
+        '[oore-device] booting pixel_7 (API 36) as emulator-5554',
+        '[oore-device] pixel_7 (API 36) is ready after 74s (emulator-5554)',
+        "Running Gradle task 'assembleDebug'...                       48.1s",
+        '01:31 +10 -1: integration_test/checkout_test.dart: Checkout shares the receipt after paying [E]',
+        '  The finder "Found 0 widgets with text "Share receipt": []" could not find any matching widgets.',
+        '01:44 +11 -1: Some tests failed.',
+        '[oore-tests] 12 tests: 11 passed, 1 failed, 0 skipped',
+        '[oore-device] saved a screenshot of the device: .oore/device-captures/UI-tests--Android-.png',
+        '[oore-device] removed pixel_7 (API 36)',
+        '[oore-device] Uploaded the failure screenshot as the artifact device-failure-UI-tests--Android-.png',
+      ],
+      [5],
+    ),
+  },
+])
+
 const failedPublishLogs = withStepMarkers([
   {
     name: 'checkout',
@@ -335,6 +401,7 @@ export const demoBuildLogs = {
     },
   ]),
   [BUILD_IDS.failed1]: failedBuildLogsWithSteps,
+  [BUILD_IDS.deviceTestsFailed]: deviceTestsFailedLogs,
   [BUILD_IDS.failed2]: [
     { sequence: 0, content: '$ flutter pub get', stream: 'stdout' },
     { sequence: 1, content: 'Got dependencies!', stream: 'stdout' },

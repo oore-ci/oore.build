@@ -256,6 +256,8 @@ case "$platform" in
   *) fail "unknown device platform $platform" ;;
 esac
 log "$device_name is ready after $(($(date +%s) - started))s ($OORE_DEVICE_ID)"
+# For the step's test report.
+printf '%s\n' "$device_name" >"$(dirname "$state")/$stem.device"
 OORE_DEVICE_PLATFORM=$platform
 OORE_DEVICE_NAME=$device_name
 export OORE_DEVICE_ID OORE_DEVICE_PLATFORM OORE_DEVICE_NAME
