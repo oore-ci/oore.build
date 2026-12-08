@@ -670,9 +670,12 @@ pub(crate) async fn record_upload(
             .bind(build_id)
             .fetch_one(deps.pool)
             .await?;
-    let (config, _) = load_config(deps.pool, &pipeline_id)
+    // A file's upload needs no App Store settings on the pipeline; the
+    // monitor then follows the defaults and what the runner reports.
+    let config = load_config(deps.pool, &pipeline_id)
         .await?
-        .ok_or_else(|| anyhow::anyhow!("pipeline has no App Store publish settings"))?;
+        .map(|(config, _)| config)
+        .unwrap_or_default();
     let config = uploaded_config(config, reported);
     // Notes the runner read from `release_notes_dir` win; otherwise the
     // version's release notes replace the pipeline's saved ones.
@@ -777,7 +780,13 @@ fn uploaded_config(
             .collect(),
         None => {
             let track = reported.track.trim();
-            if track.is_empty() || track == "app_store" || track == settings_track(&config) {
+            // The file can send to the App Store a pipeline whose settings
+            // name TestFlight.
+            if track == "app_store" {
+                config.destination = AppStoreDestination::AppStore;
+                return config;
+            }
+            if track.is_empty() || track == settings_track(&config) {
                 return config;
             }
             track
@@ -3195,10 +3204,14 @@ mod tests {
         // A group name with ", " survives when the groups are reported.
         let config = uploaded_config(saved.clone(), &reported("A, B", Some(&["A, B"])));
         assert_eq!(config.testflight_groups, vec!["A, B"]);
-        // App Store uploads report no groups and keep the settings.
+        // An App Store upload keeps the settings but goes to the App Store,
+        // though the settings name TestFlight (the file chose the store).
         assert_eq!(
             uploaded_config(saved.clone(), &reported("app_store", None)),
-            saved
+            AppStorePublishConfig {
+                destination: AppStoreDestination::AppStore,
+                ..saved.clone()
+            }
         );
     }
 
