@@ -122,6 +122,7 @@ import { useLiveEventsStore } from '@/stores/live-events-store'
 import { Row } from '@/components/layout/row'
 import { SplitRow } from '@/components/layout/split-row'
 import { useBuildFailureHint } from '@/hooks/use-build-trends'
+import { BuildExplanationPanel } from '@/components/build-details/build-explanation'
 import { CompareWithLastGood, lastGoodBuild } from './compare-last-good'
 import { Text } from '@/components/layout/text'
 import { splitRowVariants, textVariants } from '@/lib/recipes'
@@ -980,6 +981,11 @@ export function BuildDetailPage({
             })
           }}
         />
+      ) : null}
+
+      {(buildStatus === 'failed' || buildStatus === 'timed_out') &&
+      !failedAtRehearsal ? (
+        <BuildExplanationPanel buildId={buildId} canExplain={canTriggerBuild} />
       ) : null}
 
       {build.status === 'succeeded' ? (

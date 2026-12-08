@@ -154,6 +154,10 @@ It prints the failed step and its exit code, the likely cause and fix, the
 last 40 lines of that step's log and the failed tests. `--json` gives the same
 as one object, which is the easiest thing to hand to an agent.
 
+When the owner has turned on [AI explanations](/build/run/explain-failure),
+add `--explain` to also ask a language model for the cause and the steps to
+fix it.
+
 With `curl`, the likely cause and the log are separate calls:
 
 ```bash
