@@ -3207,6 +3207,9 @@ pub struct RunnerTestReport {
     pub duration_ms: i64,
     /// Failed tests. The daemon keeps at most 500 per build.
     pub failures: Vec<RunnerTestFailure>,
+    /// Simulator or emulator the step ran on, such as `iPhone 16 (iOS 18.2)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, ToSchema)]
@@ -3226,6 +3229,20 @@ pub struct RunnerTestFailure {
 /// Totals across every test report of a build.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 pub struct BuildTestSummary {
+    pub total: i64,
+    pub passed: i64,
+    pub failed: i64,
+    pub skipped: i64,
+    pub duration_ms: i64,
+}
+
+/// Test totals of one build step.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct BuildTestStepResult {
+    pub step: String,
+    /// Simulator or emulator the step ran on, such as `iPhone 16 (iOS 18.2)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
     pub total: i64,
     pub passed: i64,
     pub failed: i64,
@@ -3264,6 +3281,9 @@ pub struct BuildTestResultsResponse {
     /// Absent when the build reported no test results.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<BuildTestSummary>,
+    /// Totals per step that reported tests, in the order they reported.
+    #[serde(default)]
+    pub steps: Vec<BuildTestStepResult>,
     pub failures: Vec<BuildTestFailure>,
     /// How many recent test-reporting builds the history and flaky check cover.
     pub history_window: i64,

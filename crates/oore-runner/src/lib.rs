@@ -40,6 +40,7 @@ mod analyzer;
 mod app_store_preflight;
 mod app_store_upload;
 mod caches;
+mod devices;
 mod metrics;
 mod publish;
 mod repository_notes;
@@ -6240,6 +6241,8 @@ async fn execute_build_steps(
         test_reports::TEST_REPORTS_DIR_ENV.to_string(),
         step_test_reports_dir.display().to_string(),
     ));
+    // Where steps run: the host workspace, or the guest's in a VM.
+    let step_workspace = guest_workspace.clone().unwrap_or_else(|| workspace.clone());
     let mut report_path_prefixes = vec![workspace.clone()];
     report_path_prefixes.extend(guest_workspace);
 
@@ -6277,11 +6280,24 @@ async fn execute_build_steps(
                 Err(e) => return (steps, Err(e)),
             };
             ios_signing_command_applied |= command_applied;
+            let step_stem = report_file_stem(&step_name);
+            let normalized_command = match &plan_step.device {
+                Some(_) => devices::with_device_flag(&normalized_command),
+                None => normalized_command,
+            };
             let normalized_command = test_reports::with_test_file_reporter(
                 &normalized_command,
-                &step_test_reports_dir.join(format!("{}.json", report_file_stem(&step_name))),
+                &step_test_reports_dir.join(format!("{step_stem}.json")),
             );
             let command_preview = render_command_preview(&normalized_command, &step_env);
+            // A device step runs its command inside the device wrapper; the
+            // log shows the command itself.
+            let run_command = match &plan_step.device {
+                Some(device) => {
+                    devices::wrap(&normalized_command, device, &step_workspace, &step_stem)
+                }
+                None => normalized_command.clone(),
+            };
 
             let _ = append_runner_log_line(
                 client,
@@ -6354,10 +6370,26 @@ async fn execute_build_steps(
                 .await;
             }
 
+            if let Some(device) = &plan_step.device {
+                let _ = append_runner_log_line(
+                    client,
+                    daemon_url,
+                    config,
+                    &job.build_id,
+                    log_seq,
+                    "stdout",
+                    &format!(
+                        "[oore-device] This step runs on {}, created for it and removed after",
+                        devices::describe(device)
+                    ),
+                )
+                .await;
+            }
+
             let spawned = match &vm {
-                Some(vm) => vm.vm.spawn_step(&normalized_command, &step_env).await,
+                Some(vm) => vm.vm.spawn_step(&run_command, &step_env).await,
                 None => {
-                    let mut step_cmd = repository_shell_command(&normalized_command, &workspace);
+                    let mut step_cmd = repository_shell_command(&run_command, &workspace);
                     step_cmd
                         .stdout(std::process::Stdio::piped())
                         .stderr(std::process::Stdio::piped())
@@ -6391,6 +6423,11 @@ async fn execute_build_steps(
                 && let Err(error) = restore_vm_gradle_signing(&vm.vm, dir).await
             {
                 return (steps, Err(error));
+            }
+            // A canceled host step can leave its device behind; a VM's goes
+            // with the VM.
+            if plan_step.device.is_some() && vm.is_none() {
+                remove_leftover_device(&workspace, &step_stem).await;
             }
 
             let finished = now_unix();
@@ -6474,8 +6511,23 @@ async fn execute_build_steps(
                         &test_reports_dir,
                         &report_path_prefixes,
                         &step_name,
+                        plan_step.device.as_ref().map(|device| {
+                            devices::take_device_name(&workspace, &step_stem, device)
+                        }),
                     )
                     .await;
+                    if plan_step.device.is_some() && exit_code != 0 {
+                        upload_device_capture(
+                            client,
+                            daemon_url,
+                            config,
+                            &job.build_id,
+                            log_seq,
+                            &workspace,
+                            &step_stem,
+                        )
+                        .await;
+                    }
                     // The host removed the reports it read; remove the guest's
                     // too, or the next step's copy back reports them again.
                     if let Some(vm) = vm
@@ -8633,6 +8685,61 @@ fn report_file_stem(step_name: &str) -> String {
 
 /// Copy the report a v2 step declares in `reports.tests` into the reports
 /// directory the runner reads after every step.
+/// Removes a device a host step left behind when it was canceled before its
+/// wrapper could.
+async fn remove_leftover_device(workspace: &Path, step_stem: &str) {
+    let state = devices::state_file(workspace, step_stem);
+    if !state.exists() {
+        return;
+    }
+    let mut command = repository_shell_command(&devices::cleanup_command(&state), workspace);
+    command
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    scrub_managed_runner_env(&mut command);
+    let _ = tokio::time::timeout(Duration::from_secs(60), command.status()).await;
+}
+
+/// Uploads the screenshot a failed device step saved, as a build artifact,
+/// since the build stops before the artifacts step.
+async fn upload_device_capture(
+    client: &reqwest::Client,
+    daemon_url: &str,
+    config: &RunnerConfig,
+    build_id: &str,
+    log_seq: &mut BuildLogCursor,
+    workspace: &Path,
+    step_stem: &str,
+) {
+    let file_name = format!("{step_stem}.png");
+    let path = workspace.join(devices::CAPTURES_SUBDIR).join(&file_name);
+    if !path.is_file() {
+        return;
+    }
+    let name = format!("device-failure-{file_name}");
+    let line = match upload_artifact_file(
+        client,
+        daemon_url,
+        config,
+        build_id,
+        &path,
+        "generic",
+        &name,
+        serde_json::json!({ "device_capture": true }),
+    )
+    .await
+    {
+        Ok(()) => format!("[oore-device] Uploaded the failure screenshot as the artifact {name}"),
+        Err(error) => format!("[oore-device] Could not upload the failure screenshot: {error:#}"),
+    };
+    let _ = fs::remove_file(&path);
+    let _ = append_runner_log_line(
+        client, daemon_url, config, build_id, log_seq, "stdout", &line,
+    )
+    .await;
+}
+
 fn copy_declared_test_report(
     workspace: &Path,
     report: &str,
@@ -8692,15 +8799,17 @@ async fn report_step_tests(
     reports_dir: &Path,
     workspaces: &[PathBuf],
     step_name: &str,
+    device: Option<String>,
 ) {
     let masker = &log_seq.masker;
-    let Some(report) =
+    let Some(mut report) =
         test_reports::collect_test_reports(reports_dir, workspaces, step_name, |text| {
             masker.mask(text)
         })
     else {
         return;
     };
+    report.device = device;
     let _ = append_runner_log_line(
         client,
         daemon_url,
@@ -9376,87 +9485,112 @@ async fn scan_and_upload_artifacts(
     println!("Found {} artifact(s) to upload", artifacts.len());
 
     for (path, artifact_type, name) in &artifacts {
-        let file_size = i64::try_from(tokio::fs::metadata(path).await?.len())
-            .context("artifact size exceeds the supported range")?;
-        let checksum = Some(compute_file_sha256(path).await?);
-
-        let metadata = match ios_metadata {
-            Some(value) if artifact_type == "ipa" => value.clone(),
-            _ => serde_json::json!({}),
-        };
-
-        let body = serde_json::json!({
-            "name": name,
-            "artifact_type": artifact_type,
-            "file_size": Some(file_size),
-            "checksum": checksum,
-            "metadata": metadata,
-        });
-
-        let resp = reserve_artifact(client, daemon_url, config, build_id, name, body).await?;
-
-        let create_resp: oore_contract::CreateArtifactResponse = resp.json().await?;
-        let artifact_id = create_resp.artifact.id;
-        let upload_url = runner_artifact_upload_url(daemon_url, &create_resp.upload_url);
-
-        if upload_url.is_empty() {
-            abort_artifact(
-                client,
-                daemon_url,
-                config,
-                build_id,
-                &artifact_id,
-                "artifact storage is not configured",
-            )
-            .await;
-            anyhow::bail!("artifact storage is not configured for {name}");
-        }
-
-        let upload = async {
-            let file = tokio::fs::File::open(path)
-                .await
-                .with_context(|| format!("failed to open artifact {name}"))?;
-            let response = client
-                .put(&upload_url)
-                .header(reqwest::header::CONTENT_LENGTH, file_size.to_string())
-                .body(artifact_upload_body(file))
-                .send()
-                .await?;
-            if !response.status().is_success() {
-                anyhow::bail!("upload returned HTTP {}", response.status());
-            }
-            let response = client
-                .post(format!(
-                    "{}/v1/runners/{}/jobs/{}/artifacts/{}/complete",
-                    daemon_url, config.runner_id, build_id, artifact_id
-                ))
-                .bearer_auth(&config.runner_token)
-                .json(&CompleteArtifactRequest {
-                    error_message: None,
-                })
-                .send()
-                .await?;
-            if !response.status().is_success() {
-                anyhow::bail!("completion returned HTTP {}", response.status());
-            }
-            let _: CompleteArtifactResponse = response.json().await?;
-            Ok::<_, anyhow::Error>(())
-        }
-        .await;
-        if let Err(error) = upload {
-            abort_artifact(
-                client,
-                daemon_url,
-                config,
-                build_id,
-                &artifact_id,
-                &error.to_string(),
-            )
-            .await;
-            return Err(error.context(format!("failed to finalize artifact {name}")));
-        }
+        upload_artifact_file(
+            client,
+            daemon_url,
+            config,
+            build_id,
+            path,
+            artifact_type,
+            name,
+            match ios_metadata {
+                Some(value) if artifact_type == "ipa" => value.clone(),
+                _ => serde_json::json!({}),
+            },
+        )
+        .await?;
         println!("  Uploaded artifact {}", name);
     }
+    Ok(())
+}
+
+/// Reserves, uploads and completes one build artifact.
+#[allow(clippy::too_many_arguments)]
+async fn upload_artifact_file(
+    client: &reqwest::Client,
+    daemon_url: &str,
+    config: &RunnerConfig,
+    build_id: &str,
+    path: &Path,
+    artifact_type: &str,
+    name: &str,
+    metadata: serde_json::Value,
+) -> anyhow::Result<()> {
+    let file_size = i64::try_from(tokio::fs::metadata(path).await?.len())
+        .context("artifact size exceeds the supported range")?;
+    let checksum = Some(compute_file_sha256(path).await?);
+
+    let body = serde_json::json!({
+        "name": name,
+        "artifact_type": artifact_type,
+        "file_size": Some(file_size),
+        "checksum": checksum,
+        "metadata": metadata,
+    });
+
+    let resp = reserve_artifact(client, daemon_url, config, build_id, name, body).await?;
+
+    let create_resp: oore_contract::CreateArtifactResponse = resp.json().await?;
+    let artifact_id = create_resp.artifact.id;
+    let upload_url = runner_artifact_upload_url(daemon_url, &create_resp.upload_url);
+
+    if upload_url.is_empty() {
+        abort_artifact(
+            client,
+            daemon_url,
+            config,
+            build_id,
+            &artifact_id,
+            "artifact storage is not configured",
+        )
+        .await;
+        anyhow::bail!("artifact storage is not configured for {name}");
+    }
+
+    let upload = async {
+        let file = tokio::fs::File::open(path)
+            .await
+            .with_context(|| format!("failed to open artifact {name}"))?;
+        let response = client
+            .put(&upload_url)
+            .header(reqwest::header::CONTENT_LENGTH, file_size.to_string())
+            .body(artifact_upload_body(file))
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            anyhow::bail!("upload returned HTTP {}", response.status());
+        }
+        let response = client
+            .post(format!(
+                "{}/v1/runners/{}/jobs/{}/artifacts/{}/complete",
+                daemon_url, config.runner_id, build_id, artifact_id
+            ))
+            .bearer_auth(&config.runner_token)
+            .json(&CompleteArtifactRequest {
+                error_message: None,
+            })
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            anyhow::bail!("completion returned HTTP {}", response.status());
+        }
+        let _: CompleteArtifactResponse = response.json().await?;
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    if let Err(error) = upload {
+        abort_artifact(
+            client,
+            daemon_url,
+            config,
+            build_id,
+            &artifact_id,
+            &error.to_string(),
+        )
+        .await;
+        return Err(error.context(format!("failed to finalize artifact {name}")));
+    }
+    println!("  Uploaded artifact {}", name);
     Ok(())
 }
 
@@ -10466,6 +10600,7 @@ mod secret_tests {
                     platform: None,
                     flavor: None,
                     test_report: None,
+                    device: None,
                 })
                 .collect(),
             artifact_patterns: vec![],
