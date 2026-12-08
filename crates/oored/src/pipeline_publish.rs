@@ -544,10 +544,17 @@ pub async fn get_job_publish_plan(
         .map(|(config, _)| config)
         .filter(|config| config.enabled);
 
-    let mut app_store =
-        crate::app_store_publish::runner_plan(&state.db, &state.encryption_key, &pipeline_id)
-            .await
-            .map_err(|e| store_error("Failed to load App Store publish settings", e))?;
+    let job_app_store = crate::signing_identities::job_app_store(&state.db, &job_id)
+        .await
+        .map_err(|e| store_error("Failed to load App Store publish settings", e))?;
+    let mut app_store = crate::app_store_publish::runner_plan(
+        &state.db,
+        &state.encryption_key,
+        &pipeline_id,
+        job_app_store,
+    )
+    .await
+    .map_err(|e| store_error("Failed to load App Store publish settings", e))?;
     // The runner gets a decided pre-flight level, not `auto`.
     let mut google_play = google_play;
     if let Some(config) = google_play.as_mut() {

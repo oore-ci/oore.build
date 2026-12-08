@@ -932,6 +932,9 @@ pub(crate) struct WorkflowBinding {
     pub approval_required: Option<bool>,
     /// Replaces the TestFlight groups of an upload to TestFlight.
     pub testflight_groups: Option<Vec<String>>,
+    /// The file names an App Store Connect upload for this workflow, so the
+    /// upload runs even when the pipeline's App Store settings are off.
+    pub app_store_upload: bool,
 }
 
 impl WorkflowBinding {
@@ -951,6 +954,9 @@ impl WorkflowBinding {
         }
         if let Some(groups) = &self.testflight_groups {
             snapshot["testflight_groups"] = serde_json::json!(groups);
+        }
+        if self.app_store_upload {
+            snapshot["app_store_upload"] = serde_json::json!(true);
         }
     }
 }
@@ -1023,6 +1029,7 @@ pub(crate) async fn resolve_workflow_binding(
         testflight_groups: settings.testflight_groups.clone(),
         ..WorkflowBinding::default()
     };
+    binding.app_store_upload = needs_app_store_export && !binding.publish_disabled;
     for (platform, kind, picked, named) in [
         (
             "android",
@@ -1367,6 +1374,56 @@ pub(crate) async fn job_publish_disabled(
     Ok(disabled.unwrap_or(0) != 0)
 }
 
+/// What App Store publishing needs to know about a build.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct JobAppStore {
+    /// `Some` when the build's workflow signs iOS with a library identity:
+    /// that identity's export method, which replaces the pipeline's iOS
+    /// signing settings. `Some(None)` is an identity that is gone or has no
+    /// export method.
+    pub identity_export: Option<Option<IosExportMethod>>,
+    /// The build's file names an App Store Connect upload.
+    pub file_upload: bool,
+}
+
+/// The iOS identity and file upload a build was created with.
+pub(crate) async fn job_app_store(pool: &SqlitePool, job_id: &str) -> sqlx::Result<JobAppStore> {
+    let row: Option<(Option<String>, i64)> = sqlx::query_as(
+        "SELECT json_extract(config_snapshot, '$.signing_identities.ios'), \
+                COALESCE(json_extract(config_snapshot, '$.app_store_upload'), 0) \
+         FROM builds WHERE id = ?1",
+    )
+    .bind(job_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((identity_id, file_upload)) = row else {
+        return Ok(JobAppStore::default());
+    };
+    let identity_export = match identity_id {
+        Some(identity_id) => {
+            let summary: Option<String> = sqlx::query_scalar(
+                "SELECT i.summary FROM project_signing_identities i \
+                 JOIN builds b ON b.project_id = i.project_id \
+                 WHERE i.id = ?1 AND b.id = ?2",
+            )
+            .bind(&identity_id)
+            .bind(job_id)
+            .fetch_optional(pool)
+            .await?;
+            Some(summary.and_then(|summary| {
+                serde_json::from_str::<Summary>(&summary)
+                    .ok()
+                    .and_then(|summary| summary.export_method)
+            }))
+        }
+        None => None,
+    };
+    Ok(JobAppStore {
+        identity_export,
+        file_upload: file_upload != 0,
+    })
+}
+
 /// TestFlight groups the build's workflow settings chose, if any.
 pub(crate) async fn job_testflight_groups(
     pool: &SqlitePool,
@@ -1531,6 +1588,7 @@ mod tests {
         assert_eq!(binding.android_identity_id.as_deref(), Some("a1"));
         assert_eq!(binding.ios_identity_id.as_deref(), Some("i-store"));
         assert!(!binding.publish_disabled);
+        assert!(binding.app_store_upload);
 
         // Another project's identity is not found by name.
         let foreign = SigningSpec {
@@ -1579,6 +1637,7 @@ mod tests {
             .unwrap();
         assert_eq!(binding.ios_identity_id.as_deref(), Some("i-adhoc"));
         assert!(binding.publish_disabled);
+        assert!(!binding.app_store_upload);
 
         // The runner gets the material of the identity in the snapshot.
         let mut snapshot = serde_json::json!({});
@@ -1588,6 +1647,7 @@ mod tests {
             publish_disabled: true,
             approval_required: None,
             testflight_groups: Some(vec!["QA".into()]),
+            app_store_upload: false,
         }
         .write_to(&mut snapshot);
         sqlx::query(
@@ -1611,5 +1671,122 @@ mod tests {
             job_testflight_groups(&pool, "b1").await.unwrap(),
             Some(vec!["QA".to_string()])
         );
+    }
+
+    async fn add_build(pool: &SqlitePool, id: &str, number: i64, snapshot: serde_json::Value) {
+        sqlx::query(
+            "INSERT INTO builds (id, project_id, pipeline_id, build_number, status, trigger_type, config_snapshot, queued_at, created_at, updated_at) \
+             VALUES (?1, 'p1', 'pl1', ?2, 'running', 'manual', ?3, 0, 0, 0)",
+        )
+        .bind(id)
+        .bind(number)
+        .bind(snapshot.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// A workflow that signs with an App Store identity from the library
+    /// uploads with the app's App Store Connect key, though the pipeline's
+    /// own iOS signing is ad hoc and its App Store settings are off.
+    #[tokio::test]
+    async fn app_store_uploads_follow_the_workflow_identity_and_the_app_key() {
+        use crate::app_store_publish::{publishing_enabled, runner_plan};
+
+        let pool = pool().await;
+        let key = [3u8; 32];
+        for (id, name, export) in [
+            ("i-adhoc", "coin-adhoc", IosExportMethod::AdHoc),
+            ("i-store", "coin-store", IosExportMethod::AppStore),
+        ] {
+            add_identity(
+                &pool,
+                id,
+                "p1",
+                name,
+                "ios_distribution",
+                &format!(r#"{{"export_method":"{}"}}"#, export.as_str()),
+                &key,
+                &ios(export),
+            )
+            .await;
+        }
+        sqlx::query(
+            "INSERT INTO pipeline_ios_signing_settings (id, pipeline_id, enabled, mode, export_method, created_at, updated_at) \
+             VALUES ('s1', 'pl1', 1, 'manual', 'ad_hoc', 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO app_store_connect_keys (id, name, key_id, issuer_id, private_key_encrypted, created_at, updated_at) \
+             VALUES ('k1', 'Team', 'APPKEY1234', 'issuer', ?1, 0, 0)",
+        )
+        .bind(crypto::encrypt("app-pem", &key).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO project_store_connections (id, project_id, store, app_store_connect_key_id, created_at, updated_at) \
+             VALUES ('c1', 'p1', 'app_store', 'k1', 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let release = |file_upload: bool| {
+            let mut snapshot = serde_json::json!({});
+            WorkflowBinding {
+                ios_identity_id: Some("i-store".into()),
+                app_store_upload: file_upload,
+                ..WorkflowBinding::default()
+            }
+            .write_to(&mut snapshot);
+            snapshot
+        };
+        add_build(&pool, "b-release", 1, release(true)).await;
+        add_build(&pool, "b-release-settings", 2, release(false)).await;
+        add_build(
+            &pool,
+            "b-adhoc",
+            3,
+            serde_json::json!({ "signing_identities": { "ios": "i-adhoc" }, "app_store_upload": true }),
+        )
+        .await;
+        add_build(&pool, "b-plain", 4, serde_json::json!({})).await;
+
+        let plan = |job: &'static str| {
+            let pool = pool.clone();
+            async move {
+                let app_store = job_app_store(&pool, job).await.unwrap();
+                runner_plan(&pool, &key, "pl1", app_store).await.unwrap()
+            }
+        };
+
+        // The file's upload needs no App Store settings on the pipeline.
+        let uploaded = plan("b-release").await.expect("release uploads");
+        assert!(uploaded.config.enabled);
+        assert_eq!(uploaded.credentials.key_id, "APPKEY1234");
+        assert_eq!(uploaded.credentials.private_key_pem, "app-pem");
+        assert!(publishing_enabled(&pool, "pl1", "b-release").await.unwrap());
+        // Ad hoc profiles never upload, and nothing turns the others on.
+        assert!(plan("b-adhoc").await.is_none());
+        assert!(plan("b-release-settings").await.is_none());
+        assert!(plan("b-plain").await.is_none());
+
+        // With the settings on, the library identity decides the export and
+        // the pipeline's ad hoc signing keeps other builds from uploading.
+        sqlx::query(
+            "INSERT INTO pipeline_publish_targets (id, pipeline_id, store, enabled, config, created_at, updated_at) \
+             VALUES ('t1', 'pl1', 'app_store', 1, '{\"enabled\":true,\"destination\":\"testflight\",\"testflight_groups\":[\"QA\"]}', 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let settings = plan("b-release-settings").await.expect("settings upload");
+        assert_eq!(settings.config.testflight_groups, vec!["QA"]);
+        assert!(plan("b-plain").await.is_none());
+        assert!(!publishing_enabled(&pool, "pl1", "b-plain").await.unwrap());
+        assert!(plan("b-adhoc").await.is_none());
     }
 }
