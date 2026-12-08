@@ -486,7 +486,7 @@ impl PlanPublish {
                     }
                 }
                 None => Err(format!(
-                    "{} publishes with the pipeline's App Store Connect settings, which are not set up. In the pipeline's Publish settings, turn on App Store Connect, and in its iOS signing settings export App Store IPAs with an App Store Connect API key; the file's settings replace the settings' destination, groups and review options",
+                    "{} uploads to App Store Connect, but this build has no App Store Connect API key or is not signed with App Store profiles. Connect App Store Connect in the app's Stores, and sign iOS with an App Store identity from the signing library (`signing.ios`) or set the pipeline's iOS export method to App Store",
                     planned.source
                 )),
             },
@@ -2107,7 +2107,7 @@ impl ConfigV2 {
             });
         if declares_publish {
             notices.push(
-                "`publish` replaces the pipeline's Publish settings for the stores it names: the file sets the Google Play track, rollout, draft and service account, and the App Store Connect destination and groups; a Google Play upload without `service_account`, and every App Store Connect upload, still needs the store turned on in the pipeline's Publish settings, or the publish step fails"
+                "`publish` replaces the pipeline's Publish settings for the stores it names: the file sets the Google Play track, rollout, draft and service account, and the App Store Connect destination and groups; a Google Play upload without `service_account` still needs Google Play turned on in the pipeline's Publish settings, and an App Store Connect upload needs the app's App Store Connect connection and iOS signing with App Store profiles, or the publish step fails"
                     .to_string(),
             );
             notices.extend(self.publish_notices());
@@ -4796,8 +4796,8 @@ mod tests {
         assert!(play.contains("\"Upload after each build\""), "{play}");
         let app_store = effective.app_store.unwrap_err();
         assert!(
-            app_store.contains("turn on App Store Connect")
-                && app_store.contains("App Store Connect API key"),
+            app_store.contains("Connect App Store Connect in the app's Stores")
+                && app_store.contains("`signing.ios`"),
             "{app_store}"
         );
         // Without a file publish, missing settings just mean no upload.

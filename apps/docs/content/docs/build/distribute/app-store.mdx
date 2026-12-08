@@ -262,11 +262,12 @@ workflows:
   `invalid_signing`.
 - `publish.app_store` sets the destination, groups, `submit_for_review` and
   `phased_release`, in place of the **Publishing** row's.
-- The upload still uses the pipeline's App Store Connect API key, so keep the
-  pipeline's iOS signing on with **Distribution** set to **App Store**, and
-  App Store Connect publishing turned on as in
-  [step 2](#2-turn-on-publishing). Release notes and the export compliance
-  answer also come from the **Publishing** row.
+- The upload uses the app's App Store Connect connection under **Stores**.
+  With a workflow identity that holds App Store profiles, it needs no App
+  Store settings on the pipeline, and the pipeline's own iOS signing can stay
+  ad hoc for other workflows. When App Store Connect publishing is on as in
+  [step 2](#2-turn-on-publishing), release notes and the export compliance
+  answer come from the **Publishing** row.
 - To stop one workflow's uploads without a commit, open the pipeline's
   **Source and triggers** row, select **Settings** on the workflow, and turn
   **Publishing** off. **iOS signing** there can pick another identity.

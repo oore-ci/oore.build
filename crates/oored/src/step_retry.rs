@@ -290,7 +290,8 @@ pub(crate) async fn retryable_steps(
                 }
             }
             PUBLISH_APP_STORE_STEP => {
-                crate::app_store_publish::publishing_enabled(pool, &build.pipeline_id).await?
+                crate::app_store_publish::publishing_enabled(pool, &build.pipeline_id, &build.id)
+                    .await?
                     && crate::app_store_publish::uploaded_ipa_artifact_id(pool, &build.id)
                         .await?
                         .is_some()

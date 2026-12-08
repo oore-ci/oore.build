@@ -100,11 +100,13 @@ pipeline:
   uploads `mapping.txt`. Turn Google Play publishing on in the pipeline's
   **Publishing** row only to set an expected package, notes from files or
   an in-app update priority.
-- **App Store Connect**: turn on App Store Connect publishing in the
-  **Publishing** row, and keep the pipeline's iOS signing on with
-  **Distribution** set to **App Store** and an App Store Connect API key. The
-  upload uses that key. The certificate and profiles come from
-  `coin-app-store`.
+- **App Store Connect**: the upload uses the app's App Store Connect
+  connection under **Stores**, and the certificate and profiles come from
+  `coin-app-store`. It needs no App Store settings on the pipeline, and the
+  pipeline's own iOS signing can stay ad hoc for the other workflow. Turn App
+  Store Connect publishing on in the **Publishing** row only for release
+  notes from the row, the export compliance answer, or to upload with the
+  pipeline's own API key.
 
 ## 4. Choose what starts each workflow
 
@@ -165,8 +167,9 @@ push.
 
 **The App Store Connect upload fails because App Store Connect is not set up**
 
-Turn on App Store Connect publishing in the pipeline's **Publishing** row, and
-set the pipeline's iOS signing to App Store with an API key.
+Connect App Store Connect in the app's **Stores**, and sign the workflow with
+an identity that holds App Store profiles (`signing.ios`), or set the
+pipeline's iOS signing to App Store.
 
 ## Next step
 
