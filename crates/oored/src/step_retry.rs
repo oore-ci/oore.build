@@ -277,9 +277,24 @@ pub(crate) async fn retryable_steps(
         }
         let ready = match step {
             PUBLISH_PLAY_STEP => {
-                let enabled = crate::pipeline_publish::load_google_play(pool, &build.pipeline_id)
-                    .await?
-                    .is_some_and(|(config, _)| config.enabled);
+                let enabled =
+                    match crate::pipeline_publish::job_environment(pool, &build.id, "android")
+                        .await?
+                    {
+                        Some(Some(environment)) => {
+                            crate::pipeline_publish::environment_google_play(
+                                pool,
+                                &build.pipeline_id,
+                                &environment,
+                            )
+                            .await?
+                            .is_some()
+                        }
+                        Some(None) => false,
+                        None => crate::pipeline_publish::load_google_play(pool, &build.pipeline_id)
+                            .await?
+                            .is_some_and(|(config, _)| config.enabled),
+                    };
                 if !enabled {
                     false
                 } else {

@@ -81,7 +81,7 @@ read:
   ios export: App Store, because the workflow uploads to App Store Connect; identity coin-app-store must hold App Store profiles
   store credentials:
     google play: service account secret PLAY_SERVICE_ACCOUNT (workflows.release.targets.android.publish.play.service_account)
-    app store connect: the API key in the pipeline's iOS signing settings
+    app store connect: the API key of the app's App Store Connect connection
 ```
 
 Secret references are printed as written; the runner resolves them during the

@@ -164,17 +164,58 @@ pub struct PlanPublish {
     pub testflight: Option<PlannedPublish<TestflightPublishSpec>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_store: Option<PlannedPublish<AppStorePublishSpec>>,
+    /// `publish.environment` per platform: the daemon resolves each key to
+    /// the environment's store, track and policy when the build is created.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub environments: Vec<PlannedPublish<EnvironmentPublishSpec>>,
+}
+
+/// `publish.environment`: upload to an environment of the app, with the
+/// environment's store, track, rollout policy and approval rule.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EnvironmentPublishSpec {
+    /// The environment's key, such as `beta`.
+    pub environment: String,
+    pub platform: BuildPlatform,
+}
+
+/// Longest environment key, as the environments API allows.
+pub const MAX_ENVIRONMENT_KEY_LENGTH: usize = 32;
+
+/// Lowercase letters, digits and dashes, starting with a letter.
+pub fn is_valid_environment_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_ENVIRONMENT_KEY_LENGTH
+        && key.starts_with(|c: char| c.is_ascii_lowercase())
+        && key
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 impl PlanPublish {
     pub fn is_empty(&self) -> bool {
-        self.play.is_none() && self.testflight.is_none() && self.app_store.is_none()
+        self.play.is_none()
+            && self.testflight.is_none()
+            && self.app_store.is_none()
+            && self.environments.is_empty()
     }
 
     /// Whether this plan uploads to App Store Connect, so its iOS build must
     /// be exported for the App Store.
     pub fn needs_app_store_export(&self) -> bool {
-        self.testflight.is_some() || self.app_store.is_some()
+        self.testflight.is_some()
+            || self.app_store.is_some()
+            || self.environment(BuildPlatform::Ios).is_some()
+    }
+
+    /// The `publish.environment` of `platform`'s target, if it names one.
+    pub fn environment(
+        &self,
+        platform: BuildPlatform,
+    ) -> Option<&PlannedPublish<EnvironmentPublishSpec>> {
+        self.environments
+            .iter()
+            .find(|planned| planned.spec.platform == platform)
     }
 
     /// One line per upload, for plan output.
@@ -258,6 +299,19 @@ impl PlanPublish {
                         ),
                     }
                 }
+            });
+        }
+        for environment in &self.environments {
+            let platform = platform_key(&environment.spec.platform);
+            lines.push(match &environment.error {
+                Some(error) => format!(
+                    "{platform} publishes to an environment ({}), but its publish step will fail: {error}",
+                    environment.source
+                ),
+                None => format!(
+                    "{platform} publishes to the {} environment, with its store, track and rollout policy ({})",
+                    environment.spec.environment, environment.source
+                ),
             });
         }
         lines
@@ -349,7 +403,45 @@ impl PlanPublish {
             };
         }
         let mut notes = Vec::new();
-        let google_play = match &self.play {
+        // An environment upload takes the settings the daemon resolved from
+        // the environment as they are.
+        let from_environment = |platform: BuildPlatform, store: &str, resolved: bool| {
+            self.environment(platform).map(|environment| match &environment.error {
+                Some(error) => Err(error.clone()),
+                None if resolved => Ok(()),
+                None => Err(format!(
+                    "{} publishes to the {} environment, but Oore sent no {store} settings for it; check that the environment exists, that the app's {store} connection is set up and, for App Store Connect, that iOS signs with App Store profiles",
+                    environment.source, environment.spec.environment
+                )),
+            })
+        };
+        let google_play =
+            match from_environment(BuildPlatform::Android, "Google Play", google_play.is_some()) {
+                Some(Ok(())) => Ok(google_play),
+                Some(Err(error)) => Err(error),
+                None => self.apply_play(google_play, &mut notes),
+            };
+        let app_store =
+            match from_environment(BuildPlatform::Ios, "App Store Connect", app_store.is_some()) {
+                Some(Ok(())) => Ok(app_store),
+                Some(Err(error)) => Err(error),
+                None => self.apply_app_store(app_store),
+            };
+        EffectivePublish {
+            changelog,
+            google_play,
+            app_store,
+            notes,
+            rehearsal: is_rehearsal,
+        }
+    }
+
+    fn apply_play(
+        &self,
+        google_play: Option<GooglePlayPublishConfig>,
+        notes: &mut Vec<String>,
+    ) -> Result<Option<GooglePlayPublishConfig>, String> {
+        match &self.play {
             None => Ok(google_play),
             Some(PlannedPublish {
                 error: Some(error), ..
@@ -409,7 +501,13 @@ impl PlanPublish {
                     },
                 }
             }
-        };
+        }
+    }
+
+    fn apply_app_store(
+        &self,
+        app_store: Option<RunnerAppStorePublishPlan>,
+    ) -> Result<Option<RunnerAppStorePublishPlan>, String> {
         // Validation allows only one of `testflight` and `app_store`; the
         // older `testflight` is `app_store` with destination testflight.
         let app_store_spec = self
@@ -431,7 +529,7 @@ impl PlanPublish {
                 error: testflight.error.clone(),
             })
             .or_else(|| self.app_store.clone());
-        let app_store = match app_store_spec {
+        match app_store_spec {
             None => Ok(app_store),
             Some(PlannedPublish {
                 error: Some(error), ..
@@ -490,13 +588,6 @@ impl PlanPublish {
                     planned.source
                 )),
             },
-        };
-        EffectivePublish {
-            changelog,
-            google_play,
-            app_store,
-            notes,
-            rehearsal: is_rehearsal,
         }
     }
 }
@@ -1079,6 +1170,10 @@ pub struct PublishSpec {
     pub testflight: Option<TestflightPublishSpec>,
     #[serde(default)]
     pub app_store: Option<AppStorePublishSpec>,
+    /// Key of an environment of the app: the upload goes to its store and
+    /// track with its rollout policy and approval rule.
+    #[serde(default)]
+    pub environment: Option<String>,
 }
 
 /// `publish.app_store`: an App Store Connect upload. `testflight: { group }`
@@ -2740,6 +2835,27 @@ impl ConfigV2 {
                     error,
                 });
             }
+            if let Some(environment) = &spec.environment {
+                let key = resolve(environment, "environment");
+                let error = match &key {
+                    Err(error) => Some(error.clone()),
+                    Ok(key) if !is_valid_environment_key(key) => Some(format!(
+                        "{path}.environment '{key}' must be an environment key: lowercase letters, digits or dashes, starting with a letter, at most {MAX_ENVIRONMENT_KEY_LENGTH} characters"
+                    )),
+                    Ok(_) => flavor_error,
+                };
+                if error.as_deref().is_some_and(is_limit_error) {
+                    return Err(vec![error.unwrap_or_default()]);
+                }
+                publish.environments.push(PlannedPublish {
+                    spec: EnvironmentPublishSpec {
+                        environment: key.unwrap_or_else(|_| environment.trim().to_string()),
+                        platform: target.platform.clone(),
+                    },
+                    source: format!("{path}.environment"),
+                    error,
+                });
+            }
         }
 
         // Target builds, one per platform and flavor.
@@ -3156,9 +3272,28 @@ fn check_target(
             ));
         }
     }
-    if publish.play.is_none() && publish.testflight.is_none() && publish.app_store.is_none() {
+    if let Some(environment) = &publish.environment {
+        if !matches!(platform, BuildPlatform::Android | BuildPlatform::Ios) {
+            errors.push(format!(
+                "{path}.publish.environment is only available for android and ios"
+            ));
+        }
+        if environment.trim().is_empty() {
+            errors.push(format!("{path}.publish.environment must not be empty"));
+        }
+        if publish.play.is_some() || publish.testflight.is_some() || publish.app_store.is_some() {
+            errors.push(format!(
+                "{path}.publish sets environment with play, testflight or app_store; the environment already names the store and track, so use one or the other"
+            ));
+        }
+    }
+    if publish.play.is_none()
+        && publish.testflight.is_none()
+        && publish.app_store.is_none()
+        && publish.environment.is_none()
+    {
         errors.push(format!(
-            "{path}.publish must set play, testflight or app_store"
+            "{path}.publish must set play, testflight, app_store or environment"
         ));
     }
 }
@@ -4589,6 +4724,85 @@ mod tests {
                 private_key_pem: "PEM".to_string(),
             },
         }
+    }
+
+    #[test]
+    fn publish_environment_names_an_environment_per_target() {
+        let yaml = "version: 2\ntargets:\n  android:\n    build: flutter build appbundle\n  ios:\n    build: flutter build ipa\nworkflows:\n  beta:\n    targets:\n      android:\n        build: flutter build appbundle\n        publish: { environment: beta }\n      ios:\n        build: flutter build ipa\n        publish: { environment: beta-ios }\n  adhoc: {}\n";
+        let beta = publish_of(yaml, Some("beta"));
+        assert!(beta.play.is_none() && beta.app_store.is_none());
+        let android = beta.environment(BuildPlatform::Android).unwrap();
+        assert_eq!(android.spec.environment, "beta");
+        assert_eq!(
+            android.source,
+            "workflows.beta.targets.android.publish.environment"
+        );
+        assert_eq!(
+            beta.environment(BuildPlatform::Ios)
+                .unwrap()
+                .spec
+                .environment,
+            "beta-ios"
+        );
+        assert!(beta.needs_app_store_export());
+        assert_eq!(
+            beta.describe()[0],
+            "android publishes to the beta environment, with its store, track and rollout policy (workflows.beta.targets.android.publish.environment)"
+        );
+        assert!(publish_of(yaml, Some("adhoc")).is_empty());
+
+        // The environment names the store, so it stands alone.
+        assert!(
+            errors("version: 2\ntargets:\n  android:\n    build: flutter build appbundle\n    publish: { environment: beta, play: { track: internal } }\n")
+                .contains("targets.android.publish sets environment with play, testflight or app_store")
+        );
+        assert!(
+            errors("version: 2\ntargets:\n  macos:\n    build: flutter build macos\n    publish: { environment: beta }\n")
+                .contains("publish.environment is only available for android and ios")
+        );
+        // A key the environments API would refuse fails only the publish step.
+        let bad = publish_of(
+            "version: 2\ntargets:\n  android:\n    build: flutter build appbundle\n    publish: { environment: Beta }\n",
+            None,
+        );
+        assert!(
+            bad.environments[0]
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("'Beta' must be an environment key")
+        );
+    }
+
+    #[test]
+    fn environment_uploads_take_the_daemon_settings_as_they_are() {
+        let yaml = "version: 2\ntargets:\n  android:\n    build: flutter build appbundle\n    publish: { environment: beta }\n  ios:\n    build: flutter build ipa\n    publish: { environment: store }\n";
+        let publish = publish_of(yaml, None);
+        let settings = |google_play, app_store| RunnerPublishPlan {
+            changelog: None,
+            google_play,
+            app_store,
+            disabled: false,
+            frozen: None,
+            rehearsal: None,
+        };
+        let mut beta = play_settings();
+        beta.track = "beta".into();
+        let effective = publish.apply(settings(Some(beta.clone()), Some(app_store_settings())));
+        assert_eq!(effective.google_play.unwrap(), Some(beta));
+        assert_eq!(
+            effective.app_store.unwrap().unwrap().config,
+            app_store_settings().config
+        );
+        // Nothing resolved for an environment fails its publish step.
+        let effective = publish.apply(settings(None, None));
+        assert!(
+            effective
+                .google_play
+                .unwrap_err()
+                .starts_with("targets.android.publish.environment publishes to the beta environment, but Oore sent no Google Play settings")
+        );
+        assert!(effective.app_store.is_err());
     }
 
     #[test]
