@@ -559,7 +559,7 @@ pub(crate) async fn runner_plan(
             return Ok(None);
         }
         anyhow::bail!(
-            "App Store publishing is on but the pipeline has no App Store Connect API key"
+            "App Store publishing is on but there is no App Store Connect API key: connect App Store Connect in the app's Stores, or add a key in the pipeline's iOS signing"
         );
     };
     Ok(Some(RunnerAppStorePublishPlan {
@@ -580,7 +580,12 @@ pub(crate) async fn publishing_enabled(
     job_id: &str,
 ) -> anyhow::Result<bool> {
     let job = crate::signing_identities::job_app_store(pool, job_id).await?;
-    Ok(job_config(pool, pipeline_id, job).await?.is_some())
+    // Without a key the runner gets no App Store upload to retry.
+    Ok(job_config(pool, pipeline_id, job)
+        .await?
+        .is_some_and(|(_, signing)| {
+            signing.is_some_and(|row| row.api_private_key_encrypted.is_some())
+        }))
 }
 
 // ── Upload outcome ──────────────────────────────────────────────

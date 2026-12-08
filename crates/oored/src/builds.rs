@@ -427,17 +427,6 @@ fn create_config_snapshot(
 
 /// Record the pipeline's v2 workflow, which the runner plans. Pipelines
 /// without one keep the snapshot they always had.
-fn set_snapshot_workflow(snapshot: &mut serde_json::Value, pipeline_row: &sqlx::sqlite::SqliteRow) {
-    set_snapshot_workflow_name(
-        snapshot,
-        pipeline_row
-            .try_get::<Option<String>, _>("workflow")
-            .ok()
-            .flatten()
-            .as_deref(),
-    );
-}
-
 fn set_snapshot_workflow_name(snapshot: &mut serde_json::Value, workflow: Option<&str>) {
     if let Some(workflow) = workflow {
         snapshot["workflow"] = serde_json::json!(workflow);
@@ -3507,9 +3496,40 @@ pub async fn create_scheduled_build(
     let concurrency: ConcurrencyPolicy =
         serde_json::from_str(&row.get::<String, _>("concurrency")).unwrap_or_default();
     let (timeout_minutes, approval_policy) = pipeline_gates(&row);
-    let approval_required = approval_policy.applies_to("schedule");
+    let config_path: String = row.get("config_path");
+    let workflow: Option<String> = row.try_get("workflow").ok().flatten();
+    // The workflow's signing identities and publish settings, as for a
+    // webhook build: a reference the library cannot satisfy still queues
+    // the build, which then fails with the reason when it asks for signing.
+    let file = match crate::repository_workflows::load_pipeline_file(
+        pool,
+        encryption_key,
+        &project_id,
+        &config_path,
+        Some(&commit_sha),
+    )
+    .await
+    {
+        Ok(Some(crate::repository_workflows::PipelineFile::Parsed { config, .. })) => Some(config),
+        _ => None,
+    };
+    let (binding, binding_error) = match workflow_binding(
+        pool,
+        &project_id,
+        pipeline_id,
+        file.as_deref(),
+        workflow.as_deref(),
+    )
+    .await
+    {
+        Ok(binding) => (binding, None),
+        Err(message) => (Default::default(), Some(message)),
+    };
+    let approval_required = binding
+        .approval_required
+        .unwrap_or_else(|| approval_policy.applies_to("schedule"));
     let mut config_snapshot = create_config_snapshot(
-        &row.get::<String, _>("config_path"),
+        &config_path,
         &execution_config,
         timeout_minutes,
         "schedule",
@@ -3517,7 +3537,11 @@ pub async fn create_scheduled_build(
         Some(&branch),
         (&repository_id, &repo_url),
     );
-    set_snapshot_workflow(&mut config_snapshot, &row);
+    set_snapshot_workflow_name(&mut config_snapshot, workflow.as_deref());
+    binding.write_to(&mut config_snapshot);
+    if let Some(message) = &binding_error {
+        config_snapshot["signing_error"] = serde_json::json!(message);
+    }
 
     let now = now_unix();
     let build_id = Uuid::new_v4().to_string();
