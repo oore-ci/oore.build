@@ -305,11 +305,11 @@ impl PlanPublish {
             let platform = platform_key(&environment.spec.platform);
             lines.push(match &environment.error {
                 Some(error) => format!(
-                    "{platform} publishes to an environment ({}), but its publish step will fail: {error}",
+                    "{platform} publishes to a track of the app ({}), but its publish step will fail: {error}",
                     environment.source
                 ),
                 None => format!(
-                    "{platform} publishes to the {} environment, with its store, track and rollout policy ({})",
+                    "{platform} publishes to the app's {} track ({})",
                     environment.spec.environment, environment.source
                 ),
             });
@@ -4747,7 +4747,7 @@ mod tests {
         assert!(beta.needs_app_store_export());
         assert_eq!(
             beta.describe()[0],
-            "android publishes to the beta environment, with its store, track and rollout policy (workflows.beta.targets.android.publish.environment)"
+            "android publishes to the app's beta track (workflows.beta.targets.android.publish.environment)"
         );
         assert!(publish_of(yaml, Some("adhoc")).is_empty());
 
