@@ -5434,6 +5434,11 @@ async fn execute_step_retry(
     )
     .await
     .map_err(|error| anyhow::anyhow!("Failed to load publish settings for this build: {error}"))?;
+    if let Some(reason) = &publish_plan.frozen {
+        anyhow::bail!(
+            "Releases are frozen for this app ({reason}). Retry the upload once the freeze is lifted."
+        );
+    }
     for step in retry_steps {
         let enabled = match step.as_str() {
             PUBLISH_PLAY_STEP => publish_plan.google_play.is_some(),

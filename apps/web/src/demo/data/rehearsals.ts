@@ -30,6 +30,15 @@ export const demoRehearsals = new Map<string, BuildRehearsalResponse>([
           remembered: false,
         },
         {
+          store: 'app_store',
+          code: 'signing_expiry_0',
+          level: 'warn',
+          title: 'Distribution certificate expires in 12 days',
+          detail:
+            "It runs out on 20 Dec 2026. A release after that date fails to sign; replace it in the pipeline's iOS signing first.",
+          remembered: false,
+        },
+        {
           store: 'google_play',
           code: 'play_release_notes',
           level: 'warn',

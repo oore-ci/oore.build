@@ -48,12 +48,20 @@ entitlement or an invalid icon.
 Oore also adds the pipeline's store readiness checks, the same ones shown on
 the pipeline's **Publishing** row.
 
+For the App Store, Oore also checks when the pipeline's distribution
+certificate and provisioning profiles run out: an expired file blocks, and one
+that runs out within 30 days is a warning, since a release planned for later
+would fail to sign.
+
 ## Read the result
 
 When the rehearsal finishes, the build page shows one of these:
 
-- **Ready to release**: every store would take it. Choose **Release this
-  commit** to run the real release with the same pipeline, workflow and
+- **Ready to release**: every store would take it. Choose **Release to
+  Google Play** (or **App Store Connect**, or both) to upload the exact
+  signed files the rehearsal checked. Nothing is built again. If the
+  rehearsal's files were already removed, the button reads **Release this
+  commit** and runs a new release with the same pipeline, workflow and
   commit.
 - **Fix N things before you release**: each item says what the store refused,
   with a link to the page in Play Console or App Store Connect that fixes it.
@@ -62,10 +70,19 @@ When the rehearsal finishes, the build page shows one of these:
   the stores answered. The build log shows why.
 
 A rehearsal checks both stores before it fails, so one run lists every fix.
+When one store passes and the other does not, you can still release to the
+store that passed with **Release to Google Play only** (or **App Store Connect
+only**), then rehearse the other again after the fix.
+
+From the CLI, release a rehearsal with
+`oore build retry-step <build> --step publish-play` (or `publish-app-store`).
+Only stores whose rehearsal check passed are accepted.
 
 ## Good to know
 
 - A release freeze does not stop a rehearsal, because nothing is released.
-- The rehearsal uses a version code like any other build. The release that
-  follows gets a higher one.
+- Releasing the rehearsal uploads its version code, which the rehearsal
+  checked was free. A new release of the commit gets a higher one.
+- A release freeze and the pipeline's approval rule apply to releasing a
+  rehearsal, as to any release.
 - The findings are also at `GET /v1/builds/{build_id}/rehearsal`.

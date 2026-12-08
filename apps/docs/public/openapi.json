@@ -21057,6 +21057,13 @@
               }
             ]
           },
+          "retries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuildRetryRef"
+            },
+            "description": "Step retries of this build, newest first. For a release rehearsal,\nthese are the builds that released its files."
+          },
           "retryable_steps": {
             "type": "array",
             "items": {
@@ -21716,6 +21723,35 @@
           "kept_by_status": {
             "type": "boolean",
             "description": "Its outcome is one the retention policy keeps."
+          }
+        }
+      },
+      "BuildRetryRef": {
+        "type": "object",
+        "description": "A later build that ran some of a build's store uploads again from its\nstored files.",
+        "required": [
+          "id",
+          "build_number",
+          "status",
+          "retry_steps"
+        ],
+        "properties": {
+          "build_number": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "retry_steps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The uploads it runs, such as `publish-play`."
+          },
+          "status": {
+            "type": "string"
           }
         }
       },

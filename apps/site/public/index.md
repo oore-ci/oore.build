@@ -1,60 +1,72 @@
 ---
-title: Oore CI | Self-hosted mobile CI on macOS
-description: Open-source mobile CI for Flutter teams on infrastructure they operate.
+title: Oore CI | Your Mac mini is a Flutter CI server
+description: Open-source, self-hosted CI for Flutter teams. Build, sign and ship to testers, Google Play and the App Store on Macs you own, with no per-minute bill.
 canonical: https://oore.build/
 ---
 
-# Ship Flutter apps from the Mac you already trust
+# Your Mac mini is a Flutter CI server
 
-Oore is self-hosted mobile CI for teams that keep source, signing assets, and the Apple toolchain on their infrastructure.
+Build, sign and ship to testers, Google Play and the App Store on hardware you own. No per-minute bill, and your signing keys stay on your Macs.
 
-- Open source and MIT licensed
+- Open source, MIT licensed
 - Public alpha
-- Android, iOS, and macOS targets
-- GitHub, GitLab, and local Git sources
-- Local, OIDC, and Trusted Proxy access
+- Android, iOS and macOS targets
+- GitHub, GitLab and local Git sources
 
-[Install Oore](#install) · [View the live demo](https://demo.oore.build) · [Read the documentation](https://docs.oore.build)
+[Install Oore](#install) · [Try the live demo](https://demo.oore.build) · [Read the documentation](https://docs.oore.build)
 
-## How it works
+## Why teams pick Oore
 
-Oore keeps the control plane visible while builds stay on macOS hardware that you operate.
+1. **Built at Zerodha.** Made by the team behind India's largest stockbroker and used there to build its Flutter apps on its own Macs.
+2. **Signing keys stay on your Mac.** Keystores and certificates live in Oore. The runner injects them at build time, so nothing is committed to the repo.
+3. **One tool from commit to store.** Builds, tester installs, environments with approvals, staged rollouts and Apple review status, in one place.
 
-1. **Connect your source.** Link GitHub, GitLab, or a local repository. The selected source is the execution trust boundary.
-2. **Describe the build.** Keep the workflow in your repository. Oore resolves it at the exact revision under build.
-3. **Run on your Mac.** A managed Direct runner checks out the revision and uses the Flutter toolchain on macOS.
-4. **Ship the artifact.** Sign, verify, and distribute Android, iOS, and macOS outputs from one operator workspace.
+## Cost: stop paying for macOS by the minute
 
-## Operator workspace
+A team running 20 iOS builds a day at 15 minutes each, 22 working days a month, uses about 6,600 macOS minutes a month.
 
-Operate the build, not the build server.
+| Option                                                                            | Monthly cost for 6,600 macOS minutes |
+| --------------------------------------------------------------------------------- | ------------------------------------ |
+| Codemagic, $0.095/min on an M2 Mac, capped by the $3,990/year unlimited team plan | about $333                           |
+| GitHub Actions, hosted Mac at $0.062/min                                          | about $409                           |
+| Xcode Cloud, 250-hour plan (Apple platforms only)                                 | $99.99                               |
+| Oore on one Mac mini                                                              | the Mac, once                        |
 
-- Watch the queue, live logs, and build state without SSH.
-- Keep projects, runners, sources, users, and operational policy together.
-- Give QA a release-first workspace for installable artifacts.
+An $899 Mac mini running Oore pays for itself in about 2.7 months against the cheaper of Codemagic and GitHub Actions. The calculator on the page assumes each Mac builds 12 hours a working day, one build at a time. Hardware only: power, your time and Apple's developer fee are not counted. Prices checked December 2026 from [Codemagic pricing](https://docs.codemagic.io/billing/pricing/), [GitHub Actions runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing) and [Xcode Cloud plans](https://developer.apple.com/xcode-cloud/get-started).
 
-[Explore the product](https://demo.oore.build)
+## How it compares
 
-## Trust model
+| Tool           | Where builds run                                    | macOS cost                                        | Platforms                                            | Source           |
+| -------------- | --------------------------------------------------- | ------------------------------------------------- | ---------------------------------------------------- | ---------------- |
+| Oore           | Your Macs, directly or in VMs                       | Free. You buy the Mac once                        | Android, iOS and macOS in one pipeline               | Open source, MIT |
+| Codemagic      | Codemagic's cloud                                   | $0.095/min on an M2 Mac, or $3,990/year unlimited | Android, iOS, macOS and more                         | Closed           |
+| GitHub Actions | GitHub's cloud, or a self-hosted runner on your Mac | $0.062/min on a hosted Mac                        | Any, with signing and store upload scripts you write | Runner only      |
+| Xcode Cloud    | Apple's cloud                                       | 25 hours a month free, then from $49.99/month     | Apple platforms only                                 | Closed           |
 
-Direct mode prioritizes macOS toolchain compatibility. Build commands use the runner account permissions. Oore does not describe Direct mode as a hostile-code sandbox.
+A self-hosted GitHub Actions runner gives you the machine. You still write the signing, tester installs, store uploads and rollouts yourself. Oore is those parts. How Oore runs repository code and handles signing is in the [runner trust model](https://docs.oore.build/concepts/runner-trust).
 
-### Repository authority
+## Everything between git push and the store, in one tool
 
-Creating a project or changing its source authorizes that repository's commands on the Direct runner. External-fork events do not queue builds.
+What you would otherwise glue together from hosted runners, fastlane and a tester portal. Oore works without fastlane, and alongside it if you already use it.
 
-### Signing hygiene
+- **Pipelines live in the repo.** A `.oore.yaml` file names your workflows. Pushes and pull requests fan out to every workflow they trigger, and PR checks report app size. [Pipeline files](https://docs.oore.build/build/pipelines/oore-yaml)
+- **Sign once per project.** Keep Android keystores and iOS certificates in the project signing library and let each workflow sign by name. [Signing library](https://docs.oore.build/build/sign/project-library)
+- **Testers install from the browser.** QA signs in on their phone and installs the latest build: Android directly, registered iPhones from Safari or Chrome, with no TestFlight wait. Feedback lands on the build. [Testers](https://docs.oore.build/build/distribute/testers)
+- **Ship to Play and the App Store.** Promote a build from internal to beta to production with approvers per environment. Set rollouts to an exact percentage and see review status. [Environments](https://docs.oore.build/build/distribute/environments)
+- **Scale out on your own Macs.** Run several builds at once on one Mac, add runners on other Macs, and isolate builds in VMs that start from a warm image per project (two VMs per Mac, Apple's limit). [VM isolation](https://docs.oore.build/operate/runners/vm-isolation)
+- **CI your coding agent can drive.** The `oore` CLI has stable exit codes and JSON output, and an MCP server in preview. Agents can start a build, read why it failed and try again. [Automate](https://docs.oore.build/build/automate)
 
-Signing material arrives late through a job-scoped grant. Runner-owned commands sign, verify, and clean temporary state after repository stages finish.
-
-[Read the security boundaries](https://docs.oore.build/operate/known-limitations)
+Releases: internal, beta and production on Google Play, TestFlight and the App Store; approvers per environment; staged rollouts to an exact percentage, which on Google Play rise on schedule and halt if the crash rate passes your threshold; store refusals and Apple review status shown on the release.
 
 ## Install
 
-Start with one Mac. The guided installer prepares the daemon and local web UI.
+Start with one Mac. The script installs the `oore` CLI. Then `oore install` sets up the daemon, the runner and the web UI, and continues into guided setup.
 
 ```sh
 curl -fsSL https://oore.build/install | bash
+oore install
 ```
 
-[Read installation details](https://docs.oore.build/start/install)
+Needs a Mac with admin access, Xcode and Flutter. Alpha means APIs, config formats and CLI flags can still change in 0.1.x.
+
+[Installation guide](https://docs.oore.build/start/install) · [Known limitations](https://docs.oore.build/reference/known-limitations) · [GitHub](https://github.com/oore-ci/oore.build)

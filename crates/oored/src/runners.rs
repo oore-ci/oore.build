@@ -1232,6 +1232,7 @@ pub async fn update_job_status(
         queue: None,
         retention: None,
         release_notes: None,
+        retries: Vec::new(),
     }))
 }
 
