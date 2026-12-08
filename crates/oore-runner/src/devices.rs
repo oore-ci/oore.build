@@ -39,10 +39,9 @@ pub(crate) fn with_device_flag(command: &str) -> String {
         .iter()
         .any(|prefix| args.starts_with(prefix));
     let picks_device = args.iter().any(|arg| {
-        *arg == "-d"
-            || arg.starts_with("--device-id")
-            || arg.starts_with("--device")
-            || (arg.starts_with("-d") && arg.len() > 2 && !arg.starts_with("--"))
+        let flag = arg.split('=').next().unwrap_or(arg);
+        matches!(flag, "-d" | "--device-id" | "--device")
+            || (arg.starts_with("-d") && !arg.starts_with("--"))
     });
     if is_compound || !takes_device || picks_device {
         return command.to_string();
@@ -158,9 +157,15 @@ mod tests {
             "flutter test && echo done",
             "maestro test flows/",
             "flutter test -dfoo",
+            "patrol test --device=x",
         ] {
             assert_eq!(with_device_flag(unchanged), unchanged);
         }
+        // Other --device-* flags do not pick the device.
+        assert_eq!(
+            with_device_flag("flutter drive --device-timeout 60"),
+            "flutter drive --device-timeout 60 -d \"$OORE_DEVICE_ID\""
+        );
     }
 
     #[test]
@@ -255,5 +260,108 @@ esac
         assert!(calls.contains("simctl delete FAKE-UDID"), "{calls}");
         assert!(ws.join(CAPTURES_SUBDIR).join("ui.png").exists());
         assert!(!state_file(&ws, "ui").exists());
+    }
+
+    fn executable(path: &Path, body: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+        let mut perms = std::fs::metadata(path).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
+        std::fs::set_permissions(path, perms).unwrap();
+    }
+
+    /// The Android lifecycle against a fake SDK: AVD in the workspace, a
+    /// port lock, boot checks, and everything removed after.
+    #[test]
+    fn wrapper_runs_android_lifecycle_with_fake_tools() {
+        let dir = scratch("android");
+        let sdk = dir.join("sdk");
+        let log = dir.join("calls.log");
+        let avd_file = dir.join("avd-name");
+        std::fs::create_dir_all(sdk.join("system-images/android-34/google_apis/arm64-v8a"))
+            .unwrap();
+        std::fs::create_dir_all(sdk.join("system-images/android-34/google_apis/x86_64")).unwrap();
+        std::fs::write(
+            sdk.join("system-images/android-34/google_apis/arm64-v8a/system.img"),
+            "",
+        )
+        .unwrap();
+        std::fs::write(
+            sdk.join("system-images/android-34/google_apis/x86_64/system.img"),
+            "",
+        )
+        .unwrap();
+        executable(
+            &sdk.join("emulator/emulator"),
+            &format!(
+                "#!/bin/sh\necho \"emulator $*\" >> '{log}'\necho \"$2\" > '{avd}'\nexec sleep 30\n",
+                log = log.display(),
+                avd = avd_file.display()
+            ),
+        );
+        executable(
+            &sdk.join("platform-tools/adb"),
+            &format!(
+                r#"#!/bin/sh
+echo "adb $*" >> '{log}'
+case "$*" in
+  *"getprop sys.boot_completed") echo 1 ;;
+  *"getprop init.svc.bootanim") echo stopped ;;
+  *"emu avd name") cat '{avd}'; echo OK ;;
+  *"emu kill") pkill -f "sleep 30" ;;
+esac
+"#,
+                log = log.display(),
+                avd = avd_file.display()
+            ),
+        );
+        executable(
+            &sdk.join("cmdline-tools/latest/bin/avdmanager"),
+            &format!("#!/bin/sh\necho \"avdmanager $*\" >> '{}'\n", log.display()),
+        );
+        let ws = dir.join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let tmp = dir.join("tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let device = DeviceSpec {
+            platform: DevicePlatform::Android,
+            model: None,
+            os: None,
+        };
+        let command = wrap(
+            "echo \"on $OORE_DEVICE_ID as $OORE_DEVICE_NAME\"",
+            &device,
+            &ws,
+            "ui",
+        );
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&command)
+            .current_dir(&ws)
+            .env("ANDROID_HOME", &sdk)
+            .env("TMPDIR", &tmp)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}\n{output:?}");
+        assert!(
+            stdout.contains("on emulator-5554 as pixel_7 (API 34)"),
+            "{stdout}"
+        );
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            calls.contains("avdmanager create avd -n oore_ui_"),
+            "{calls}"
+        );
+        assert!(calls.contains("-d pixel_7"), "{calls}");
+        assert!(calls.contains("-port 5554 -no-window"), "{calls}");
+        assert!(
+            calls.contains("settings put global window_animation_scale 0"),
+            "{calls}"
+        );
+        assert!(calls.contains("emu kill"), "{calls}");
+        assert!(!state_file(&ws, "ui").exists());
+        assert!(!ws.join(DEVICES_SUBDIR).join("avd-ui").exists());
+        assert!(!tmp.join("oore-emulator-5554.lock").exists());
     }
 }

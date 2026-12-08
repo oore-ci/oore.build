@@ -1272,12 +1272,26 @@ impl DeviceSpec {
         if self.platform == DevicePlatform::Android
             && let Some(os) = &self.os
             && !os.trim().is_empty()
-            && !os.trim().chars().all(|c| c.is_ascii_digit())
+            && !is_android_api_level(os.trim())
         {
             errors.push(format!(
-                "{path}.os must be an Android API level such as `34`"
+                "{path}.os must be an Android API level such as `34` or `36.1`"
             ));
         }
+    }
+}
+
+/// `34`, or a minor level such as `36.1`.
+fn is_android_api_level(value: &str) -> bool {
+    let mut parts = value.split('.');
+    let valid = |part: Option<&str>| {
+        part.is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+    };
+    let major = parts.next();
+    match (parts.next(), parts.next()) {
+        (None, _) => valid(major),
+        (minor @ Some(_), None) => valid(major) && valid(minor),
+        _ => false,
     }
 }
 

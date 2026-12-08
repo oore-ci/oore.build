@@ -78,7 +78,10 @@ environment:
 ```yaml
 - name: Maestro flows
   device: android
-  run: flutter build apk --debug && adb install build/app/outputs/flutter-apk/app-debug.apk && maestro --device "$OORE_DEVICE_ID" test .maestro
+  run: |
+    flutter build apk --debug
+    adb -s "$OORE_DEVICE_ID" install build/app/outputs/flutter-apk/app-debug.apk
+    maestro --device "$OORE_DEVICE_ID" test --format junit --output build/maestro.xml .maestro
   reports: { tests: build/maestro.xml }
 ```
 
@@ -98,5 +101,9 @@ long it took.
   have. A file with `isolation: vm` cannot use `device: android`; iOS
   simulators work in both.
 - Steps run one device at a time; a list runs its devices one after another.
+- The runner must run as the signed-in macOS user (the default install), since
+  simulators need a user session.
+- Oore never accepts Android SDK licenses for you. If installing a system image
+  stops at a license, run `sdkmanager --licenses` on the runner once.
 - A first boot of a new simulator runtime or emulator image takes a few
   minutes. Later builds reuse the downloaded runtime and image.
