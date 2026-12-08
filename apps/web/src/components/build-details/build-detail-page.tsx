@@ -992,7 +992,11 @@ export function BuildDetailPage({
 
       {(buildStatus === 'failed' || buildStatus === 'timed_out') &&
       !failedAtRehearsal ? (
-        <BuildExplanationPanel buildId={buildId} canExplain={canTriggerBuild} />
+        <BuildExplanationPanel
+          buildId={buildId}
+          canExplain={canTriggerBuild}
+          finishedAt={build.finished_at}
+        />
       ) : null}
 
       {build.status === 'succeeded' ? (

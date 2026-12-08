@@ -117,7 +117,7 @@ export const aiHandlers = [
       : key === '' || moved
         ? false
         : current.has_api_key
-    demoState.aiSettings = {
+    const next = {
       ...current,
       enabled: body.enabled ?? current.enabled,
       auto_explain: body.auto_explain ?? current.auto_explain,
@@ -137,10 +137,29 @@ export const aiHandlers = [
           : null,
       updated_at: Math.floor(Date.now() / 1000),
     }
-    return HttpResponse.json(demoState.aiSettings)
+    // The daemon refuses to turn on a provider it cannot call.
+    if (next.enabled && next.provider === 'anthropic' && !next.has_api_key) {
+      return HttpResponse.json(
+        { error: 'Add an Anthropic API key first', code: 'ai_api_key_required' },
+        { status: 400 },
+      )
+    }
+    if (next.enabled && next.provider !== 'anthropic' && !next.base_url) {
+      return HttpResponse.json(
+        { error: 'Enter the API address first', code: 'ai_base_url_required' },
+        { status: 400 },
+      )
+    }
+    demoState.aiSettings = next
+    return HttpResponse.json(next)
   }),
 
-  demoApi.testAiSettings(async () => {
+  demoApi.testAiSettings(async ({ request }) => {
+    const forbidden = requireDemoInstancePermission(
+      request,
+      'instance_settings:write',
+    )
+    if (forbidden) return forbidden
     await delay(900)
     return HttpResponse.json({ ok: true, model: demoState.aiSettings.model })
   }),

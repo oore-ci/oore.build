@@ -55,6 +55,8 @@ const schema = z
     model: z.string(),
     base_url: z.string(),
     api_key: z.string(),
+    // The provider the saved key belongs to, or '' when none is saved.
+    key_saved_for: z.string(),
   })
   .superRefine((value, context) => {
     const custom =
@@ -65,6 +67,17 @@ const schema = z
         code: z.ZodIssueCode.custom,
         path: ['model'],
         message: 'Enter a model ID.',
+      })
+    }
+    const needsKey =
+      value.enabled &&
+      value.provider === 'anthropic' &&
+      value.key_saved_for !== 'anthropic'
+    if (needsKey && !value.api_key.trim()) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['api_key'],
+        message: 'Enter an Anthropic API key.',
       })
     }
     if (value.provider === 'openai_compatible' && !value.base_url.trim()) {
@@ -89,6 +102,7 @@ function toValues(settings: AiSettings): Values {
     model: known && settings.provider === 'anthropic' ? '' : settings.model,
     base_url: settings.base_url ?? '',
     api_key: '',
+    key_saved_for: settings.has_api_key ? settings.provider : '',
   }
 }
 
@@ -104,8 +118,12 @@ function toRequest(values: Values, saved: AiSettings): UpdateAiSettingsRequest {
     provider: values.provider,
     model,
   }
-  const baseUrl = anthropic ? '' : values.base_url.trim()
-  if (baseUrl !== (saved.base_url ?? '')) request.base_url = baseUrl
+  // Anthropic sends no address: the server clears it when the provider
+  // changes, and keeps a gateway address set through the API otherwise.
+  const baseUrl = values.base_url.trim()
+  if (!anthropic && baseUrl !== (saved.base_url ?? '')) {
+    request.base_url = baseUrl
+  }
   if (values.api_key.trim()) request.api_key = values.api_key.trim()
   return request
 }
@@ -139,12 +157,10 @@ export function AiExplanationsPanel() {
           isOwner={isOwner}
           isSaving={update.isPending}
           isTesting={test.isPending}
-          onSubmit={(values, form) =>
+          onSubmit={(values) =>
             update.mutate(toRequest(values, settings), {
-              onSuccess: (saved) => {
-                form.reset(toValues(saved))
-                toast.success('AI explanations saved.')
-              },
+              // The form remounts with the saved values (its key changes).
+              onSuccess: () => toast.success('AI explanations saved.'),
               onError: (error) =>
                 toast.error(`Failed to save AI explanations: ${error.message}`),
             })
@@ -179,7 +195,7 @@ function AiExplanationsForm({
   isOwner: boolean
   isSaving: boolean
   isTesting: boolean
-  onSubmit: (values: Values, form: ReturnType<typeof useForm<Values>>) => void
+  onSubmit: (values: Values) => void
   onTest: () => void
 }) {
   const form = useForm<Values>({
@@ -197,6 +213,13 @@ function AiExplanationsForm({
     settings.has_api_key &&
     provider === settings.provider &&
     (anthropic || baseUrl.trim() === (settings.base_url ?? ''))
+  function changeProvider(next: Values['provider']) {
+    form.setValue('provider', next, { shouldDirty: true })
+    // Model IDs do not carry over between providers.
+    const saved = next === settings.provider ? toValues(settings) : undefined
+    form.setValue('claude_model', saved?.claude_model ?? 'claude-opus-5-5')
+    form.setValue('model', saved?.model ?? '')
+  }
   const keyPlaceholder = keyKept
     ? `Saved, ends in ${settings.api_key_last4 ?? '••••'}`
     : anthropic
@@ -206,7 +229,7 @@ function AiExplanationsForm({
   return (
     <Form {...form}>
       <form
-        onSubmit={form.handleSubmit((values) => onSubmit(values, form))}
+        onSubmit={form.handleSubmit(onSubmit)}
         className="flex flex-col gap-4"
       >
         <SettingsSurface className="flex flex-col gap-6">
@@ -220,7 +243,7 @@ function AiExplanationsForm({
                     <FormLabel>Explain failed builds</FormLabel>
                     <p className="text-[13px] leading-snug text-muted-foreground">
                       {isOwner
-                        ? 'Sends the failed step’s log, failed tests and commit title to the provider.'
+                        ? 'Sends the failed step’s log, failed tests, and the app, branch and commit names to the provider.'
                         : 'Only the owner can change this.'}
                     </p>
                   </Stack>
@@ -237,6 +260,8 @@ function AiExplanationsForm({
             )}
           />
 
+          {enabled ? (
+            <>
           <SettingsSurfaceSeparator />
 
           <FormField
@@ -249,7 +274,11 @@ function AiExplanationsForm({
                 </FormLabel>
                 <Select
                   value={field.value}
-                  onValueChange={field.onChange}
+                  onValueChange={(next) =>
+                    changeProvider(
+                      next === 'anthropic' ? 'anthropic' : 'openai_compatible',
+                    )
+                  }
                   disabled={disabled}
                   items={{
                     anthropic: 'Anthropic (Claude)',
@@ -405,6 +434,8 @@ function AiExplanationsForm({
               </FormItem>
             )}
           />
+            </>
+          ) : null}
         </SettingsSurface>
         {isOwner ? (
           <FormActions

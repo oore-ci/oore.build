@@ -17,6 +17,7 @@ import {
   getAiSettingsQueryKey,
   getBuildExplanationQueryKey,
   getInstanceMetaOptions,
+  getInstanceMetaQueryKey,
 } from '@oore/client/react-query'
 import { useApiContext } from '@/hooks/use-api-context'
 import {
@@ -46,11 +47,19 @@ function explanationKey(
   )
 }
 
+/** How long after a build ends an automatic explanation may still appear. */
+const AUTO_WAIT_SECS = 180
+
 /**
  * The AI explanation of a failed build, or null when nobody asked for one.
- * Polls while the model is writing it.
+ * Polls while the model is writing it, and for a few minutes after the
+ * build ended (`finishedAt`), when automatic explanations may arrive.
  */
-export function useBuildExplanation(buildId: string, enabled: boolean) {
+export function useBuildExplanation(
+  buildId: string,
+  enabled: boolean,
+  finishedAt?: number | null,
+) {
   const { baseUrl, client, instanceId, token } = useApiContext()
   return useQuery({
     queryKey: explanationKey(instanceId, client, buildId),
@@ -66,8 +75,13 @@ export function useBuildExplanation(buildId: string, enabled: boolean) {
       }
     },
     enabled: !!baseUrl && !!token && enabled,
-    refetchInterval: (query) =>
-      query.state.data?.status === 'pending' ? 2000 : false,
+    refetchInterval: (query) => {
+      const data = query.state.data
+      if (data?.status === 'pending') return 2000
+      const recent =
+        finishedAt != null && Date.now() / 1000 - finishedAt < AUTO_WAIT_SECS
+      return data === null && recent ? 5000 : false
+    },
   })
 }
 
@@ -82,11 +96,12 @@ export function useExplainBuild(buildId: string) {
         path: { build_id: buildId },
         body: { refresh },
       }),
-    onSuccess: (explanation) =>
-      queryClient.setQueryData(
-        explanationKey(instanceId, client, buildId),
-        explanation,
-      ),
+    onSuccess: async (explanation) => {
+      const key = explanationKey(instanceId, client, buildId)
+      // A poll still in flight must not overwrite the new record.
+      await queryClient.cancelQueries({ queryKey: key })
+      queryClient.setQueryData(key, explanation)
+    },
   })
 }
 
@@ -111,17 +126,28 @@ export function useUpdateAiSettings() {
       )
       // The meta features say whether Explain shows on builds.
       return queryClient.invalidateQueries({
-        predicate: (query) =>
-          JSON.stringify(query.queryKey).includes('"getInstanceMeta"'),
+        queryKey: scopeOoreQueryKey(
+          instanceId,
+          getInstanceMetaQueryKey({ client }),
+        ),
       })
     },
   })
 }
 
 export function useTestAiSettings() {
-  const { client } = useApiContext()
+  const queryClient = useQueryClient()
+  const { client, instanceId } = useApiContext()
   return useMutation({
     mutationFn: (): Promise<AiSettingsTestResponse> =>
       testAiSettings({ client }),
+    // The test is a call too; refresh the count.
+    onSettled: () =>
+      queryClient.invalidateQueries({
+        queryKey: scopeOoreQueryKey(
+          instanceId,
+          getAiSettingsQueryKey({ client }),
+        ),
+      }),
   })
 }

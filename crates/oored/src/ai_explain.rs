@@ -301,6 +301,22 @@ fn normalize_base_url(raw: &str) -> Result<Option<String>, ApiError2> {
     Ok(Some(trimmed.to_string()))
 }
 
+/// The model the provider says answered, kept short and printable.
+fn reply_model(value: &Value, asked: &str) -> String {
+    let model: String = value["model"]
+        .as_str()
+        .unwrap_or(asked)
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_MODEL_CHARS)
+        .collect();
+    if model.is_empty() {
+        asked.to_string()
+    } else {
+        model
+    }
+}
+
 fn last4(key: &str) -> String {
     let chars: Vec<char> = key.chars().collect();
     chars[chars.len().saturating_sub(4)..].iter().collect()
@@ -461,7 +477,14 @@ pub async fn test_ai_settings(
             TEST_TIMEOUT,
         )
         .await;
-    record_call(&state.db, None, "test", &settings.model, result.as_ref().ok()).await;
+    record_call(
+        &state.db,
+        None,
+        "test",
+        &settings.model,
+        result.as_ref().ok(),
+    )
+    .await;
     Ok(Json(match result {
         Ok(reply) => AiSettingsTestResponse {
             ok: true,
@@ -650,7 +673,7 @@ impl Provider {
             .collect::<String>();
         Ok(Reply {
             text,
-            model: value["model"].as_str().unwrap_or(&self.model).to_string(),
+            model: reply_model(&value, &self.model),
             input_tokens: value["usage"]["input_tokens"].as_i64(),
             output_tokens: value["usage"]["output_tokens"].as_i64(),
         })
@@ -699,7 +722,7 @@ impl Provider {
                 .as_str()
                 .unwrap_or_default()
                 .to_string(),
-            model: value["model"].as_str().unwrap_or(&self.model).to_string(),
+            model: reply_model(&value, &self.model),
             input_tokens: value["usage"]["prompt_tokens"].as_i64(),
             output_tokens: value["usage"]["completion_tokens"].as_i64(),
         })
@@ -735,7 +758,10 @@ async fn send(request: reqwest::RequestBuilder) -> Result<Value, ProviderError> 
         408 | 504 => "ai_timeout",
         _ => "ai_provider_error",
     };
-    Err(ProviderError::new(code, format!("The provider said: {detail}")))
+    Err(ProviderError::new(
+        code,
+        format!("The provider said: {detail}"),
+    ))
 }
 
 async fn record_call(
@@ -820,14 +846,11 @@ fn lines_in_log(quoted: Vec<String>, log: &[String]) -> Vec<String> {
         if quote.is_empty() {
             continue;
         }
-        let line = log
-            .iter()
-            .find(|line| line.trim() == quote)
-            .or_else(|| {
-                (quote.chars().count() >= 20)
-                    .then(|| log.iter().find(|line| line.contains(quote)))
-                    .flatten()
-            });
+        let line = log.iter().find(|line| line.trim() == quote).or_else(|| {
+            (quote.chars().count() >= 20)
+                .then(|| log.iter().find(|line| line.contains(quote)))
+                .flatten()
+        });
         if let Some(line) = line
             && !found.contains(line)
         {
@@ -850,9 +873,18 @@ fn shortened(text: &str) -> String {
 
 fn looks_like_error(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
-    ["error:", "error ", "failed", "failure:", "what went wrong", "exception", "fatal", "❌"]
-        .iter()
-        .any(|needle| lower.contains(needle))
+    [
+        "error:",
+        "error ",
+        "failed",
+        "failure:",
+        "what went wrong",
+        "exception",
+        "fatal",
+        "❌",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 /// Error lines from before the log tail, with a little context, since Xcode
@@ -932,11 +964,7 @@ fn fenced(text: &str) -> String {
     text.replace("</", "<\u{200b}/")
 }
 
-fn prompt(
-    context: &BuildContext,
-    diagnosis: &BuildDiagnosis,
-    earlier: &[String],
-) -> String {
+fn prompt(context: &BuildContext, diagnosis: &BuildDiagnosis, earlier: &[String]) -> String {
     let mut out = String::from("<build>\n");
     out.push_str(&format!("App: {}\n", context.project));
     out.push_str(&format!("Pipeline: {}\n", context.pipeline));
@@ -1039,7 +1067,9 @@ async fn load_explanation(
         .get::<Option<String>, _>("error_code")
         .map(|code| ExplanationError {
             code,
-            message: row.get::<Option<String>, _>("error_message").unwrap_or_default(),
+            message: row
+                .get::<Option<String>, _>("error_message")
+                .unwrap_or_default(),
         });
     // A pending row nobody finished was lost, say to a restart.
     if status == ExplanationStatus::Pending && requested_at < now_unix() - PENDING_STALE_SECS {
@@ -1175,7 +1205,15 @@ async fn start(
     if diagnosis.failed_step.is_none() && diagnosis.log_tail.is_empty() {
         return Err(StartError::NothingToExplain);
     }
-    if calls_since(pool, now - 86_400, None).await? >= DAILY_LIMIT {
+    // Calls still waiting on the provider count too, so a burst of requests
+    // cannot pass the limit before any of them is recorded.
+    let in_flight: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM build_explanations WHERE status = 'pending' AND requested_at >= ?1",
+    )
+    .bind(now - PENDING_STALE_SECS)
+    .fetch_one(pool)
+    .await?;
+    if calls_since(pool, now - 86_400, None).await? + in_flight >= DAILY_LIMIT {
         return Err(StartError::LimitReached);
     }
     let earlier = earlier_errors(pool, build_id, &diagnosis).await?;
@@ -1327,8 +1365,13 @@ pub async fn explain_build(
     body: Bytes,
 ) -> Result<(StatusCode, Json<BuildExplanation>), ApiError2> {
     // A call costs money, so it takes the right to run builds, not to read.
-    require_build_permission(&state.db, &auth.0, &build_id, ProjectPermission::TriggerBuild)
-        .await?;
+    require_build_permission(
+        &state.db,
+        &auth.0,
+        &build_id,
+        ProjectPermission::TriggerBuild,
+    )
+    .await?;
     let request: ExplainBuildRequest = if body.iter().all(u8::is_ascii_whitespace) {
         ExplainBuildRequest::default()
     } else {
@@ -1366,8 +1409,7 @@ pub async fn explain_build(
                 "build",
                 Some(&build_id),
                 Some(
-                    &json!({ "model": job.settings.model, "refresh": request.refresh })
-                        .to_string(),
+                    &json!({ "model": job.settings.model, "refresh": request.refresh }).to_string(),
                 ),
             )
             .await;
@@ -1413,7 +1455,9 @@ pub(crate) async fn auto_explain_tick(
     now: i64,
 ) -> anyhow::Result<Vec<String>> {
     let settings = load_settings(pool).await?;
-    if !settings.usable() || !settings.auto_explain || AUTO_PAUSED_UNTIL.load(Ordering::Relaxed) > now
+    if !settings.usable()
+        || !settings.auto_explain
+        || AUTO_PAUSED_UNTIL.load(Ordering::Relaxed) > now
     {
         return Ok(Vec::new());
     }
@@ -1510,8 +1554,7 @@ mod tests {
         pool
     }
 
-    const FAILURE: &str =
-        "Because shop depends on intl ^0.20.0 which doesn't match any versions, version solving failed.";
+    const FAILURE: &str = "Because shop depends on intl ^0.20.0 which doesn't match any versions, version solving failed.";
 
     async fn failed_build(pool: &SqlitePool, id: &str, finished_at: i64, noise: usize) {
         let steps = json!([
@@ -1531,7 +1574,10 @@ mod tests {
         .await
         .unwrap();
         let mut lines = vec![
-            format!("[oore-step] {}", json!({ "event": "start", "name": "build-1" })),
+            format!(
+                "[oore-step] {}",
+                json!({ "event": "start", "name": "build-1" })
+            ),
             "Resolving dependencies...".to_string(),
             FAILURE.to_string(),
         ];
@@ -1680,7 +1726,12 @@ mod tests {
             start(&pool, "b1", None, false, "manual").await,
             Err(StartError::NotEnabled)
         ));
-        assert!(auto_explain_tick(&pool, &KEY, 100).await.unwrap().is_empty());
+        assert!(
+            auto_explain_tick(&pool, &KEY, 100)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -1693,7 +1744,12 @@ mod tests {
 
         let tried = auto_explain_tick(&pool, &KEY, 5100).await.unwrap();
         assert_eq!(tried, ["recent"]);
-        assert!(auto_explain_tick(&pool, &KEY, 5100).await.unwrap().is_empty());
+        assert!(
+            auto_explain_tick(&pool, &KEY, 5100)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(seen.lock().unwrap().len(), 1);
         let stored = load_explanation(&pool, "recent").await.unwrap().unwrap();
         assert!(stored.requested_by.is_none());

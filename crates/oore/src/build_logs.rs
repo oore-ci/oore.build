@@ -488,7 +488,12 @@ pub(crate) fn render_explanation(explanation: &BuildExplanation) -> String {
             out.push_str(&format!("  {}\n", printable(line)));
         }
     }
-    let mut about = vec![explanation.model.clone()];
+    let mut about = vec![
+        printable(&explanation.model)
+            .chars()
+            .take(100)
+            .collect::<String>(),
+    ];
     if let Some(category) = &explanation.category {
         about.push(category.clone());
     }
@@ -523,9 +528,13 @@ async fn fetch_explanation(
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
     while explanation.status == "pending" {
         if std::time::Instant::now() > deadline {
-            return Err(CliError::new(exit::FAILED, "ai_timeout", "the explanation is still being written")
-                .with_hint("Run the same command again in a minute.")
-                .into());
+            return Err(CliError::new(
+                exit::FAILED,
+                "ai_timeout",
+                "the explanation is still being written",
+            )
+            .with_hint("Run the same command again in a minute.")
+            .into());
         }
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         explanation = api
