@@ -44,6 +44,7 @@ function withSiteHeaders(response, url) {
   } else if (
     url.pathname === '/logo.svg' ||
     url.pathname.startsWith('/product/') ||
+    url.pathname.startsWith('/media/') ||
     url.pathname === '/robots.txt' ||
     url.pathname === '/sitemap.xml'
   ) {

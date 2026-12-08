@@ -1,20 +1,23 @@
 ---
 import {
+  AiChat02Icon,
   ArrowRight02Icon,
   BookOpen01Icon,
+  Building03Icon,
+  Calculator01Icon,
   CheckmarkCircle02Icon,
   CloudDownloadIcon,
   CodeIcon,
   Copy01Icon,
   GithubIcon,
-  GitlabIcon,
-  LaptopIcon,
+  Key01Icon,
+  Layers01Icon,
   Menu01Icon,
   Moon02Icon,
-  PackageIcon,
   PlayIcon,
-  SecurityCheckIcon,
-  ServerStack01Icon,
+  Rocket01Icon,
+  SmartPhone01Icon,
+  Store01Icon,
   Sun03Icon,
   WorkflowCircle06Icon,
 } from '@hugeicons/core-free-icons'
@@ -31,6 +34,20 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import {
+  CI_PRICE_SOURCES,
+  CI_PRICES_CHECKED,
+  CODEMAGIC_FIXED_PER_YEAR,
+  CODEMAGIC_MACOS_PER_MINUTE,
+  DEFAULT_COST_INPUT,
+  GITHUB_MACOS_PER_MINUTE,
+  estimateCost,
+  MAC_BUILD_HOURS_PER_DAY,
+  formatPayback,
+  formatPlanPrice,
+  formatUsd,
+  macsLabel,
+} from '@/lib/ci-cost'
 import { cloudflareImageSrcset } from '../../../../shared/media/cloudflare-images'
 import '@/styles.css'
 
@@ -39,34 +56,141 @@ const dashboardLight = '/product/demo-dashboard.png'
 const dashboardDark = '/product/demo-dashboard-dark.png'
 const dashboardLightSrcset = cloudflareImageSrcset(dashboardLight)
 const dashboardDarkSrcset = cloudflareImageSrcset(dashboardDark)
+const docs = 'https://docs.oore.build'
 
-const workflow = [
+const title = 'Oore CI | Your Mac mini is a Flutter CI server'
+const description =
+  'Open-source, self-hosted CI for Flutter teams. Build, sign and ship to testers, Google Play and the App Store on Macs you own, with no per-minute bill.'
+const shortDescription =
+  'Build, sign and ship Flutter apps to testers, Google Play and the App Store on Macs you own.'
+
+const proofPoints = [
   {
-    icon: GithubIcon,
-    title: 'Connect your source',
-    copy: 'Link GitHub, GitLab, or a local repository. The selected source is the execution trust boundary.',
+    icon: Building03Icon,
+    title: 'Built at Zerodha',
+    copy: "Made by the team behind India's largest stockbroker and used there to build its Flutter apps on its own Macs.",
   },
   {
-    icon: WorkflowCircle06Icon,
-    title: 'Describe the build',
-    copy: 'Keep the workflow in your repository and let Oore resolve it at the exact revision being built.',
+    icon: Key01Icon,
+    title: 'Signing keys stay on your Mac',
+    copy: 'Keystores and certificates live in Oore. The runner injects them at build time, so nothing is committed to the repo.',
   },
   {
-    icon: LaptopIcon,
-    title: 'Run on your Mac',
-    copy: 'A managed Direct runner checks out the revision and uses the Flutter toolchain on macOS.',
-  },
-  {
-    icon: PackageIcon,
-    title: 'Ship the artifact',
-    copy: 'Sign, verify, and distribute Android, iOS, and macOS outputs from one operator workspace.',
+    icon: Rocket01Icon,
+    title: 'One tool from commit to store',
+    copy: 'Builds, tester installs, environments with approvals, staged rollouts and Apple review status, in one place.',
   },
 ]
 
-const productPoints = [
-  'Watch the queue, live logs, and build state without living in SSH.',
-  'Keep projects, runners, sources, users, and operational policy together.',
-  'Give QA a release-first workspace for installable artifacts.',
+const features = [
+  {
+    icon: WorkflowCircle06Icon,
+    title: 'Pipelines live in the repo',
+    copy: 'A .oore.yaml file names your workflows. Pushes and pull requests fan out to every workflow they trigger, and PR checks report app size.',
+    href: `${docs}/build/pipelines/oore-yaml`,
+  },
+  {
+    icon: Key01Icon,
+    title: 'Sign once per project',
+    copy: 'Keep Android keystores and iOS certificates in the project signing library and let each workflow sign by name.',
+    href: `${docs}/build/sign/project-library`,
+  },
+  {
+    icon: SmartPhone01Icon,
+    title: 'Testers install from the browser',
+    copy: 'QA signs in on their phone and installs the latest build: Android directly, registered iPhones from Safari or Chrome, with no TestFlight wait. Feedback lands on the build.',
+    href: `${docs}/build/distribute/testers`,
+  },
+  {
+    icon: Store01Icon,
+    title: 'Ship to Play and the App Store',
+    copy: 'Promote a build from internal to beta to production with approvers per environment. Set rollouts to an exact percentage and see review status.',
+    href: `${docs}/build/distribute/environments`,
+  },
+  {
+    icon: Layers01Icon,
+    title: 'Scale out on your own Macs',
+    copy: "Run several builds at once on one Mac, add runners on other Macs, and isolate builds in VMs that start from a warm image per project (two VMs per Mac, Apple's limit).",
+    href: `${docs}/operate/runners/vm-isolation`,
+  },
+  {
+    icon: AiChat02Icon,
+    title: 'CI your coding agent can drive',
+    copy: 'The oore CLI has stable exit codes and JSON output, and an MCP server in preview. Agents can start a build, read why it failed and try again.',
+    href: `${docs}/build/automate`,
+  },
+]
+
+const comparison = [
+  {
+    name: 'Oore',
+    href: 'https://github.com/oore-ci/oore.build',
+    runsOn: 'Your Macs, directly or in VMs',
+    price: 'Free. You buy the Mac once',
+    platforms: 'Android, iOS and macOS in one pipeline',
+    source: 'Open source, MIT',
+  },
+  {
+    name: 'Codemagic',
+    href: CI_PRICE_SOURCES[0].href,
+    runsOn: "Codemagic's cloud",
+    price: `$${CODEMAGIC_MACOS_PER_MINUTE}/min on an M2 Mac, or $${CODEMAGIC_FIXED_PER_YEAR.toLocaleString('en-US')}/year unlimited`,
+    platforms: 'Android, iOS, macOS and more',
+    source: 'Closed',
+  },
+  {
+    name: 'GitHub Actions',
+    href: CI_PRICE_SOURCES[1].href,
+    runsOn: "GitHub's cloud, or a self-hosted runner on your Mac",
+    price: `$${GITHUB_MACOS_PER_MINUTE}/min on a hosted Mac`,
+    platforms: 'Any, with signing and store upload scripts you write',
+    source: 'Runner only',
+  },
+  {
+    name: 'Xcode Cloud',
+    href: CI_PRICE_SOURCES[2].href,
+    runsOn: "Apple's cloud",
+    price: '25 hours a month free, then from $49.99/month',
+    platforms: 'Apple platforms only',
+    source: 'Closed',
+  },
+]
+
+const defaultCost = estimateCost(DEFAULT_COST_INPUT)
+const costSummary = `A team running ${DEFAULT_COST_INPUT.buildsPerDay} iOS builds a day at ${DEFAULT_COST_INPUT.minutesPerBuild} minutes each uses about ${defaultCost.minutes.toLocaleString('en-US')} macOS minutes a month. On hosted CI that is ${formatUsd(Math.min(defaultCost.codemagic, defaultCost.github))} to ${formatUsd(Math.max(defaultCost.codemagic, defaultCost.github))} every month. A $${DEFAULT_COST_INPUT.macPrice} Mac mini running Oore pays for itself in about ${formatPayback(defaultCost.paybackMonths)}.`
+const costInputs = [
+  {
+    id: 'builds-per-day',
+    label: 'macOS builds a day',
+    value: DEFAULT_COST_INPUT.buildsPerDay,
+    min: 1,
+    max: 500,
+    step: 1,
+  },
+  {
+    id: 'minutes-per-build',
+    label: 'Minutes per build',
+    value: DEFAULT_COST_INPUT.minutesPerBuild,
+    min: 1,
+    max: 120,
+    step: 1,
+  },
+  {
+    id: 'days-per-month',
+    label: 'Working days a month',
+    value: DEFAULT_COST_INPUT.daysPerMonth,
+    min: 1,
+    max: 31,
+    step: 1,
+  },
+  {
+    id: 'mac-price',
+    label: 'Mac price (USD)',
+    value: DEFAULT_COST_INPUT.macPrice,
+    min: 0,
+    max: 20000,
+    step: 50,
+  },
 ]
 
 const structuredData = {
@@ -78,8 +202,7 @@ const structuredData = {
   applicationSubCategory: 'Continuous Integration',
   applicationCategory: 'DeveloperApplication',
   operatingSystem: 'macOS',
-  description:
-    'Open-source mobile CI for Flutter teams. Build, sign, and distribute Android, iOS, and macOS apps on your own Mac.',
+  description,
   sameAs: [
     'https://github.com/oore-ci/oore.build',
     'https://docs.oore.build',
@@ -95,11 +218,8 @@ const structuredData = {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Oore CI | Self-hosted mobile CI on macOS</title>
-    <meta
-      name="description"
-      content="Open-source mobile CI for Flutter teams. Build, sign, and distribute Android, iOS, and macOS apps on your own Mac."
-    />
+    <title>{title}</title>
+    <meta name="description" content={description} />
     <meta name="robots" content="index,follow,max-image-preview:large" />
     <meta name="theme-color" content="#ffffff" />
     <link rel="icon" type="image/svg+xml" href="/logo.svg" />
@@ -125,14 +245,8 @@ const structuredData = {
       fetchpriority="high"
     />
 
-    <meta
-      property="og:title"
-      content="Oore CI | Self-hosted mobile CI on macOS"
-    />
-    <meta
-      property="og:description"
-      content="Build, sign, and distribute Flutter apps on your own Mac."
-    />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={shortDescription} />
     <meta property="og:image" content="https://oore.build/og-image.png" />
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />
@@ -143,14 +257,8 @@ const structuredData = {
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Oore CI" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta
-      name="twitter:title"
-      content="Oore CI | Self-hosted mobile CI on macOS"
-    />
-    <meta
-      name="twitter:description"
-      content="Build, sign, and distribute Flutter apps on your own Mac."
-    />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={shortDescription} />
     <meta name="twitter:image" content="https://oore.build/og-image.png" />
     <meta name="twitter:image:alt" content="Oore CI dashboard" />
     <script type="application/ld+json" set:html={JSON.stringify(structuredData)} />
@@ -217,19 +325,23 @@ const structuredData = {
         >
           <a
             class={buttonVariants({ variant: 'ghost', size: 'sm' })}
-            href="#product">Product</a
+            href="#features">Features</a
           >
           <a
             class={buttonVariants({ variant: 'ghost', size: 'sm' })}
-            href="#workflow">Workflow</a
+            href="#cost">Cost</a
           >
           <a
             class={buttonVariants({ variant: 'ghost', size: 'sm' })}
-            href="#trust">Trust model</a
+            href="#compare">Compare</a
           >
           <a
             class={buttonVariants({ variant: 'ghost', size: 'sm' })}
-            href="https://docs.oore.build">Docs</a
+            href={docs}>Docs</a
+          >
+          <a
+            class={buttonVariants({ variant: 'ghost', size: 'sm' })}
+            href="https://github.com/oore-ci/oore.build">GitHub</a
           >
           <a
             class={buttonVariants({
@@ -276,28 +388,28 @@ const structuredData = {
         aria-labelledby="hero-title"
       >
         <div
-          class="site-shell grid min-h-[calc(100svh-4rem)] items-center gap-12 py-16 lg:grid-cols-[0.82fr_1.18fr] lg:py-24"
+          class="site-shell grid items-center gap-12 py-16 lg:grid-cols-[0.82fr_1.18fr] lg:py-24"
         >
           <div class="max-w-2xl">
             <div class="mb-5 flex flex-wrap items-center gap-2">
               <Badge variant="secondary">
                 <Icon icon={CodeIcon} />
-                Open source
+                Open source, MIT
               </Badge>
               <Badge variant="outline">Public alpha</Badge>
             </div>
             <h1
               id="hero-title"
-              class="max-w-[12ch] text-5xl leading-[0.98] font-semibold tracking-[-0.055em] text-balance sm:text-6xl lg:text-7xl"
+              class="max-w-[13ch] text-5xl leading-[0.98] font-semibold tracking-[-0.055em] text-balance sm:text-6xl lg:text-7xl"
             >
-              Ship Flutter apps from the Mac you already trust.
+              Your Mac mini is a Flutter CI server.
             </h1>
             <p
               class="mt-6 max-w-xl text-base leading-7 text-muted-foreground sm:text-lg"
             >
-              Oore is self-hosted mobile CI for teams that want their source,
-              signing assets, and Apple toolchain on infrastructure they
-              operate.
+              Build, sign and ship to testers, Google Play and the App Store
+              on hardware you own. No per-minute bill, and your signing keys
+              stay on your Macs.
             </p>
             <div class="mt-8 flex flex-wrap items-center gap-3">
               <a
@@ -319,11 +431,12 @@ const structuredData = {
                 href="https://demo.oore.build"
               >
                 <Icon icon={PlayIcon} data-icon="inline-start" />
-                View live demo
+                Try the live demo
               </a>
             </div>
             <p class="mt-4 text-xs text-muted-foreground">
-              macOS runtime · Android, iOS, and macOS · MIT licensed
+              Android, iOS and macOS · GitHub, GitLab and local Git · Runs on
+              macOS
             </p>
           </div>
 
@@ -339,13 +452,13 @@ const structuredData = {
                 width={1440}
                 height={900}
                 sizes="(max-width: 767px) calc(100vw - 32px), 720px"
-                alt="Oore CI dashboard showing system status, active builds, and recent build activity"
+                alt="Oore CI Home showing what needs attention, builds in progress and live store releases"
                 fetchpriority="high"
               />
             </ProductScreenshotFrame>
             <Card
               size="sm"
-              className="absolute -right-2 -bottom-7 hidden w-56 bg-background/95 shadow-xl backdrop-blur sm:flex"
+              className="absolute -right-2 -bottom-7 hidden w-60 bg-background/95 shadow-xl backdrop-blur sm:flex"
             >
               <CardContent className="flex items-center gap-3">
                 <span
@@ -354,9 +467,9 @@ const structuredData = {
                   <Icon icon={CheckmarkCircle02Icon} />
                 </span>
                 <div>
-                  <p class="font-medium">Build succeeded</p>
+                  <p class="font-medium">Production at 20%</p>
                   <p class="text-xs text-muted-foreground">
-                    IPA and APK ready
+                    Google Play · staged rollout
                   </p>
                 </div>
               </CardContent>
@@ -365,215 +478,380 @@ const structuredData = {
         </div>
       </section>
 
-      <section class="border-b bg-muted/25" aria-label="Product capabilities">
-        <div
+      <section class="border-b bg-muted/25" aria-label="Why teams pick Oore">
+        <ul
           class="site-shell grid divide-y md:grid-cols-3 md:divide-x md:divide-y-0"
         >
-          <div class="flex items-center gap-3 py-5 md:px-6 md:first:pl-0">
-            <Icon icon={PackageIcon} className="size-5 text-primary" />
-            <div>
-              <p class="text-sm font-medium">Every Flutter target</p>
-              <p class="text-xs text-muted-foreground">Android, iOS, macOS</p>
-            </div>
-          </div>
-          <div class="flex items-center gap-3 py-5 md:px-6">
-            <div class="flex text-primary">
-              <Icon icon={GithubIcon} className="size-5" />
-              <Icon icon={GitlabIcon} className="-ml-1 size-5" />
-            </div>
-            <div>
-              <p class="text-sm font-medium">Your source provider</p>
-              <p class="text-xs text-muted-foreground">
-                GitHub, GitLab, local Git
-              </p>
-            </div>
-          </div>
-          <div class="flex items-center gap-3 py-5 md:px-6">
-            <Icon icon={SecurityCheckIcon} className="size-5 text-primary" />
-            <div>
-              <p class="text-sm font-medium">Your access model</p>
-              <p class="text-xs text-muted-foreground">
-                Local, OIDC, trusted proxy
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section
-        id="workflow"
-        class="site-shell py-20 sm:py-28"
-        aria-labelledby="workflow-title"
-      >
-        <div class="max-w-2xl">
-          <span class="eyebrow">How it works</span>
-          <h2
-            id="workflow-title"
-            class="mt-4 text-3xl font-semibold tracking-[-0.035em] text-balance sm:text-4xl"
-          >
-            One visible path from revision to installable artifact.
-          </h2>
-          <p class="mt-4 text-base leading-7 text-muted-foreground">
-            Oore keeps the control plane understandable while the actual build
-            stays on macOS hardware you operate.
-          </p>
-        </div>
-
-        <ol class="mt-12 grid gap-4 md:grid-cols-2 lg:grid-cols-4">
           {
-            workflow.map((step, index) => (
-              <li class="h-full">
-                <Card className="h-full">
-                  <CardHeader>
-                    <div class="mb-8 flex items-center justify-between">
-                      <span class="flex size-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                        <Icon icon={step.icon} />
-                      </span>
-                      <span class="font-mono text-xs text-muted-foreground">
-                        0{index + 1}
-                      </span>
-                    </div>
-                    <CardTitle>{step.title}</CardTitle>
-                    <CardDescription className="leading-6">
-                      {step.copy}
-                    </CardDescription>
-                  </CardHeader>
-                </Card>
+            proofPoints.map((point) => (
+              <li class="flex gap-3 py-6 md:px-6 md:first:pl-0 md:last:pr-0">
+                <Icon
+                  icon={point.icon}
+                  className="mt-0.5 size-5 shrink-0 text-primary"
+                />
+                <div>
+                  <p class="text-sm font-medium">{point.title}</p>
+                  <p class="mt-1 text-sm leading-6 text-muted-foreground">
+                    {point.copy}
+                  </p>
+                </div>
               </li>
             ))
           }
-        </ol>
+        </ul>
       </section>
 
       <section
-        id="product"
-        class="border-y bg-muted/20 py-20 sm:py-28"
-        aria-labelledby="product-title"
+        id="tour"
+        class="site-shell py-20 sm:py-28"
+        aria-labelledby="tour-title"
       >
-        <div
-          class="site-shell grid items-center gap-12 lg:grid-cols-[1.2fr_0.8fr]"
-        >
-          <ProductScreenshotFrame
-            address="ci.oore.build/builds"
-            href="https://demo.oore.build/builds"
-            ariaLabel="Open the Oore CI live demo build inventory"
+        <div class="mx-auto max-w-2xl text-center">
+          <span class="eyebrow">40-second tour</span>
+          <h2
+            id="tour-title"
+            class="mt-4 text-3xl font-semibold tracking-[-0.035em] text-balance sm:text-4xl"
           >
-            <ThemeImage
-              class="w-full"
-              lightSrc="/product/demo-builds.png"
-              darkSrc="/product/demo-builds-dark.png"
-              width={1440}
-              height={900}
-              sizes="(max-width: 767px) calc(100vw - 32px), 720px"
-              alt="Oore CI build inventory with queued, running, successful, failed, and canceled builds"
-              loading="lazy"
-            />
-          </ProductScreenshotFrame>
+            From a push to a phone, without leaving your office.
+          </h2>
+        </div>
+        <video
+          class="product-shot mx-auto mt-10 aspect-video w-full max-w-4xl rounded-2xl bg-black ring-1 ring-foreground/10"
+          src="/media/oore-tour.mp4"
+          poster="/media/oore-tour-poster.jpg"
+          width="1280"
+          height="720"
+          controls
+          muted
+          playsinline
+          preload="none"
+          aria-label="A 40-second tour of Oore: a build, signing, tester installs and store releases"
+        ></video>
+      </section>
 
-          <div class="max-w-xl">
-            <span class="eyebrow">Operator workspace</span>
+      <section
+        id="cost"
+        class="site-shell py-20 sm:py-28"
+        aria-labelledby="cost-title"
+      >
+        <div class="grid gap-12 lg:grid-cols-[0.8fr_1.2fr]">
+          <div class="max-w-lg">
+            <span class="eyebrow">Cost</span>
             <h2
-              id="product-title"
+              id="cost-title"
               class="mt-4 text-3xl font-semibold tracking-[-0.035em] text-balance sm:text-4xl"
             >
-              Operate the build, not the build server.
+              Stop paying for macOS by the minute.
             </h2>
             <p class="mt-4 text-base leading-7 text-muted-foreground">
-              The web UI uses the same compact Nova components, neutral
-              surfaces, amber actions, and clear state language you see here.
+              {costSummary}
             </p>
-            <ul class="mt-8 space-y-4">
+            <p class="mt-4 text-xs leading-5 text-muted-foreground">
+              Hardware only: power, your time and Apple's developer fee are
+              not counted. Prices checked {CI_PRICES_CHECKED} from{' '}
               {
-                productPoints.map((point) => (
-                  <li class="flex gap-3 text-sm leading-6">
-                    <Icon
-                      icon={CheckmarkCircle02Icon}
-                      className="mt-0.5 size-5 shrink-0 text-success"
-                    />
-                    <span>{point}</span>
-                  </li>
+                CI_PRICE_SOURCES.map((source, index) => (
+                  <>
+                    <a
+                      class="underline underline-offset-2 hover:text-foreground"
+                      href={source.href}
+                    >
+                      {source.name}
+                    </a>
+                    {index < CI_PRICE_SOURCES.length - 1 ? ', ' : '.'}
+                  </>
                 ))
               }
-            </ul>
-            <a
-              class={buttonVariants({
-                variant: 'outline',
-                size: 'lg',
-                className: 'mt-8 h-10 px-4',
-              })}
-              href="https://demo.oore.build"
+            </p>
+          </div>
+
+          <Card className="min-w-0">
+            <CardHeader>
+              <div class="flex items-center gap-2">
+                <Icon icon={Calculator01Icon} className="size-5 text-primary" />
+                <CardTitle>Work out your own numbers</CardTitle>
+              </div>
+            </CardHeader>
+            <CardContent>
+              <form
+                id="cost-calculator"
+                class="grid grid-cols-2 gap-4 sm:grid-cols-4"
+                onsubmit="return false"
+              >
+                {
+                  costInputs.map((input) => (
+                    <label class="flex flex-col gap-1.5 text-xs font-medium">
+                      {input.label}
+                      <input
+                        id={input.id}
+                        name={input.id}
+                        type="number"
+                        inputmode="numeric"
+                        class="h-9 w-full min-w-0 rounded-lg border border-input bg-transparent px-3 text-sm font-normal tabular-nums outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+                        value={input.value}
+                        min={input.min}
+                        max={input.max}
+                        step={input.step}
+                      />
+                    </label>
+                  ))
+                }
+              </form>
+
+              <dl
+                class="mt-6 grid gap-px overflow-hidden rounded-xl bg-border ring-1 ring-border sm:grid-cols-2"
+              >
+                <div class="bg-card p-4">
+                  <dt class="text-xs text-muted-foreground">
+                    macOS minutes a month
+                  </dt>
+                  <dd
+                    id="cost-minutes"
+                    class="mt-1 text-2xl font-semibold tabular-nums"
+                  >
+                    {defaultCost.minutes.toLocaleString('en-US')}
+                  </dd>
+                </div>
+                <div class="bg-card p-4">
+                  <dt class="text-xs text-muted-foreground">
+                    Payback on{' '}
+                    <span id="cost-macs">{macsLabel(defaultCost.macsNeeded)}</span>
+                  </dt>
+                  <dd
+                    id="cost-payback"
+                    class="mt-1 text-2xl font-semibold text-primary tabular-nums dark:text-sidebar-primary"
+                    aria-live="polite"
+                  >
+                    {formatPayback(defaultCost.paybackMonths)}
+                  </dd>
+                </div>
+                <div class="bg-card p-4">
+                  <dt class="text-xs text-muted-foreground">
+                    Codemagic, per month
+                  </dt>
+                  <dd
+                    id="cost-codemagic"
+                    class="mt-1 text-lg font-medium tabular-nums"
+                  >
+                    {formatUsd(defaultCost.codemagic)}
+                  </dd>
+                </div>
+                <div class="bg-card p-4">
+                  <dt class="text-xs text-muted-foreground">
+                    GitHub Actions, per month
+                  </dt>
+                  <dd
+                    id="cost-github"
+                    class="mt-1 text-lg font-medium tabular-nums"
+                  >
+                    {formatUsd(defaultCost.github)}
+                  </dd>
+                </div>
+                <div class="bg-card p-4 sm:col-span-2">
+                  <dt class="text-xs text-muted-foreground">
+                    Xcode Cloud, per month (Apple platforms only; Android
+                    still needs another CI)
+                  </dt>
+                  <dd
+                    id="cost-xcode"
+                    class="mt-1 text-lg font-medium tabular-nums"
+                  >
+                    {formatPlanPrice(defaultCost.xcodeCloud)}
+                  </dd>
+                </div>
+              </dl>
+              <p class="mt-3 text-xs text-muted-foreground">
+                Payback compares the Macs with the cheaper of Codemagic
+                (capped at its ${CODEMAGIC_FIXED_PER_YEAR.toLocaleString('en-US')}/year
+                unlimited plan) and GitHub Actions. Assumes each Mac builds
+                {' '}{MAC_BUILD_HOURS_PER_DAY} hours a working day, one build
+                at a time. Oore itself is free.
+              </p>
+            </CardContent>
+          </Card>
+        </div>
+      </section>
+
+      <section
+        id="compare"
+        class="border-y bg-muted/20 py-20 sm:py-28"
+        aria-labelledby="compare-title"
+      >
+        <div class="site-shell">
+          <div class="max-w-2xl">
+            <span class="eyebrow">Compare</span>
+            <h2
+              id="compare-title"
+              class="mt-4 text-3xl font-semibold tracking-[-0.035em] text-balance sm:text-4xl"
             >
-              Explore the product
-              <Icon icon={ArrowRight02Icon} data-icon="inline-end" />
-            </a>
+              How it compares
+            </h2>
+            <p class="mt-4 text-base leading-7 text-muted-foreground">
+              Hosted CI is the easy start. Oore is for teams who would rather
+              own the hardware, the keys and the queue.
+            </p>
+          </div>
+
+          <div
+            class="mt-10 overflow-x-auto rounded-xl bg-card ring-1 ring-foreground/10"
+            role="region"
+            aria-label="Comparison table, scrolls sideways on small screens"
+            tabindex="0"
+          >
+            <table class="w-full min-w-[44rem] text-left text-sm">
+              <thead class="border-b text-xs text-muted-foreground">
+                <tr>
+                  <th scope="col" class="px-4 py-3 font-medium">Tool</th>
+                  <th scope="col" class="px-4 py-3 font-medium">
+                    Where builds run
+                  </th>
+                  <th scope="col" class="px-4 py-3 font-medium">macOS cost</th>
+                  <th scope="col" class="px-4 py-3 font-medium">Platforms</th>
+                  <th scope="col" class="px-4 py-3 font-medium">Source</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y">
+                {
+                  comparison.map((row, index) => (
+                    <tr class={index === 0 ? 'bg-primary/5' : undefined}>
+                      <th scope="row" class="px-4 py-3 font-medium">
+                        <a
+                          class="underline-offset-4 hover:underline"
+                          href={row.href}
+                        >
+                          {row.name}
+                        </a>
+                      </th>
+                      <td class="px-4 py-3">{row.runsOn}</td>
+                      <td class="px-4 py-3">{row.price}</td>
+                      <td class="px-4 py-3">{row.platforms}</td>
+                      <td class="px-4 py-3">{row.source}</td>
+                    </tr>
+                  ))
+                }
+              </tbody>
+            </table>
+          </div>
+          <p class="mt-4 max-w-3xl text-sm leading-6">
+            A self-hosted GitHub Actions runner gives you the machine. You
+            still write the signing, tester installs, store uploads and
+            rollouts yourself. Oore is those parts.
+          </p>
+          <p class="mt-4 text-xs leading-5 text-muted-foreground">
+            Prices are list prices checked {CI_PRICES_CHECKED}; follow each
+            link for current terms. How Oore runs repository code and handles
+            signing is in the
+            {' '}<a
+              class="underline underline-offset-2 hover:text-foreground"
+              href={`${docs}/concepts/runner-trust`}>runner trust model</a
+            >.
+          </p>
+        </div>
+      </section>
+
+      <section
+        id="features"
+        class="py-20 sm:py-28"
+        aria-labelledby="features-title"
+      >
+        <div class="site-shell">
+          <div class="max-w-2xl">
+            <span class="eyebrow">Commit to store</span>
+            <h2
+              id="features-title"
+              class="mt-4 text-3xl font-semibold tracking-[-0.035em] text-balance sm:text-4xl"
+            >
+              Everything between git push and the store, in one tool.
+            </h2>
+            <p class="mt-4 text-base leading-7 text-muted-foreground">
+              What you would otherwise glue together from hosted runners,
+              fastlane and a tester portal. Oore works without fastlane, and
+              alongside it if you already use it.
+            </p>
+          </div>
+
+          <ul class="mt-12 grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {
+              features.map((feature) => (
+                <li class="h-full">
+                  <Card className="h-full">
+                    <CardHeader>
+                      <span class="mb-4 flex size-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                        <Icon icon={feature.icon} />
+                      </span>
+                      <CardTitle>{feature.title}</CardTitle>
+                      <CardDescription className="leading-6">
+                        {feature.copy}
+                      </CardDescription>
+                      <a
+                        class="mt-3 inline-flex w-fit items-center gap-1 text-sm font-medium text-primary underline-offset-4 hover:underline dark:text-sidebar-primary"
+                        href={feature.href}
+                        aria-label={`Learn more: ${feature.title}`}
+                      >
+                        Learn more
+                        <Icon icon={ArrowRight02Icon} className="size-4" />
+                      </a>
+                    </CardHeader>
+                  </Card>
+                </li>
+              ))
+            }
+          </ul>
+
+          <div
+            class="mt-16 grid items-center gap-12 lg:grid-cols-[1.2fr_0.8fr]"
+          >
+            <ProductScreenshotFrame
+              address="ci.oore.build/projects/flutter-shop"
+              href="https://demo.oore.build/projects/proj-demo-001?tab=environments"
+              ariaLabel="Open environments in the Oore CI live demo"
+            >
+              <ThemeImage
+                class="w-full"
+                lightSrc="/product/demo-environments.png"
+                darkSrc="/product/demo-environments-dark.png"
+                width={1440}
+                height={900}
+                sizes="(max-width: 767px) calc(100vw - 32px), 720px"
+                alt="Oore environments for a Flutter app: internal, beta and production on Google Play, TestFlight and the App Store, with a staged rollout at 20% and a build waiting for approval"
+                loading="lazy"
+              />
+            </ProductScreenshotFrame>
+            <div class="max-w-xl">
+              <span class="eyebrow">Releases</span>
+              <h3
+                class="mt-4 text-2xl font-semibold tracking-[-0.03em] text-balance sm:text-3xl"
+              >
+                Promote a build, not a pile of scripts.
+              </h3>
+              <ul class="mt-6 space-y-4">
+                {
+                  [
+                    'Internal, beta and production on Google Play, TestFlight and the App Store.',
+                    'Approvers per environment, with the request and reason on the build.',
+                    'Staged rollouts to an exact percentage. On Google Play they rise on schedule and halt if the crash rate passes your threshold.',
+                    'Store refusals and Apple review status shown on the release.',
+                  ].map((point) => (
+                    <li class="flex gap-3 text-sm leading-6">
+                      <Icon
+                        icon={CheckmarkCircle02Icon}
+                        className="mt-0.5 size-5 shrink-0 text-success"
+                      />
+                      <span>{point}</span>
+                    </li>
+                  ))
+                }
+              </ul>
+            </div>
           </div>
         </div>
       </section>
 
       <section
-        id="trust"
+        id="install"
         class="site-shell py-20 sm:py-28"
-        aria-labelledby="trust-title"
+        aria-labelledby="install-title"
       >
-        <div class="grid items-center gap-10 lg:grid-cols-[0.8fr_1.2fr]">
-          <div class="max-w-lg">
-            <span class="eyebrow">Trust model</span>
-            <h2
-              id="trust-title"
-              class="mt-4 text-3xl leading-tight font-semibold tracking-tight text-balance sm:text-4xl"
-            >
-              Direct execution, clearly bounded.
-            </h2>
-            <p class="mt-4 text-base leading-relaxed text-muted-foreground">
-              Direct mode prioritizes macOS toolchain compatibility. Build
-              commands run with the permissions of the runner account, so Oore
-              does not present it as a hostile-code sandbox.
-            </p>
-            <a
-              class={buttonVariants({
-                variant: 'link',
-                size: 'default',
-                className: 'mt-4 px-0',
-              })}
-              href="https://docs.oore.build/operate/known-limitations"
-            >
-              Read the security boundaries
-              <Icon icon={ArrowRight02Icon} data-icon="inline-end" />
-            </a>
-          </div>
-
-          <div class="grid gap-4 sm:grid-cols-2">
-            <Card>
-              <CardHeader>
-                <span class="mb-3 flex size-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                  <Icon icon={ServerStack01Icon} />
-                </span>
-                <CardTitle>Repository authority</CardTitle>
-                <CardDescription>
-                  Creating a project or changing its source authorizes that
-                  repository's commands to execute on the Direct runner.
-                  External-fork events do not queue builds.
-                </CardDescription>
-              </CardHeader>
-            </Card>
-            <Card>
-              <CardHeader>
-                <span class="mb-3 flex size-9 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                  <Icon icon={SecurityCheckIcon} />
-                </span>
-                <CardTitle>Signing hygiene</CardTitle>
-                <CardDescription>
-                  Signing material arrives late through a job-scoped grant.
-                  Runner-owned commands sign, verify, and clean temporary
-                  state after repository-controlled stages finish.
-                </CardDescription>
-              </CardHeader>
-            </Card>
-          </div>
-        </div>
-      </section>
-
-      <section id="install" class="site-shell pb-20 sm:pb-28">
         <div
           class="overflow-hidden rounded-2xl bg-foreground text-background ring-1 ring-foreground/10"
         >
@@ -586,22 +864,41 @@ const structuredData = {
                 Public alpha
               </Badge>
               <h2
+                id="install-title"
                 class="mt-5 text-3xl font-semibold tracking-[-0.035em] text-balance sm:text-4xl"
               >
                 Start with one Mac.
               </h2>
               <p class="mt-4 max-w-lg text-sm leading-6 text-background/70">
-                The guided installer prepares the daemon and local web UI.
-                Register the managed Direct runner, connect a repository, and
-                run the first build.
+                The script installs the oore CLI. Then oore install sets up the
+                daemon, the runner and the web UI, and continues into guided setup.
               </p>
-              <a
-                class="mt-6 inline-flex items-center gap-1.5 text-sm font-medium text-background underline-offset-4 hover:underline"
-                href="https://docs.oore.build/start/install"
-              >
-                <Icon icon={BookOpen01Icon} className="size-4" />
-                Read installation details
-              </a>
+              <p class="mt-3 max-w-lg text-sm leading-6 text-background/70">
+                Needs a Mac with admin access, Xcode and Flutter. Alpha means
+                APIs, config formats and CLI flags can still change in 0.1.x.
+              </p>
+              <div class="mt-6 flex flex-wrap gap-x-5 gap-y-2">
+                <a
+                  class="inline-flex items-center gap-1.5 text-sm font-medium text-background underline-offset-4 hover:underline"
+                  href={`${docs}/start/install`}
+                >
+                  <Icon icon={BookOpen01Icon} className="size-4" />
+                  Installation guide
+                </a>
+                <a
+                  class="inline-flex items-center gap-1.5 text-sm font-medium text-background underline-offset-4 hover:underline"
+                  href="https://github.com/oore-ci/oore.build"
+                >
+                  <Icon icon={GithubIcon} className="size-4" />
+                  Source on GitHub
+                </a>
+                <a
+                  class="inline-flex items-center gap-1.5 text-sm font-medium text-background underline-offset-4 hover:underline"
+                  href={`${docs}/reference/known-limitations`}
+                >
+                  Known limitations
+                </a>
+              </div>
             </div>
 
             <div
@@ -619,17 +916,16 @@ const structuredData = {
                 >
               </div>
               <div class="flex items-center gap-2 p-3 sm:p-4">
-                <code
+                <pre
                   id="install-command"
-                  class="min-w-0 flex-1 overflow-x-auto whitespace-nowrap rounded-lg bg-muted px-3 py-2.5 font-mono text-xs"
-                  >{installCommand}</code
-                >
+                  class="min-w-0 flex-1 overflow-x-auto rounded-lg bg-muted px-3 py-2.5 font-mono text-xs leading-6"><code>{installCommand}
+oore install</code></pre>
                 <Button
                   id="copy-install"
                   type="button"
                   variant="outline"
                   size="icon"
-                  aria-label="Copy install command"
+                  aria-label="Copy install commands"
                 >
                   <Icon icon={Copy01Icon} />
                 </Button>
@@ -654,20 +950,21 @@ const structuredData = {
             Oore CI
           </a>
           <p class="mt-4 text-sm leading-6 text-muted-foreground">
-            Open-source mobile CI that runs on macOS hardware you operate.
+            Open-source Flutter CI that runs on Macs you own.
           </p>
         </div>
         <nav class="flex flex-col gap-2 text-sm" aria-label="Learn">
           <p class="mb-1 font-medium">Learn</p>
-          <a class="text-muted-foreground hover:text-foreground" href="https://docs.oore.build/start">Get started</a>
-          <a class="text-muted-foreground hover:text-foreground" href="https://docs.oore.build/build">Build</a>
-          <a class="text-muted-foreground hover:text-foreground" href="https://docs.oore.build/reference">Reference</a>
+          <a class="text-muted-foreground hover:text-foreground" href={`${docs}/start`}>Get started</a>
+          <a class="text-muted-foreground hover:text-foreground" href={`${docs}/build`}>Build and ship</a>
+          <a class="text-muted-foreground hover:text-foreground" href={`${docs}/concepts/runner-trust`}>Trust model</a>
+          <a class="text-muted-foreground hover:text-foreground" href={`${docs}/reference`}>Reference</a>
         </nav>
         <nav class="flex flex-col gap-2 text-sm" aria-label="Project">
           <p class="mb-1 font-medium">Project</p>
           <a class="text-muted-foreground hover:text-foreground" href="https://github.com/oore-ci/oore.build">GitHub</a>
           <a class="text-muted-foreground hover:text-foreground" href="https://demo.oore.build">Live demo</a>
-          <a class="text-muted-foreground hover:text-foreground" href="https://docs.oore.build/operate/releases">Release channels</a>
+          <a class="text-muted-foreground hover:text-foreground" href={`${docs}/operate/releases`}>Release channels</a>
         </nav>
       </div>
       <div
@@ -679,6 +976,15 @@ const structuredData = {
     </footer>
 
     <script>
+      import {
+        estimateCost,
+        formatPayback,
+        formatPlanPrice,
+        formatUsd,
+        macsLabel,
+        DEFAULT_COST_INPUT,
+      } from '@/lib/ci-cost'
+
       const root = document.documentElement
       const themeButton = document.querySelector('#theme-toggle')
       const themeColor = document.querySelector('meta[name="theme-color"]')
@@ -686,6 +992,7 @@ const structuredData = {
       const navigation = document.querySelector('#site-nav')
       const copyButton = document.querySelector('#copy-install')
       const installCommand = document.querySelector('#install-command')
+      const calculator = document.querySelector('#cost-calculator')
 
       function renderTheme() {
         const dark = root.classList.contains('dark')
@@ -743,17 +1050,56 @@ const structuredData = {
 
         try {
           await navigator.clipboard.writeText(text)
-          copyButton.setAttribute('aria-label', 'Install command copied')
+          copyButton.setAttribute('aria-label', 'Install commands copied')
           copyButton.dataset.state = 'copied'
         } catch {
-          copyButton.setAttribute('aria-label', 'Could not copy install command')
+          copyButton.setAttribute('aria-label', 'Could not copy install commands')
         }
 
         window.setTimeout(() => {
-          copyButton.setAttribute('aria-label', 'Copy install command')
+          copyButton.setAttribute('aria-label', 'Copy install commands')
           delete copyButton.dataset.state
         }, 1600)
       })
+
+      function readNumber(id: string, fallback: number) {
+        const input = document.getElementById(id)
+        if (!(input instanceof HTMLInputElement)) return fallback
+        const value = input.valueAsNumber
+        if (input.value.trim() === '') return 0
+        return Number.isFinite(value) ? Math.max(0, value) : fallback
+      }
+
+      function setText(id: string, text: string) {
+        const element = document.getElementById(id)
+        if (element) element.textContent = text
+      }
+
+      function renderCost() {
+        const estimate = estimateCost({
+          buildsPerDay: readNumber(
+            'builds-per-day',
+            DEFAULT_COST_INPUT.buildsPerDay,
+          ),
+          minutesPerBuild: readNumber(
+            'minutes-per-build',
+            DEFAULT_COST_INPUT.minutesPerBuild,
+          ),
+          daysPerMonth: readNumber(
+            'days-per-month',
+            DEFAULT_COST_INPUT.daysPerMonth,
+          ),
+          macPrice: readNumber('mac-price', DEFAULT_COST_INPUT.macPrice),
+        })
+        setText('cost-minutes', estimate.minutes.toLocaleString('en-US'))
+        setText('cost-payback', formatPayback(estimate.paybackMonths))
+        setText('cost-macs', macsLabel(estimate.macsNeeded))
+        setText('cost-codemagic', formatUsd(estimate.codemagic))
+        setText('cost-github', formatUsd(estimate.github))
+        setText('cost-xcode', formatPlanPrice(estimate.xcodeCloud))
+      }
+
+      calculator?.addEventListener('input', renderCost)
 
       function loadAnalytics() {
         const token = import.meta.env.PUBLIC_CF_WEB_ANALYTICS_TOKEN

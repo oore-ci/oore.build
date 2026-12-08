@@ -174,6 +174,14 @@ export const demoBuilds: Array<Build> = [
         duration_ms: 660_000,
       },
       {
+        name: 'artifacts',
+        status: 'succeeded',
+        exit_code: 0,
+        started_at: ago(425),
+        finished_at: ago(420),
+        duration_ms: 5_000,
+      },
+      {
         name: 'rehearse-play',
         status: 'succeeded',
         exit_code: 0,
@@ -223,6 +231,14 @@ export const demoBuilds: Array<Build> = [
         started_at: ago(3000),
         finished_at: ago(2580),
         duration_ms: 420_000,
+      },
+      {
+        name: 'artifacts',
+        status: 'succeeded',
+        exit_code: 0,
+        started_at: ago(2585),
+        finished_at: ago(2580),
+        duration_ms: 5_000,
       },
       {
         name: 'rehearse-play',
