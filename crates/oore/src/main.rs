@@ -1225,6 +1225,9 @@ fn render_pipeline_plan(plan: &oore_contract::PipelinePlan) -> String {
         if let Some(report) = &step.test_report {
             tags.push(format!("tests: {report}"));
         }
+        if let Some(device) = &step.device {
+            tags.push(format!("device: {}", device.label()));
+        }
         out.push_str(&format!(
             "    {}. {} [{}]\n",
             index + 1,

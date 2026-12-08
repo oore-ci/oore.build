@@ -282,6 +282,35 @@
         }
       }
     },
+    "device": {
+      "oneOf": [
+        {
+          "description": "The newest iOS simulator or Android emulator the runner has.",
+          "type": "string",
+          "enum": ["ios", "android"]
+        },
+        {
+          "description": "A device with a model and OS version.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["platform"],
+          "properties": {
+            "platform": {
+              "type": "string",
+              "enum": ["ios", "android"]
+            },
+            "model": {
+              "description": "iOS: a simulator device type such as `iPhone 16`. Android: an avdmanager device profile such as `pixel_7`.",
+              "type": "string"
+            },
+            "os": {
+              "description": "iOS: a runtime version such as `18.2`. Android: an API level such as `34`.",
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
     "steps": {
       "type": "array",
       "items": {
@@ -303,6 +332,16 @@
               "run": {
                 "description": "The shell command to run.",
                 "type": "string"
+              },
+              "device": {
+                "description": "Boot a clean simulator or emulator for this step. A list runs the step once per device.",
+                "oneOf": [
+                  { "$ref": "#/$defs/device" },
+                  {
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/device" }
+                  }
+                ]
               },
               "reports": {
                 "description": "Reports the step writes.",

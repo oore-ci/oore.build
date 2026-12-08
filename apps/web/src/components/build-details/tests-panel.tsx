@@ -1,9 +1,10 @@
 import { Link } from '@tanstack/react-router'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
+import { ArrowDown01Icon, SmartPhone01Icon } from '@hugeicons/core-free-icons'
 import type {
   BuildTestFailure,
   BuildTestResultsResponse,
+  BuildTestStepResult,
 } from '@oore/client/models'
 
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -86,12 +87,63 @@ function TestHistory({
   )
 }
 
+function DeviceLabel({ device }: { device: string }) {
+  return (
+    <span
+      className={cn(
+        textVariants({ variant: 'caption' }),
+        'inline-flex items-center gap-1',
+      )}
+    >
+      <HugeiconsIcon
+        icon={SmartPhone01Icon}
+        className="size-3.5 shrink-0"
+        aria-hidden
+      />
+      <span className="sr-only">Ran on </span>
+      {device}
+    </span>
+  )
+}
+
+function StepResults({ steps }: { steps: Array<BuildTestStepResult> }) {
+  return (
+    <ul className="divide-y" aria-label="Results by step">
+      {steps.map((step) => (
+        <li
+          key={step.step}
+          className="flex flex-wrap items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0"
+        >
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-sm font-medium wrap-break-word">{step.step}</p>
+            {step.device ? <DeviceLabel device={step.device} /> : null}
+          </div>
+          <span className={textVariants({ variant: 'caption' })}>
+            {step.failed > 0 ? (
+              <span className="font-medium text-destructive">
+                {step.failed} failed
+              </span>
+            ) : null}
+            {step.failed > 0 ? ' · ' : null}
+            {step.passed} passed
+            {step.skipped > 0 ? ` · ${step.skipped} skipped` : null}
+            {` · ${formatTestDuration(step.duration_ms)}`}
+          </span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 function FailureRow({
   failure,
   buildId,
+  step,
 }: {
   failure: BuildTestFailure
   buildId: string
+  /** The failing step, when the build reported tests from several. */
+  step?: BuildTestStepResult
 }) {
   return (
     <li className="space-y-2 py-4 first:pt-0 last:pb-0">
@@ -104,6 +156,14 @@ function FailureRow({
               ? ` · ${formatTestDuration(failure.duration_ms)}`
               : null}
           </Text>
+          {step ? (
+            <Row gap={2} className="flex-wrap">
+              <span className={textVariants({ variant: 'caption' })}>
+                In {step.step}
+              </span>
+              {step.device ? <DeviceLabel device={step.device} /> : null}
+            </Row>
+          ) : null}
         </div>
         {failure.flaky ? <Badge variant="warning">Flaky</Badge> : null}
       </div>
@@ -185,6 +245,11 @@ export function TestsPanel({
   }
   const failures = data.failures
   const hiddenFailures = summary.failed - failures.length
+  // Device steps and builds with several test steps get a per-step breakdown.
+  const steps = data.steps ?? []
+  const showSteps =
+    steps.length > 1 || steps.some((step) => step.device != null)
+  const stepsByName = new Map(steps.map((step) => [step.step, step]))
 
   return (
     <Card size="sm">
@@ -207,14 +272,20 @@ export function TestsPanel({
           </span>
         </Row>
       </CardHeader>
+      {showSteps ? (
+        <CardContent className={cn(failures.length > 0 && 'border-b pb-4')}>
+          <StepResults steps={steps} />
+        </CardContent>
+      ) : null}
       {failures.length > 0 ? (
         <CardContent>
           <ul className="divide-y">
             {failures.map((failure) => (
               <FailureRow
-                key={`${failure.suite}\u001f${failure.name}`}
+                key={`${failure.step}\u001f${failure.suite}\u001f${failure.name}`}
                 failure={failure}
                 buildId={buildId}
+                step={showSteps ? stepsByName.get(failure.step) : undefined}
               />
             ))}
           </ul>

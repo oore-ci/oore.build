@@ -21973,6 +21973,13 @@
             "format": "int64",
             "description": "How many recent test-reporting builds the history and flaky check cover."
           },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuildTestStepResult"
+            },
+            "description": "Totals per step that reported tests, in the order they reported."
+          },
           "summary": {
             "oneOf": [
               {
@@ -21983,6 +21990,50 @@
                 "description": "Absent when the build reported no test results."
               }
             ]
+          }
+        }
+      },
+      "BuildTestStepResult": {
+        "type": "object",
+        "description": "Test totals of one build step.",
+        "required": [
+          "step",
+          "total",
+          "passed",
+          "failed",
+          "skipped",
+          "duration_ms"
+        ],
+        "properties": {
+          "device": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Simulator or emulator the step ran on, such as `iPhone 16 (iOS 18.2)`."
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "passed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "step": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -30302,6 +30353,13 @@
           "failures"
         ],
         "properties": {
+          "device": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Simulator or emulator the step ran on, such as `iPhone 16 (iOS 18.2)`."
+          },
           "duration_ms": {
             "type": "integer",
             "format": "int64"
