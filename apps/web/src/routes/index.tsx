@@ -21,6 +21,7 @@ import { DashboardGettingStarted } from '@/components/dashboard-sections'
 import DashboardBuildIncident from '@/components/dashboard-build-incident'
 import { HomeInsightsSummary } from '@/components/home-insights-summary'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { BrandWordmark } from '@/components/brand-wordmark'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -246,10 +247,9 @@ function IndexPage() {
         <PageMeta />
         <div className="w-full max-w-md space-y-8">
           <div className="space-y-3 text-center">
-            <div className="mx-auto flex size-14 items-center justify-center">
-              <img src="/logo.svg" alt="Oore CI logo" className="size-full" />
-            </div>
-            <h1 className="text-3xl font-bold tracking-tight">Oore CI</h1>
+            <h1>
+              <BrandWordmark className="mx-auto h-9" />
+            </h1>
             <Text variant="muted">
               Build your mobile app on a Mac you control. Share an install link
               with your team.

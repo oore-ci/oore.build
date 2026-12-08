@@ -28,6 +28,7 @@ import { useInfiniteProjects, useProject } from '@/hooks/use-projects'
 import { useDebouncedCallback } from '@/hooks/use-debounced-callback'
 import { useQaProjectSelection } from '@/hooks/use-qa-project'
 import { PAGE_WIDTH_CLASSES } from '@/components/page-layout'
+import { BrandWordmark } from '@/components/brand-wordmark'
 import QaAppMonogram from '@/components/qa-app-monogram'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
@@ -93,11 +94,8 @@ export default function QaAppHeader() {
           'mx-auto h-14 w-full px-4 sm:px-6',
         )}
       >
-        <Link to="/" className="flex shrink-0 items-center gap-3">
-          <img src="/logo.svg" alt="Oore CI" className="size-7" />
-          <span className="hidden font-semibold tracking-tight sm:inline">
-            Oore
-          </span>
+        <Link to="/" className="flex shrink-0 items-center">
+          <BrandWordmark />
         </Link>
         <span className="h-4 w-px shrink-0 bg-border" aria-hidden />
         {isReleasesHome && selectedProject ? (

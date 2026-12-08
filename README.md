@@ -1,5 +1,8 @@
 <p align="center">
-  <img src=".github/logo.svg" alt="Oore CI" width="80" height="80" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/wordmark-dark.svg" />
+    <img src=".github/wordmark.svg" alt="Oore" width="188" height="50" />
+  </picture>
 </p>
 
 <h1 align="center">Oore CI</h1>

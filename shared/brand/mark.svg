@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 218 104" role="img" aria-labelledby="title description">
+  <title id="title">Oore</title>
+  <desc id="description">Two circles: an open ring for the source and a solid disc for the build.</desc>
+  <circle cx="50" cy="50" r="40" fill="none" stroke="#171717" stroke-width="20" /><circle cx="164" cy="50" r="50" fill="#171717" />
+</svg>

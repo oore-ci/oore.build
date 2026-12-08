@@ -17,7 +17,8 @@ The authoritative configuration is the pair of identical
 - shadcn with Base UI primitives
 - Nova style (`base-nova`)
 - Neutral base color
-- Amber product primary in `apps/web/src/styles.css`
+- Ink primary in `apps/web/src/styles.css`. Oore has no brand hue: see
+  `shared/brand/BRAND.md`
 - Hugeicons
 - Default translucent menus with subtle menu accents
 
