@@ -163,7 +163,7 @@ command version 1 would have added.
 
 `steps` is an ordered list. Each entry is one of:
 
-- a step with `name` and `run`, and optionally `reports`;
+- a step with `name` and `run`, and optionally `reports` and `device`;
 - `build`, which places the target builds; without it, the targets build after
   the last step;
 - in a workflow only, the name of a top-level step.
@@ -179,6 +179,22 @@ settings apply only to the target builds.
 after the step, including when the step fails, and shows the results on the
 build's Tests tab. Plain `flutter test` and `dart test` commands are still
 detected without it.
+
+`device` runs the step on a clean iOS simulator or Android emulator that the
+runner creates before the step and deletes after. It takes `ios`, `android`,
+a mapping with `platform` and optional `model` and `os`, or a list of these
+(at most 8), which runs the step once per device under names such as
+`UI tests (iOS)`. Plain `flutter test`, `flutter drive` and `patrol test`
+commands get `-d` for the device; other commands read `OORE_DEVICE_ID`.
+Android devices need `isolation: host`. See
+[Run UI tests on simulators and emulators](/build/pipelines/ui-tests-on-devices).
+
+```yaml
+steps:
+  - name: UI tests
+    device: [ios, { platform: android, model: pixel_7, os: '34' }]
+    run: flutter test integration_test
+```
 
 When the env var `OORE_ANALYZE` is `true`, the runner adds an `analyze` step
 after the steps that runs `dart analyze --format=json`, as for
