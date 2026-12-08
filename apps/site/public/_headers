@@ -19,6 +19,8 @@
   Cache-Control: public, max-age=3600, must-revalidate
 /product/*
   Cache-Control: public, max-age=3600, must-revalidate
+/media/*
+  Cache-Control: public, max-age=3600, must-revalidate
 /robots.txt
   Cache-Control: public, max-age=3600, must-revalidate
 /sitemap.xml
