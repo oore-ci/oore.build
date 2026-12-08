@@ -262,178 +262,180 @@ function AiExplanationsForm({
 
           {enabled ? (
             <>
-          <SettingsSurfaceSeparator />
+              <SettingsSurfaceSeparator />
 
-          <FormField
-            control={form.control}
-            name="provider"
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel hint="OpenAI-compatible covers OpenAI, OpenRouter and Ollama. A new provider needs its key again.">
-                  Provider
-                </FormLabel>
-                <Select
-                  value={field.value}
-                  onValueChange={(next) =>
-                    changeProvider(
-                      next === 'anthropic' ? 'anthropic' : 'openai_compatible',
-                    )
-                  }
-                  disabled={disabled}
-                  items={{
-                    anthropic: 'Anthropic (Claude)',
-                    openai_compatible: 'OpenAI-compatible',
-                  }}
-                >
-                  <FormControl>
-                    <SelectTrigger className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                  </FormControl>
-                  <SelectContent>
-                    <SelectItem value="anthropic">
-                      Anthropic (Claude)
-                    </SelectItem>
-                    <SelectItem value="openai_compatible">
-                      OpenAI-compatible
-                    </SelectItem>
-                  </SelectContent>
-                </Select>
-                <FormMessage />
-              </FormItem>
-            )}
-          />
-
-          {anthropic ? (
-            <FormField
-              control={form.control}
-              name="claude_model"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel hint="Opus is the most thorough; Haiku is the cheapest.">
-                    Model
-                  </FormLabel>
-                  <Select
-                    value={field.value}
-                    onValueChange={field.onChange}
-                    disabled={disabled}
-                    items={{
-                      ...CLAUDE_MODELS,
-                      [OTHER_MODEL]: 'Other model ID',
-                    }}
-                  >
-                    <FormControl>
-                      <SelectTrigger className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                    </FormControl>
-                    <SelectContent>
-                      {Object.entries(CLAUDE_MODELS).map(([id, label]) => (
-                        <SelectItem key={id} value={id}>
-                          {label}
+              <FormField
+                control={form.control}
+                name="provider"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel hint="OpenAI-compatible covers OpenAI, OpenRouter and Ollama. A new provider needs its key again.">
+                      Provider
+                    </FormLabel>
+                    <Select
+                      value={field.value}
+                      onValueChange={(next) =>
+                        changeProvider(
+                          next === 'anthropic'
+                            ? 'anthropic'
+                            : 'openai_compatible',
+                        )
+                      }
+                      disabled={disabled}
+                      items={{
+                        anthropic: 'Anthropic (Claude)',
+                        openai_compatible: 'OpenAI-compatible',
+                      }}
+                    >
+                      <FormControl>
+                        <SelectTrigger className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                      </FormControl>
+                      <SelectContent>
+                        <SelectItem value="anthropic">
+                          Anthropic (Claude)
                         </SelectItem>
-                      ))}
-                      <SelectItem value={OTHER_MODEL}>
-                        Other model ID
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-          ) : null}
+                        <SelectItem value="openai_compatible">
+                          OpenAI-compatible
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
 
-          {!anthropic || claudeModel === OTHER_MODEL ? (
-            <FormField
-              control={form.control}
-              name="model"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{anthropic ? 'Model ID' : 'Model'}</FormLabel>
-                  <FormControl>
-                    <Input
-                      {...field}
-                      className="font-mono text-xs"
-                      placeholder={anthropic ? 'claude-…' : 'Model ID'}
-                      disabled={disabled}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-          ) : null}
+              {anthropic ? (
+                <FormField
+                  control={form.control}
+                  name="claude_model"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel hint="Opus is the most thorough; Haiku is the cheapest.">
+                        Model
+                      </FormLabel>
+                      <Select
+                        value={field.value}
+                        onValueChange={field.onChange}
+                        disabled={disabled}
+                        items={{
+                          ...CLAUDE_MODELS,
+                          [OTHER_MODEL]: 'Other model ID',
+                        }}
+                      >
+                        <FormControl>
+                          <SelectTrigger className="w-full">
+                            <SelectValue />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          {Object.entries(CLAUDE_MODELS).map(([id, label]) => (
+                            <SelectItem key={id} value={id}>
+                              {label}
+                            </SelectItem>
+                          ))}
+                          <SelectItem value={OTHER_MODEL}>
+                            Other model ID
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              ) : null}
 
-          {!anthropic ? (
-            <FormField
-              control={form.control}
-              name="base_url"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel hint="Include the version path. Plain http works only on this Mac or the local network.">
-                    API address
-                  </FormLabel>
-                  <FormControl>
-                    <Input
-                      {...field}
-                      className="font-mono text-xs"
-                      placeholder="https://api.openai.com/v1"
-                      disabled={disabled}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-          ) : null}
+              {!anthropic || claudeModel === OTHER_MODEL ? (
+                <FormField
+                  control={form.control}
+                  name="model"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{anthropic ? 'Model ID' : 'Model'}</FormLabel>
+                      <FormControl>
+                        <Input
+                          {...field}
+                          className="font-mono text-xs"
+                          placeholder={anthropic ? 'claude-…' : 'Model ID'}
+                          disabled={disabled}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              ) : null}
 
-          <FormField
-            control={form.control}
-            name="api_key"
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel hint="Stored encrypted and never shown again.">
-                  API key
-                </FormLabel>
-                <FormControl>
-                  <Input
-                    {...field}
-                    type="password"
-                    autoComplete="off"
-                    className="font-mono text-xs"
-                    placeholder={keyPlaceholder}
-                    disabled={disabled}
-                  />
-                </FormControl>
-                <FormMessage />
-              </FormItem>
-            )}
-          />
+              {!anthropic ? (
+                <FormField
+                  control={form.control}
+                  name="base_url"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel hint="Include the version path. Plain http works only on this Mac or the local network.">
+                        API address
+                      </FormLabel>
+                      <FormControl>
+                        <Input
+                          {...field}
+                          className="font-mono text-xs"
+                          placeholder="https://api.openai.com/v1"
+                          disabled={disabled}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              ) : null}
 
-          <SettingsSurfaceSeparator />
+              <FormField
+                control={form.control}
+                name="api_key"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel hint="Stored encrypted and never shown again.">
+                      API key
+                    </FormLabel>
+                    <FormControl>
+                      <Input
+                        {...field}
+                        type="password"
+                        autoComplete="off"
+                        className="font-mono text-xs"
+                        placeholder={keyPlaceholder}
+                        disabled={disabled}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
 
-          <FormField
-            control={form.control}
-            name="auto_explain"
-            render={({ field }) => (
-              <FormItem>
-                <Row gap={3} className="justify-between">
-                  <FormLabel hint="Explains each new failure as it happens, up to 20 an hour, so the answer is ready when you open the build.">
-                    Explain failures automatically
-                  </FormLabel>
-                  <FormControl>
-                    <Switch
-                      checked={field.value}
-                      onCheckedChange={field.onChange}
-                      disabled={disabled || !enabled}
-                      aria-label="Explain failures automatically"
-                    />
-                  </FormControl>
-                </Row>
-              </FormItem>
-            )}
-          />
+              <SettingsSurfaceSeparator />
+
+              <FormField
+                control={form.control}
+                name="auto_explain"
+                render={({ field }) => (
+                  <FormItem>
+                    <Row gap={3} className="justify-between">
+                      <FormLabel hint="Explains each new failure as it happens, up to 20 an hour, so the answer is ready when you open the build.">
+                        Explain failures automatically
+                      </FormLabel>
+                      <FormControl>
+                        <Switch
+                          checked={field.value}
+                          onCheckedChange={field.onChange}
+                          disabled={disabled || !enabled}
+                          aria-label="Explain failures automatically"
+                        />
+                      </FormControl>
+                    </Row>
+                  </FormItem>
+                )}
+              />
             </>
           ) : null}
         </SettingsSurface>

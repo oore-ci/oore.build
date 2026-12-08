@@ -140,7 +140,10 @@ export const aiHandlers = [
     // The daemon refuses to turn on a provider it cannot call.
     if (next.enabled && next.provider === 'anthropic' && !next.has_api_key) {
       return HttpResponse.json(
-        { error: 'Add an Anthropic API key first', code: 'ai_api_key_required' },
+        {
+          error: 'Add an Anthropic API key first',
+          code: 'ai_api_key_required',
+        },
         { status: 400 },
       )
     }
