@@ -3210,7 +3210,7 @@ mod tests {
             uploaded_config(saved.clone(), &reported("app_store", None)),
             AppStorePublishConfig {
                 destination: AppStoreDestination::AppStore,
-                ..saved.clone()
+                ..saved
             }
         );
     }
