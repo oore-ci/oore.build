@@ -672,6 +672,10 @@ use utoipa::{
         oore_contract::UpdateAiSettingsRequest,
         oore_contract::AiSettingsTestResponse,
         oore_contract::ExplanationConfidence,
+        oore_contract::ExplainBuildRequest,
+        oore_contract::ExplanationStatus,
+        oore_contract::FailureCategory,
+        oore_contract::ExplanationError,
         oore_contract::BuildExplanation,
         oore_contract::BuildFailureHintResponse,
         oore_contract::BuildRehearsalResponse,
@@ -1662,7 +1666,7 @@ mod operations {
     #[utoipa::path(post, path = "/v1/settings/ai/test", tag = "Instance Settings",
         security(("bearer_auth" = [])),
         responses(
-            (status = 200, description = "Test result", body = AiSettingsTestResponse),
+            (status = 200, description = "Test result; `ok` false with `code` when the provider failed", body = AiSettingsTestResponse),
             (status = 400, description = "Not configured", body = ApiError),
             (status = 403, description = "Owner only", body = ApiError),
         )
@@ -3422,35 +3426,38 @@ mod operations {
 
     /// Get a build's AI explanation
     ///
-    /// The explanation a language model wrote for this failed build, if one
-    /// was asked for (or written automatically).
+    /// The explanation a language model wrote, or is writing, for this
+    /// failed build. Poll while `status` is `pending`. Stored explanations
+    /// stay readable after AI explanations are turned off.
     #[utoipa::path(get, path = "/v1/builds/{build_id}/explanation", tag = "Builds",
         params(("build_id" = String, Path, description = "Build ID")),
         security(("bearer_auth" = [])),
         responses(
             (status = 200, description = "Explanation", body = BuildExplanation),
-            (status = 404, description = "Build not found, or not explained yet (`explanation_not_found`)", body = ApiError),
+            (status = 404, description = "Build not found, or never explained (`explanation_not_found`)", body = ApiError),
         )
     )]
     pub(super) fn get_build_explanation() {}
 
     /// Explain a failed build with AI
     ///
-    /// Sends the build's diagnosis (failed step, the end of its log, failed
-    /// tests) to the language model in AI settings and stores what it
-    /// answers. Returns the stored explanation when there is one, unless
-    /// `refresh` is true. Needs AI explanations turned on (`ai_not_enabled`).
+    /// Asks the language model in AI settings why the build failed. Sends the
+    /// app, pipeline, branch and commit title, the failed step and its log
+    /// (secrets are masked when logs are stored), and failed tests. Answers
+    /// 200 with the stored explanation when there is one (unless `refresh`),
+    /// or 202 with a `pending` one; poll `GET` until it is `ready` or
+    /// `failed`. Needs permission to run builds in the app.
     #[utoipa::path(post, path = "/v1/builds/{build_id}/explanation", tag = "Builds",
-        params(
-            ("build_id" = String, Path, description = "Build ID"),
-            ("refresh" = Option<bool>, Query, description = "Write a new explanation even when one exists"),
-        ),
+        params(("build_id" = String, Path, description = "Build ID")),
+        request_body(content = Option<ExplainBuildRequest>, description = "Optional"),
         security(("bearer_auth" = [])),
         responses(
-            (status = 200, description = "Explanation", body = BuildExplanation),
+            (status = 200, description = "Stored explanation", body = BuildExplanation),
+            (status = 202, description = "Being written", body = BuildExplanation),
+            (status = 403, description = "Not allowed to run builds in this app", body = ApiError),
             (status = 404, description = "Build not found", body = ApiError),
-            (status = 409, description = "AI explanations are off, the build did not fail, or one is already being written", body = ApiError),
-            (status = 502, description = "The provider failed or refused", body = ApiError),
+            (status = 409, description = "AI explanations are off (`ai_not_enabled`), or the build did not fail or has nothing to explain", body = ApiError),
+            (status = 429, description = "The instance's daily limit of model calls is reached (`ai_limit_reached`)", body = ApiError),
         )
     )]
     pub(super) fn explain_build() {}
