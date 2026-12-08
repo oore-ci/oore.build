@@ -1,10 +1,16 @@
 import { lazy, Suspense, useMemo, useState } from 'react'
+import { Link, useNavigate } from '@tanstack/react-router'
+import { toast } from '@/lib/toast'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
   AlertCircleIcon,
   CheckmarkCircle02Icon,
 } from '@hugeicons/core-free-icons'
-import type { Build, StoreReadinessItem } from '@oore/client/models'
+import type {
+  Build,
+  BuildRetryRef,
+  StoreReadinessItem,
+} from '@oore/client/models'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -14,7 +20,9 @@ import { Spinner } from '@/components/ui/spinner'
 import { Row } from '@/components/layout/row'
 import { Stack } from '@/components/layout/stack'
 import { Text } from '@/components/layout/text'
+import ConfirmDialog from '@/components/ConfirmDialog'
 import { useBuildRehearsal } from '@/hooks/use-build-rehearsal'
+import { useRetryBuildStep } from '@/hooks/use-builds'
 import { cn } from '@/lib/utils'
 
 const TriggerBuildDrawer = lazy(
@@ -30,6 +38,16 @@ const CONSOLE_NAME = {
   app_store: 'Fix in App Store Connect',
   google_play: 'Fix in Play Console',
 } satisfies Record<StoreReadinessItem['store'], string>
+
+/** The store each upload step of a rehearsal releases to. */
+const RELEASE_STEP_STORE = new Map([
+  ['publish-play', 'Google Play'],
+  ['publish-app-store', 'App Store Connect'],
+])
+
+function joinStores(steps: string[]): string {
+  return steps.map((step) => RELEASE_STEP_STORE.get(step) ?? step).join(' and ')
+}
 
 /** The badge beside a rehearsal build's status, so nobody takes it for a release. */
 export function RehearsalBadge({ className }: { className?: string }) {
@@ -89,19 +107,37 @@ function CheckRow({ item }: { item: StoreReadinessItem }) {
 
 /**
  * What a release rehearsal found: a pass, or the fixes to make first, each
- * with the store page that fixes it. A pass offers the real release with the
- * same pipeline, workflow and commit.
+ * with the store page that fixes it. A store that passed offers releasing
+ * the very files it checked; when they are gone, a new release of the same
+ * pipeline, workflow and commit.
  */
 export function BuildRehearsalCard({
   build,
   canRelease,
+  releasableSteps = [],
+  retries = [],
 }: {
   build: Build
   canRelease: boolean
+  /** Uploads of the rehearsed files the daemon allows, in run order. */
+  releasableSteps?: string[]
+  /** Builds that released (or are releasing) this rehearsal's files. */
+  retries?: BuildRetryRef[]
 }) {
   const finished = !['queued', 'assigned', 'running'].includes(build.status)
   const query = useBuildRehearsal(build.id, !finished)
+  const navigate = useNavigate()
+  const releaseBuild = useRetryBuildStep()
   const [releaseOpen, setReleaseOpen] = useState(false)
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const releaseSteps = canRelease ? releasableSteps : []
+  const releaseStores = joinStores(releaseSteps)
+  // The newest release of these files that has not failed, so the card
+  // points at it instead of offering a second release.
+  const release = retries.find(
+    (retry) =>
+      !['failed', 'canceled', 'timed_out', 'expired'].includes(retry.status),
+  )
   const prefill = useMemo(
     () => ({
       project_id: build.project_id,
@@ -150,7 +186,28 @@ export function BuildRehearsalCard({
             {!finished ? <Spinner className="size-4" /> : null}
             {title}
           </CardTitle>
-          {passed && canRelease ? (
+          {release && !releaseSteps.length ? (
+            <Button
+              size="sm"
+              variant="outline"
+              render={
+                <Link to="/builds/$buildId" params={{ buildId: release.id }} />
+              }
+            >
+              {release.status === 'succeeded' ? 'Released' : 'Releasing'} to{' '}
+              {joinStores(release.retry_steps)} in build #{release.build_number}
+            </Button>
+          ) : releaseSteps.length ? (
+            <Button
+              size="sm"
+              variant={blocking > 0 ? 'outline' : 'default'}
+              onClick={() => setConfirmOpen(true)}
+            >
+              {blocking > 0
+                ? `Release to ${releaseStores} only`
+                : `Release to ${releaseStores}`}
+            </Button>
+          ) : passed && canRelease ? (
             <Button size="sm" onClick={() => setReleaseOpen(true)}>
               Release this commit
             </Button>
@@ -175,6 +232,37 @@ export function BuildRehearsalCard({
           ) : null}
         </Stack>
       </CardContent>
+      <ConfirmDialog
+        open={confirmOpen}
+        onOpenChange={setConfirmOpen}
+        title={`Release to ${releaseStores}?`}
+        description={`Oore uploads the signed ${releaseSteps.length > 1 ? 'files' : releaseSteps[0] === 'publish-app-store' ? 'IPA' : 'App Bundle'} this rehearsal checked, with the pipeline's publish settings. Nothing is built again, so the stores get exactly what passed.`}
+        confirmLabel="Release"
+        pendingLabel="Starting..."
+        isPending={releaseBuild.isPending}
+        onConfirm={() => {
+          const step = releaseSteps[0]
+          if (!step) return
+          releaseBuild.mutate(
+            { buildId: build.id, step },
+            {
+              onSuccess: (result) => {
+                setConfirmOpen(false)
+                toast.success(
+                  `Releasing to ${releaseStores} as build #${result.build.build_number}`,
+                )
+                void navigate({
+                  to: '/builds/$buildId',
+                  params: { buildId: result.build.id },
+                })
+              },
+              onError: (err) => {
+                toast.error(`Failed to release: ${err.message}`)
+              },
+            },
+          )
+        }}
+      />
       {releaseOpen ? (
         <Suspense fallback={null}>
           <TriggerBuildDrawer

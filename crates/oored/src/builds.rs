@@ -2200,6 +2200,13 @@ pub async fn get_build(
             None
         });
 
+    let retries = crate::step_retry::retries_of(pool, &build_id)
+        .await
+        .unwrap_or_else(|e| {
+            warn!(build_id = %build_id, error = %e, "failed to load the build's retries");
+            Vec::new()
+        });
+
     Ok(Json(BuildDetailResponse {
         build,
         events,
@@ -2207,6 +2214,7 @@ pub async fn get_build(
         queue,
         retention,
         release_notes,
+        retries,
     }))
 }
 
@@ -2741,11 +2749,14 @@ pub(crate) async fn queue_rerun(
     let (timeout_minutes, approval_policy) = pipeline_gates(&pipeline_row);
     // `approval_requested_at` outlives the approval state, which is cleared
     // when a pending build ends without a decision.
+    // A store upload retried on its own stays gated whenever its source
+    // was, since that gate may have come from the workflow rather than the
+    // pipeline (a rehearsal's release goes through here).
+    let source_gated = source_row
+        .get::<Option<i64>, _>("approval_requested_at")
+        .is_some();
     let approval_required = approval_policy.applies_to("manual")
-        || (approval_policy.required
-            && source_row
-                .get::<Option<i64>, _>("approval_requested_at")
-                .is_some());
+        || (source_gated && (approval_policy.required || retry_steps.is_some()));
     if let Some(snapshot) = config_snapshot.as_object_mut() {
         snapshot.insert(
             "timeout_secs".to_string(),

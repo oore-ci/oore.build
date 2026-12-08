@@ -14,9 +14,9 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use oore_contract::{
-    ApiError, Build, PUBLISH_APP_STORE_STEP, PUBLISH_PLAY_STEP, RETRYABLE_BUILD_STEPS,
-    RerunBuildResponse, RetryBuildStepRequest, RunnerRetryArtifact, RunnerRetryArtifactsResponse,
-    StepResult,
+    ApiError, Build, BuildRetryRef, PUBLISH_APP_STORE_STEP, PUBLISH_PLAY_STEP,
+    RETRYABLE_BUILD_STEPS, RerunBuildResponse, RetryBuildStepRequest, RunnerRetryArtifact,
+    RunnerRetryArtifactsResponse, StepResult,
 };
 use serde_json::Value;
 use sqlx::{FromRow, Row, SqlitePool};
@@ -31,6 +31,16 @@ use crate::runners::{RunnerAuth, require_active_job_signing_grant};
 use crate::util::{api_err, now_unix};
 
 type ApiFailure = (StatusCode, Json<ApiError>);
+
+/// The rehearsal check that must have passed before a rehearsal's stored
+/// bundle or IPA can be released to that store.
+fn rehearsal_step(publish_step: &str) -> Option<&'static str> {
+    match publish_step {
+        PUBLISH_PLAY_STEP => Some("rehearse-play"),
+        PUBLISH_APP_STORE_STEP => Some("rehearse-app-store"),
+        _ => None,
+    }
+}
 
 /// The step that stores the build's artifacts. A retry needs it to have
 /// succeeded, so every artifact the build produced is stored intact.
@@ -86,6 +96,9 @@ pub(crate) fn set_retry_snapshot(
     let Some(steps) = retry_steps else {
         return;
     };
+    // Uploads retried from a rehearsal release the files it checked; a full
+    // re-run of a rehearsal stays a rehearsal.
+    snapshot.remove("rehearsal");
     snapshot.insert("retry_steps".to_string(), serde_json::json!(steps));
     if published_from_file(source_step_results, steps) {
         snapshot.insert(RETRY_PUBLISH_FROM_FILE.to_string(), Value::Bool(true));
@@ -167,6 +180,33 @@ pub(crate) async fn active_retry(
     .await
 }
 
+/// Step retries of `source_build_id`, newest first.
+pub(crate) async fn retries_of(
+    pool: &SqlitePool,
+    source_build_id: &str,
+) -> sqlx::Result<Vec<BuildRetryRef>> {
+    let rows = sqlx::query(
+        "SELECT id, build_number, status, config_snapshot FROM builds \
+         WHERE source_build_id = ?1 ORDER BY build_number DESC LIMIT 20",
+    )
+    .bind(source_build_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let snapshot: Value =
+                serde_json::from_str(&row.get::<String, _>("config_snapshot")).unwrap_or_default();
+            Some(BuildRetryRef {
+                id: row.get("id"),
+                build_number: row.get("build_number"),
+                status: row.get("status"),
+                retry_steps: retry_steps_from_snapshot(&snapshot)?,
+            })
+        })
+        .collect())
+}
+
 /// Uploads of `source_build_id` that a retry of it has running, queued or
 /// already done, so they must not be retried again.
 async fn steps_taken_by_retries(
@@ -205,7 +245,9 @@ async fn steps_taken_by_retries(
 /// Store uploads of `build` that can run again, in run order: the build has
 /// finished with its artifacts stored, the upload did not already succeed
 /// here or in a retry, no retry of it is under way, publishing to that store
-/// is on, and the artifact it uploads is stored.
+/// is on, and the artifact it uploads is stored. For a release rehearsal,
+/// these are the stores whose rehearsal check passed: running the upload
+/// releases the rehearsed bundle or IPA.
 pub(crate) async fn retryable_steps(
     pool: &SqlitePool,
     build: &Build,
@@ -228,6 +270,9 @@ pub(crate) async fn retryable_steps(
     let mut artifacts = None;
     for step in RETRYABLE_BUILD_STEPS {
         if succeeded(step) || taken.iter().any(|name| name == step) {
+            continue;
+        }
+        if build.rehearsal && !rehearsal_step(step).is_some_and(succeeded) {
             continue;
         }
         let ready = match step {
@@ -332,6 +377,19 @@ pub async fn retry_build_step(
         ));
     };
     let steps = retryable[position..].to_vec();
+    let freeze = crate::release_freezes::active_freeze(pool, &build.project_id)
+        .await
+        .map_err(|e| store_error("Failed to check release freezes", e))?;
+    if let Some(freeze) = freeze {
+        return Err(api_err(
+            StatusCode::CONFLICT,
+            "release_frozen",
+            format!(
+                "Releases are frozen for this app ({}). Store uploads wait until the freeze ends.",
+                freeze.reason
+            ),
+        ));
+    }
 
     let build = crate::builds::queue_rerun(&state, &auth, build_id, Some(steps)).await?;
     Ok((StatusCode::CREATED, Json(RerunBuildResponse { build })))
@@ -735,6 +793,75 @@ mod tests {
                 .is_empty(),
             "a retry already uploaded it"
         );
+    }
+
+    #[tokio::test]
+    async fn a_rehearsal_offers_only_the_stores_whose_check_passed() {
+        let steps = serde_json::json!([
+            step("artifacts", "succeeded"),
+            step("rehearse-play", "failed"),
+        ]);
+        let pool = pool_with_failed_publish(&steps.to_string()).await;
+        sqlx::query("UPDATE builds SET config_snapshot = '{\"rehearsal\":true}' WHERE id = 'b1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        store_artifact(&pool, "app-release.aab").await;
+        assert!(
+            retryable_steps(&pool, &build(&pool).await)
+                .await
+                .unwrap()
+                .is_empty(),
+            "Google Play would refuse the rehearsed bundle"
+        );
+
+        let passed = serde_json::json!([
+            step("artifacts", "succeeded"),
+            step("rehearse-play", "succeeded"),
+        ])
+        .to_string();
+        sqlx::query("UPDATE builds SET status = 'succeeded', step_results = ?1 WHERE id = 'b1'")
+            .bind(&passed)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            retryable_steps(&pool, &build(&pool).await).await.unwrap(),
+            vec![PUBLISH_PLAY_STEP.to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn lists_the_retries_of_a_build() {
+        let pool = pool_with_failed_publish("[]").await;
+        assert!(retries_of(&pool, "b1").await.unwrap().is_empty());
+        insert_retry(&pool, "b2", "running", "[]").await;
+        assert_eq!(
+            retries_of(&pool, "b1").await.unwrap(),
+            [BuildRetryRef {
+                id: "b2".to_string(),
+                build_number: 2,
+                status: "running".to_string(),
+                retry_steps: vec![PUBLISH_PLAY_STEP.to_string()],
+            }]
+        );
+    }
+
+    #[test]
+    fn releasing_a_rehearsal_drops_the_rehearsal_flag() {
+        let mut snapshot = serde_json::json!({ "rehearsal": true })
+            .as_object()
+            .unwrap()
+            .clone();
+        set_retry_snapshot(&mut snapshot, None, None);
+        assert_eq!(
+            snapshot["rehearsal"],
+            serde_json::json!(true),
+            "a full re-run rehearses again"
+        );
+        let play = [PUBLISH_PLAY_STEP.to_string()];
+        set_retry_snapshot(&mut snapshot, Some(&play), None);
+        assert!(!snapshot.contains_key("rehearsal"));
     }
 
     #[test]

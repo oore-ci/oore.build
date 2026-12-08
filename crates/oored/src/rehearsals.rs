@@ -85,6 +85,74 @@ fn clip(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
 
+/// A release planned some weeks after the rehearsal still has to sign.
+const SIGNING_HORIZON_DAYS: i64 = 30;
+
+fn format_day(at: i64) -> String {
+    chrono::DateTime::from_timestamp(at, 0)
+        .map(|at| at.format("%-d %b %Y").to_string())
+        .unwrap_or_default()
+}
+
+/// What the rehearsal says about the App Store signing files: a block for
+/// one that has expired, a warning for one that expires within the horizon,
+/// otherwise one passed check naming the first date anything runs out.
+fn signing_items(files: &[(String, i64)], now: i64) -> Vec<StoreReadinessItem> {
+    let horizon = now + SIGNING_HORIZON_DAYS * 86_400;
+    let item = |code: String, level, title: String, detail: String| StoreReadinessItem {
+        store: ReleaseStore::AppStore,
+        code: clip(&code, 64),
+        level,
+        title,
+        detail: Some(detail),
+        console_url: None,
+        remembered: false,
+    };
+    let mut items: Vec<StoreReadinessItem> = files
+        .iter()
+        .filter(|(_, expires_at)| *expires_at <= horizon)
+        .enumerate()
+        .map(|(index, (what, expires_at))| {
+            let when = crate::signing_expiry::when(*expires_at, now);
+            let expired = *expires_at <= now;
+            item(
+                format!("signing_expiry_{index}"),
+                if expired {
+                    ReadinessLevel::Block
+                } else {
+                    ReadinessLevel::Warn
+                },
+                format!("{what} {when}"),
+                if expired {
+                    format!(
+                        "It ran out on {}. Replace it in the pipeline's iOS signing, then rehearse again.",
+                        format_day(*expires_at)
+                    )
+                } else {
+                    format!(
+                        "It runs out on {}. A release after that date fails to sign; replace it in the pipeline's iOS signing first.",
+                        format_day(*expires_at)
+                    )
+                },
+            )
+        })
+        .collect();
+    if items.is_empty()
+        && let Some((what, expires_at)) = files.first()
+    {
+        items.push(item(
+            "signing_expiry".to_string(),
+            ReadinessLevel::Ok,
+            "Signing files are valid for more than 30 days".to_string(),
+            format!(
+                "The first to run out is: {what}, on {}.",
+                format_day(*expires_at)
+            ),
+        ));
+    }
+    items
+}
+
 /// The runner's checks for a store, then Oore's own readiness findings for
 /// it; a readiness finding replaces the runner check with the same code.
 fn merge_checks(
@@ -222,9 +290,15 @@ pub async fn report_job_rehearsal(
         PublishStore::GooglePlay => ReleaseStore::GooglePlay,
         PublishStore::AppStore => ReleaseStore::AppStore,
     };
-    let readiness = crate::store_readiness::pipeline_readiness_items(&state, &pipeline_id)
+    let mut readiness = crate::store_readiness::pipeline_readiness_items(&state, &pipeline_id)
         .await
         .map_err(store_failure)?;
+    if store == ReleaseStore::AppStore {
+        let files = crate::signing_expiry::pipeline_files(&state.db, &pipeline_id)
+            .await
+            .map_err(store_failure)?;
+        readiness.extend(signing_items(&files, now_unix()));
+    }
     let checks = merge_checks(store, report.checks, readiness);
     save_checks(&state.db, &job_id, store, &checks)
         .await
@@ -328,6 +402,54 @@ mod tests {
         );
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].level, ReadinessLevel::Block);
+    }
+
+    #[test]
+    fn signing_files_block_when_expired_and_warn_within_a_month() {
+        let now = 1_800_000_000;
+        let day = 86_400;
+        let items = signing_items(
+            &[
+                ("Profile for com.shop".to_string(), now - day),
+                ("Distribution certificate".to_string(), now + 12 * day),
+                ("Profile for com.shop.widget".to_string(), now + 90 * day),
+            ],
+            now,
+        );
+        let found: Vec<(&str, ReadinessLevel)> = items
+            .iter()
+            .map(|item| (item.title.as_str(), item.level))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("Profile for com.shop has expired", ReadinessLevel::Block),
+                (
+                    "Distribution certificate expires in 12 days",
+                    ReadinessLevel::Warn
+                ),
+            ]
+        );
+        assert!(
+            items
+                .iter()
+                .all(|item| item.store == ReleaseStore::AppStore)
+        );
+
+        let fine = signing_items(
+            &[("Distribution certificate".to_string(), now + 90 * day)],
+            now,
+        );
+        assert_eq!(fine.len(), 1);
+        assert_eq!(fine[0].level, ReadinessLevel::Ok);
+        assert!(
+            fine[0]
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("Distribution certificate")
+        );
+        assert!(signing_items(&[], now).is_empty());
     }
 
     #[tokio::test]
