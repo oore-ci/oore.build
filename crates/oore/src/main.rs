@@ -9084,7 +9084,7 @@ fn current_user_launchd_domain() -> anyhow::Result<(String, String)> {
 fn current_user_name() -> anyhow::Result<String> {
     if current_effective_uid() == 0 {
         anyhow::bail!(
-            "run `oore runner install-service` as the runner account, without sudo; Oore will request administrator access only for launchd setup"
+            "run `oore runner install-service` as the runner account, without sudo; Oore asks for administrator access only to install the service"
         );
     }
     let mut command = std::process::Command::new("/usr/bin/id");

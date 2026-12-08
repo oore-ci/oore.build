@@ -248,8 +248,27 @@ fn create_project_workspace_in(
     }
 }
 
+/// Where build workspaces live. macOS keeps them in the per-user temp
+/// folder. Linux often mounts /tmp as tmpfs, where Gradle would fill memory,
+/// so they go under the user's cache folder (`$XDG_CACHE_HOME/oore` or
+/// `~/.cache/oore`) instead.
+fn runner_workspace_parent() -> anyhow::Result<PathBuf> {
+    if cfg!(target_os = "macos") {
+        return Ok(std::env::temp_dir());
+    }
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .context("HOME is not set, so the runner cannot place its workspaces")?;
+    let parent = base.join("oore");
+    fs::create_dir_all(&parent)
+        .with_context(|| format!("failed to create {}", parent.display()))?;
+    Ok(parent)
+}
+
 fn prepare_runner_workspace_root() -> anyhow::Result<PathBuf> {
-    let path = std::env::temp_dir().join(RUNNER_WORKSPACE_ROOT_NAME);
+    let path = runner_workspace_parent()?.join(RUNNER_WORKSPACE_ROOT_NAME);
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -1090,11 +1109,11 @@ fn find_android_signing_java() -> Option<ResolvedAndroidJava> {
         }
     }
 
-    // Elsewhere, the JDK that /usr/bin/java and friends point into.
+    // Elsewhere, the JDK the `java` on the PATH belongs to, as the runner's
+    // tool check finds it (SDKMAN, asdf, /usr/bin/java and so on).
     #[cfg(not(target_os = "macos"))]
-    if let Some(java) = fixed_system_executable("java")
-        && let Some(home) = java.parent().and_then(Path::parent)
-        && let Some(java) = resolve_android_signing_java(home)
+    if let Some(home) = toolchain::java_home_from_path()
+        && let Some(java) = resolve_android_signing_java(&home)
     {
         return Some(java);
     }

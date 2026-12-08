@@ -54,10 +54,11 @@ An empty field means `macos`. Enter `linux` to build an Android-only pipeline
 on a Linux runner. A pipeline that builds iOS or macOS, or uses
 `isolation: vm`, always needs a Mac.
 
-If the repository has a `.oore.yaml` with `runs_on`, set the same labels in
-both places. The scheduler reads only the pipeline's labels. The runner checks
-the file's `runs_on` after checkout and fails the build before any command
-runs when it lacks one of those labels.
+If the repository's config file sets `runs_on`, Oore copies those labels to
+the pipeline when it reads the default branch, after each push to it. The
+scheduler reads the pipeline's labels. A file on another branch can still ask
+for more: the runner checks the file's `runs_on` after checkout and fails the
+build before any command runs when it lacks one of those labels.
 
 ## Verify the result
 

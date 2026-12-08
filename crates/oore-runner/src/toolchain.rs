@@ -143,8 +143,13 @@ async fn java_home() -> Option<PathBuf> {
             .map(PathBuf::from)?;
         return java_home_has_java(&path).then_some(path);
     }
-    // Elsewhere the JDK is the one `java` on the PATH belongs to, such as
-    // /usr/lib/jvm/java-17-openjdk-amd64 behind /usr/bin/java.
+    java_home_from_path()
+}
+
+/// The JDK the `java` on the PATH belongs to, such as
+/// /usr/lib/jvm/java-17-openjdk-amd64 behind /usr/bin/java. Signing uses the
+/// same JDK, so a runner that shows Java as found can sign.
+pub(crate) fn java_home_from_path() -> Option<PathBuf> {
     let java = std::env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths)
             .map(|dir| dir.join("java"))

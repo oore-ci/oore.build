@@ -51,24 +51,22 @@ pub fn render_unit(spec: &UnitSpec<'_>) -> String {
     unit.push_str("[Service]\n");
     unit.push_str("Type=simple\n");
     unit.push_str(&format!("User={}\n", spec.user));
-    unit.push_str(&format!(
-        "WorkingDirectory={}\n",
-        quote(&spec.home.display().to_string())
-    ));
+    // `~` is the home of `User=`. systemd does not unquote this key.
+    unit.push_str("WorkingDirectory=~\n");
     unit.push_str(&format!(
         "Environment={}\n",
-        quote(&format!("HOME={}", spec.home.display()))
+        quote_env(&format!("HOME={}", spec.home.display()))
     ));
     for (key, value) in &spec.env {
         unit.push_str(&format!(
             "Environment={}\n",
-            quote(&format!("{key}={value}"))
+            quote_env(&format!("{key}={value}"))
         ));
     }
     unit.push_str(&format!(
         "ExecStart={} runner start --config {}\n",
-        quote(&spec.executable.display().to_string()),
-        quote(&spec.config.display().to_string())
+        quote_exec(&spec.executable.display().to_string()),
+        quote_exec(&spec.config.display().to_string())
     ));
     unit.push_str("Restart=always\n");
     unit.push_str("RestartSec=10\n");
@@ -80,13 +78,19 @@ pub fn render_unit(spec: &UnitSpec<'_>) -> String {
     unit
 }
 
-fn quote(value: &str) -> String {
+/// An `Environment=` assignment: quoted, with `%` specifiers escaped.
+/// systemd does not expand `$` there.
+fn quote_env(value: &str) -> String {
     let escaped = value
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
-        .replace('%', "%%")
-        .replace('$', "$$");
+        .replace('%', "%%");
     format!("\"{escaped}\"")
+}
+
+/// An `ExecStart=` word, where systemd also expands `$VARIABLE`.
+fn quote_exec(value: &str) -> String {
+    quote_env(&value.replace('$', "$$"))
 }
 
 pub fn kept_env() -> Vec<(String, String)> {
@@ -220,6 +224,7 @@ mod tests {
             ],
         });
         assert!(unit.contains("User=builder\n"));
+        assert!(unit.contains("WorkingDirectory=~\n"));
         assert!(unit.contains("Environment=\"HOME=/home/builder\"\n"));
         assert!(unit.contains("Environment=\"PATH=/opt/flutter/bin:/usr/bin\"\n"));
         assert!(unit.contains("Environment=\"ANDROID_HOME=/opt/android sdk\"\n"));
@@ -232,6 +237,7 @@ mod tests {
 
     #[test]
     fn unit_values_escape_systemd_specifiers() {
-        assert_eq!(quote("a%b$c\"d"), "\"a%%b$$c\\\"d\"");
+        assert_eq!(quote_env("A=a%b$c\"d"), "\"A=a%%b$c\\\"d\"");
+        assert_eq!(quote_exec("/opt/$x"), "\"/opt/$$x\"");
     }
 }

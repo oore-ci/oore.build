@@ -242,7 +242,7 @@ env:
     value: ${{ secrets.TOKEN }}
 artifacts:
   patterns: ['*.app', '**/*.aab', '*.app']
-runs_on: Linux
+runs_on: Release-Mac
 "#;
     let migration = migrate(raw);
     let v1 = plan(raw, 1);

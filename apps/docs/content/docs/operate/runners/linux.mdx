@@ -106,9 +106,9 @@ its tools are found.
 Pipelines without runner labels still go to macOS runners. To build an
 Android pipeline on Linux, give it the `linux` label:
 
-- In `.oore.yaml`, set `runs_on: linux`. A pipeline Oore adds for the file
-  takes the label from it.
-- For an existing pipeline, open its **Build** row and enter `linux` under
+- In `.oore.yaml`, set `runs_on: linux` and push it to the default branch.
+  Pipelines that build from the file take the label from it.
+- For a pipeline without a file, open its **Build** row and enter `linux` under
   **Runner labels (optional)**.
 
 Oore rejects `runs_on: linux` for a pipeline that also builds iOS or macOS,

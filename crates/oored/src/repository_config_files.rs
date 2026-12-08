@@ -380,6 +380,9 @@ pub(crate) async fn refresh(
     let added_pipelines = auto_add_pipelines(pool, project_id, &cache, &found, &previous_seen)
         .await
         .map_err(store_error)?;
+    sync_file_runner_labels(pool, project_id, &cache, &found)
+        .await
+        .map_err(store_error)?;
     info!(
         project_id,
         branch = %branch,
@@ -513,11 +516,70 @@ fn scheduling_seed(file: Option<&RepositoryWorkflowPreview>) -> PipelineExecutio
     if let Some(execution) = file.and_then(|file| file.execution.as_ref()) {
         if !execution.platforms.is_empty() {
             config.platforms = execution.platforms.clone();
+            config.artifact_patterns =
+                oore_contract::default_artifact_patterns_for_platforms(&config.platforms);
         }
         config.runs_on = execution.runs_on.clone();
         config.isolation = execution.isolation;
     }
     config
+}
+
+/// The scheduler picks a runner from the pipeline's own `runs_on`, and the
+/// runner fails a build whose file asks for labels it lacks. So when the
+/// default branch's file sets `runs_on`, pipelines building from that file
+/// take it: editing a file to `runs_on: linux` moves its builds to Linux
+/// runners. A file without `runs_on` leaves the pipeline's labels alone.
+async fn sync_file_runner_labels(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    cache: &BranchCache,
+    found: &[RepositoryWorkflowPreview],
+) -> Result<(), sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT id, config_path, execution_config FROM pipelines WHERE project_id = ?1",
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+    for row in &rows {
+        let Some(file) = cache.resolve(&row.get::<String, _>("config_path")) else {
+            continue;
+        };
+        let Some(execution) = found
+            .iter()
+            .find(|preview| preview.path == file.path && preview.valid)
+            .and_then(|preview| preview.execution.as_ref())
+        else {
+            continue;
+        };
+        if execution.runs_on.is_empty() {
+            continue;
+        }
+        let raw: String = row.get("execution_config");
+        let Ok(mut config) = serde_json::from_str::<PipelineExecutionConfig>(&raw) else {
+            continue;
+        };
+        if config.runs_on == execution.runs_on {
+            continue;
+        }
+        let pipeline_id: String = row.get("id");
+        info!(
+            project_id,
+            pipeline_id = %pipeline_id,
+            from = ?config.runs_on,
+            to = ?execution.runs_on,
+            "pipeline runner labels follow its config file"
+        );
+        config.runs_on = execution.runs_on.clone();
+        sqlx::query("UPDATE pipelines SET execution_config = ?1, updated_at = ?2 WHERE id = ?3")
+            .bind(serde_json::to_string(&config).unwrap_or(raw))
+            .bind(now_unix())
+            .bind(&pipeline_id)
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
 }
 
 /// Pipelines of a project with the cached file each builds from.
@@ -864,6 +926,58 @@ mod tests {
     }
 
     const V2: &str = "version: 2\ntargets:\n  android:\n    build: flutter build apk\nworkflows:\n  adhoc: {}\n  release: {}\n";
+
+    async fn runs_on(pool: &sqlx::SqlitePool, path: &str) -> Vec<String> {
+        let raw: String =
+            sqlx::query_scalar("SELECT execution_config FROM pipelines WHERE config_path = ?1")
+                .bind(path)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        serde_json::from_str::<PipelineExecutionConfig>(&raw)
+            .unwrap()
+            .runs_on
+    }
+
+    #[tokio::test]
+    async fn pipelines_follow_the_runner_labels_their_file_sets() {
+        let repo = tempfile::tempdir().unwrap();
+        let linux =
+            "version: 2\ntargets:\n  android:\n    build: flutter build apk\nruns_on: linux\n";
+        commit_files(
+            repo.path(),
+            &[
+                (".oore.yaml", Some(linux)),
+                (".oore.release.yaml", Some(V2)),
+            ],
+        );
+        let pool = local_pool(repo.path(), true).await;
+        let key = [0u8; 32];
+        refresh(&pool, &key, "p1", None, false).await.unwrap();
+        // A pipeline added for a file starts with the file's labels, so its
+        // builds go to a Linux runner, not the `macos` default.
+        assert_eq!(runs_on(&pool, ".oore.yaml").await, ["linux"]);
+        assert!(runs_on(&pool, ".oore.release.yaml").await.is_empty());
+
+        // Editing the file moves its builds; a file without runs_on leaves
+        // the pipeline's labels alone.
+        sqlx::query("UPDATE pipelines SET execution_config = json_set(execution_config, '$.runs_on', json('[\"gpu\"]')) WHERE config_path = '.oore.release.yaml'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let head = commit_files(
+            repo.path(),
+            &[(
+                ".oore.yaml",
+                Some(&linux.replace("runs_on: linux", "runs_on: [linux, ubuntu]")),
+            )],
+        );
+        refresh(&pool, &key, "p1", Some(("main", &head)), false)
+            .await
+            .unwrap();
+        assert_eq!(runs_on(&pool, ".oore.yaml").await, ["linux", "ubuntu"]);
+        assert_eq!(runs_on(&pool, ".oore.release.yaml").await, ["gpu"]);
+    }
 
     #[tokio::test]
     async fn new_files_on_the_default_branch_become_pipelines() {
