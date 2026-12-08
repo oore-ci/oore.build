@@ -629,6 +629,7 @@ use utoipa::{
         oore_contract::CreateBuildResponse,
         oore_contract::BuildChangelogPreviewResponse,
         oore_contract::BuildDetailResponse,
+        oore_contract::BuildRetryRef,
         oore_contract::BuildRetention,
         oore_contract::LatestInstallLink,
         oore_contract::CreateLatestInstallLinkRequest,

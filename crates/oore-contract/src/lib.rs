@@ -2177,6 +2177,21 @@ pub struct BuildDetailResponse {
     /// The release notes of the build's app version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_notes: Option<VersionReleaseNotes>,
+    /// Step retries of this build, newest first. For a release rehearsal,
+    /// these are the builds that released its files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retries: Vec<BuildRetryRef>,
+}
+
+/// A later build that ran some of a build's store uploads again from its
+/// stored files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct BuildRetryRef {
+    pub id: String,
+    pub build_number: i64,
+    pub status: String,
+    /// The uploads it runs, such as `publish-play`.
+    pub retry_steps: Vec<String>,
 }
 
 /// Why retention keeps a finished build, and until when.
