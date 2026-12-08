@@ -8526,6 +8526,15 @@ async fn ensure_vm_image(
     if tart::local_image_exists(tart_bin, &plan.name).await? {
         return Ok(());
     }
+    let shared = tart::image_registry().map(|registry| tart::registry_reference(&registry, plan));
+    if let Some(reference) = &shared
+        && pull_shared_image(
+            job, client, daemon_url, config, log_seq, authority, tart_bin, reference, plan,
+        )
+        .await?
+    {
+        return Ok(());
+    }
 
     let _ = append_runner_log_line(
         client,
@@ -8616,6 +8625,148 @@ async fn ensure_vm_image(
         log_seq,
         "stdout",
         &format!("VM image {} is ready and cached on this runner", plan.name),
+    )
+    .await;
+    if let Some(reference) = &shared {
+        push_shared_image(
+            job, client, daemon_url, config, log_seq, authority, tart_bin, reference, plan,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Takes `plan`'s image from the shared registry instead of building it.
+/// `Ok(false)` when the registry does not have it or cannot be reached: the
+/// runner then builds the image itself, as it would without a registry.
+#[allow(clippy::too_many_arguments)]
+async fn pull_shared_image(
+    job: &ClaimedJob,
+    client: &reqwest::Client,
+    daemon_url: &str,
+    config: &RunnerConfig,
+    log_seq: &mut BuildLogCursor,
+    authority: &Arc<BuildAuthorityState>,
+    tart_bin: &Path,
+    reference: &str,
+    plan: &tart::ImagePlan,
+) -> anyhow::Result<bool> {
+    let _ = append_runner_log_line(
+        client,
+        daemon_url,
+        config,
+        &job.build_id,
+        log_seq,
+        "stdout",
+        &format!(
+            "This runner has no VM image {}; looking for it in the shared registry as {reference}",
+            plan.name
+        ),
+    )
+    .await;
+    let child = tart::spawn_pull(tart_bin, reference)?;
+    let status = run_and_stream(
+        child,
+        client,
+        daemon_url,
+        config,
+        &job.build_id,
+        log_seq,
+        poll_cancellation(client, daemon_url, config, &job.build_id, authority.clone()),
+    )
+    .await;
+    let note = match status {
+        None => return Err(authority.terminated()),
+        Some(status) if status.success() => {
+            match tart::adopt_registry_image(tart_bin, reference, &plan.name).await {
+                Ok(()) => {
+                    let _ = append_runner_log_line(
+                        client,
+                        daemon_url,
+                        config,
+                        &job.build_id,
+                        log_seq,
+                        "stdout",
+                        &format!(
+                            "VM image {} came from the shared registry and is cached on this runner",
+                            plan.name
+                        ),
+                    )
+                    .await;
+                    return Ok(true);
+                }
+                Err(error) => format!("Using {reference} failed ({error:#})"),
+            }
+        }
+        Some(_) => format!("The shared registry has no {reference}, or Tart could not reach it"),
+    };
+    let _ = append_runner_log_line(
+        client,
+        daemon_url,
+        config,
+        &job.build_id,
+        log_seq,
+        "stdout",
+        &format!("{note}; building the image on this runner instead"),
+    )
+    .await;
+    Ok(false)
+}
+
+/// Shares a freshly built image, so other runners pull it instead of
+/// building it again. A failed push only costs those runners a build of
+/// their own, so it never fails this build.
+#[allow(clippy::too_many_arguments)]
+async fn push_shared_image(
+    job: &ClaimedJob,
+    client: &reqwest::Client,
+    daemon_url: &str,
+    config: &RunnerConfig,
+    log_seq: &mut BuildLogCursor,
+    authority: &Arc<BuildAuthorityState>,
+    tart_bin: &Path,
+    reference: &str,
+    plan: &tart::ImagePlan,
+) -> anyhow::Result<()> {
+    let _ = append_runner_log_line(
+        client,
+        daemon_url,
+        config,
+        &job.build_id,
+        log_seq,
+        "stdout",
+        &format!(
+            "Sharing VM image {} with other runners as {reference}; Tart reports its progress below",
+            plan.name
+        ),
+    )
+    .await;
+    let child = tart::spawn_push(tart_bin, &plan.name, reference)?;
+    let status = run_and_stream(
+        child,
+        client,
+        daemon_url,
+        config,
+        &job.build_id,
+        log_seq,
+        poll_cancellation(client, daemon_url, config, &job.build_id, authority.clone()),
+    )
+    .await;
+    let line = match status {
+        None => return Err(authority.terminated()),
+        Some(status) if status.success() => format!("Shared VM image {reference}"),
+        Some(status) => format!(
+            "Sharing VM image {reference} failed with {status}; the build goes on, and other runners build the image themselves. Check `tart login` for the registry on this runner"
+        ),
+    };
+    let _ = append_runner_log_line(
+        client,
+        daemon_url,
+        config,
+        &job.build_id,
+        log_seq,
+        "stdout",
+        &line,
     )
     .await;
     Ok(())
