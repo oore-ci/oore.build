@@ -180,10 +180,13 @@ function demoRetryableSteps(build: (typeof demoState.builds)[number]) {
     (step) => step.name === 'artifacts' && step.status === 'succeeded',
   )
   if (!terminal || !stored) return []
-  const retried = demoState.builds
-    .filter((other) => other.source_build_id === build.id)
-    .flatMap((other) => other.retry_steps ?? [])
   if (build.rehearsal) {
+    const retried = demoState.builds
+      .filter(
+        (other) =>
+          other.source_build_id === build.id && other.status !== 'failed',
+      )
+      .flatMap((other) => other.retry_steps ?? [])
     // A rehearsal releases the files it checked, store by store.
     const rehearsed = new Map([
       ['publish-play', 'rehearse-play'],
@@ -479,6 +482,14 @@ export const buildHandlers = [
     return HttpResponse.json({
       build: withBuildContext(build),
       retryable_steps: demoRetryableSteps(build),
+      retries: demoState.builds
+        .filter((other) => other.source_build_id === build.id)
+        .map((other) => ({
+          id: other.id,
+          build_number: other.build_number,
+          status: other.status,
+          retry_steps: other.retry_steps ?? [],
+        })),
       queue: demoQueue(build),
       retention: build.status === 'expired' ? null : demoRetention(build.id),
       release_notes: demoNotesForBuild(build),

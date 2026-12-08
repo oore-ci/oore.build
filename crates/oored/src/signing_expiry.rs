@@ -171,13 +171,15 @@ pub(crate) async fn expiring(
 
 /// The certificate and profiles a pipeline signs its iOS builds with, from
 /// its own signing settings or the library identity it uses, as what each
-/// file is and when it expires, soonest first.
+/// file is and when it expires, soonest first. None when its iOS signing is
+/// off or left to App Store Connect, so stale uploads are not reported.
 pub(crate) async fn pipeline_files(
     pool: &SqlitePool,
     pipeline_id: &str,
 ) -> sqlx::Result<Vec<(String, i64)>> {
     let settings: Option<(Option<String>, Option<i64>)> = sqlx::query_as(
-        "SELECT identity_id, p12_expires_at FROM pipeline_ios_signing_settings WHERE pipeline_id = ?1",
+        "SELECT identity_id, p12_expires_at FROM pipeline_ios_signing_settings \
+         WHERE pipeline_id = ?1 AND enabled = 1 AND mode <> 'api'",
     )
     .bind(pipeline_id)
     .fetch_optional(pool)
@@ -315,6 +317,14 @@ mod tests {
         let pool = pool().await;
         assert!(pipeline_files(&pool, "pl1").await.unwrap().is_empty());
         set_certificate(&pool, NOW + 40 * DAY).await;
+        assert!(
+            pipeline_files(&pool, "pl1").await.unwrap().is_empty(),
+            "signing is off"
+        );
+        sqlx::query("UPDATE pipeline_ios_signing_settings SET enabled = 1")
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query(
             "INSERT INTO pipeline_ios_provisioning_profiles (id, pipeline_id, bundle_id, expires_at, created_at, updated_at) \
              VALUES ('pp1', 'pl1', 'com.shop', ?1, 0, 0)",

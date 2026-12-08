@@ -948,6 +948,7 @@ export function BuildDetailPage({
           build={build}
           canRelease={canTriggerBuild}
           releasableSteps={data.retryable_steps ?? []}
+          retries={data.retries ?? []}
         />
       ) : null}
 

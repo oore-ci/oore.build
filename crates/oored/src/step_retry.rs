@@ -14,9 +14,9 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use oore_contract::{
-    ApiError, Build, PUBLISH_APP_STORE_STEP, PUBLISH_PLAY_STEP, RETRYABLE_BUILD_STEPS,
-    RerunBuildResponse, RetryBuildStepRequest, RunnerRetryArtifact, RunnerRetryArtifactsResponse,
-    StepResult,
+    ApiError, Build, BuildRetryRef, PUBLISH_APP_STORE_STEP, PUBLISH_PLAY_STEP,
+    RETRYABLE_BUILD_STEPS, RerunBuildResponse, RetryBuildStepRequest, RunnerRetryArtifact,
+    RunnerRetryArtifactsResponse, StepResult,
 };
 use serde_json::Value;
 use sqlx::{FromRow, Row, SqlitePool};
@@ -178,6 +178,33 @@ pub(crate) async fn active_retry(
     .bind(serde_json::to_string(steps).unwrap_or_else(|_| "[]".to_string()))
     .fetch_optional(pool)
     .await
+}
+
+/// Step retries of `source_build_id`, newest first.
+pub(crate) async fn retries_of(
+    pool: &SqlitePool,
+    source_build_id: &str,
+) -> sqlx::Result<Vec<BuildRetryRef>> {
+    let rows = sqlx::query(
+        "SELECT id, build_number, status, config_snapshot FROM builds \
+         WHERE source_build_id = ?1 ORDER BY build_number DESC LIMIT 20",
+    )
+    .bind(source_build_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let snapshot: Value =
+                serde_json::from_str(&row.get::<String, _>("config_snapshot")).unwrap_or_default();
+            Some(BuildRetryRef {
+                id: row.get("id"),
+                build_number: row.get("build_number"),
+                status: row.get("status"),
+                retry_steps: retry_steps_from_snapshot(&snapshot)?,
+            })
+        })
+        .collect())
 }
 
 /// Uploads of `source_build_id` that a retry of it has running, queued or
@@ -350,6 +377,19 @@ pub async fn retry_build_step(
         ));
     };
     let steps = retryable[position..].to_vec();
+    let freeze = crate::release_freezes::active_freeze(pool, &build.project_id)
+        .await
+        .map_err(|e| store_error("Failed to check release freezes", e))?;
+    if let Some(freeze) = freeze {
+        return Err(api_err(
+            StatusCode::CONFLICT,
+            "release_frozen",
+            format!(
+                "Releases are frozen for this app ({}). Store uploads wait until the freeze ends.",
+                freeze.reason
+            ),
+        ));
+    }
 
     let build = crate::builds::queue_rerun(&state, &auth, build_id, Some(steps)).await?;
     Ok((StatusCode::CREATED, Json(RerunBuildResponse { build })))
@@ -788,6 +828,22 @@ mod tests {
         assert_eq!(
             retryable_steps(&pool, &build(&pool).await).await.unwrap(),
             vec![PUBLISH_PLAY_STEP.to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn lists_the_retries_of_a_build() {
+        let pool = pool_with_failed_publish("[]").await;
+        assert!(retries_of(&pool, "b1").await.unwrap().is_empty());
+        insert_retry(&pool, "b2", "running", "[]").await;
+        assert_eq!(
+            retries_of(&pool, "b1").await.unwrap(),
+            [BuildRetryRef {
+                id: "b2".to_string(),
+                build_number: 2,
+                status: "running".to_string(),
+                retry_steps: vec![PUBLISH_PLAY_STEP.to_string()],
+            }]
         );
     }
 

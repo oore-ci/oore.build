@@ -1,12 +1,16 @@
 import { lazy, Suspense, useMemo, useState } from 'react'
-import { useNavigate } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { toast } from '@/lib/toast'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
   AlertCircleIcon,
   CheckmarkCircle02Icon,
 } from '@hugeicons/core-free-icons'
-import type { Build, StoreReadinessItem } from '@oore/client/models'
+import type {
+  Build,
+  BuildRetryRef,
+  StoreReadinessItem,
+} from '@oore/client/models'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -111,11 +115,14 @@ export function BuildRehearsalCard({
   build,
   canRelease,
   releasableSteps = [],
+  retries = [],
 }: {
   build: Build
   canRelease: boolean
   /** Uploads of the rehearsed files the daemon allows, in run order. */
   releasableSteps?: string[]
+  /** Builds that released (or are releasing) this rehearsal's files. */
+  retries?: BuildRetryRef[]
 }) {
   const finished = !['queued', 'assigned', 'running'].includes(build.status)
   const query = useBuildRehearsal(build.id, !finished)
@@ -125,6 +132,12 @@ export function BuildRehearsalCard({
   const [confirmOpen, setConfirmOpen] = useState(false)
   const releaseSteps = canRelease ? releasableSteps : []
   const releaseStores = joinStores(releaseSteps)
+  // The newest release of these files that has not failed, so the card
+  // points at it instead of offering a second release.
+  const release = retries.find(
+    (retry) =>
+      !['failed', 'canceled', 'timed_out', 'expired'].includes(retry.status),
+  )
   const prefill = useMemo(
     () => ({
       project_id: build.project_id,
@@ -173,7 +186,18 @@ export function BuildRehearsalCard({
             {!finished ? <Spinner className="size-4" /> : null}
             {title}
           </CardTitle>
-          {releaseSteps.length ? (
+          {release && !releaseSteps.length ? (
+            <Button
+              size="sm"
+              variant="outline"
+              render={
+                <Link to="/builds/$buildId" params={{ buildId: release.id }} />
+              }
+            >
+              {release.status === 'succeeded' ? 'Released' : 'Releasing'} to{' '}
+              {joinStores(release.retry_steps)} in build #{release.build_number}
+            </Button>
+          ) : releaseSteps.length ? (
             <Button
               size="sm"
               variant={blocking > 0 ? 'outline' : 'default'}

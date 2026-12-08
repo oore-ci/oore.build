@@ -145,8 +145,7 @@ fn signing_items(files: &[(String, i64)], now: i64) -> Vec<StoreReadinessItem> {
             ReadinessLevel::Ok,
             "Signing files are valid for more than 30 days".to_string(),
             format!(
-                "The first to run out is the {} on {}.",
-                what.to_lowercase(),
+                "The first to run out is: {what}, on {}.",
                 format_day(*expires_at)
             ),
         ));
@@ -154,7 +153,7 @@ fn signing_items(files: &[(String, i64)], now: i64) -> Vec<StoreReadinessItem> {
     items
 }
 
-/// The runner's checks for a store,/// The runner's checks for a store, then Oore's own readiness findings for
+/// The runner's checks for a store, then Oore's own readiness findings for
 /// it; a readiness finding replaces the runner check with the same code.
 fn merge_checks(
     store: ReleaseStore,
@@ -448,7 +447,7 @@ mod tests {
                 .detail
                 .as_deref()
                 .unwrap()
-                .contains("distribution certificate")
+                .contains("Distribution certificate")
         );
         assert!(signing_items(&[], now).is_empty());
     }
