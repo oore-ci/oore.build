@@ -78,6 +78,12 @@ pub async fn get_meta(
         features.push("mcp".to_string());
         features.push("mcp_oauth".to_string());
     }
+    if crate::ai_explain::load_enabled(&state.db)
+        .await
+        .map_err(store_error)?
+    {
+        features.push("ai_explain".to_string());
+    }
 
     let (mut parts, _) = request.into_parts();
     let signed_in = parts.headers.contains_key(header::AUTHORIZATION)

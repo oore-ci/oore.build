@@ -34,6 +34,61 @@ const fn advice(code: &'static str, retryable: bool, hint: &'static str) -> Code
 
 pub(crate) const CATALOG: &[CodeAdvice] = &[
     advice(
+        "ai_not_enabled",
+        false,
+        "The owner turns on AI explanations in Settings > General, with a provider and API key. `oore build why` works without them.",
+    ),
+    advice(
+        "ai_owner_required",
+        false,
+        "Ask the instance owner to change AI settings.",
+    ),
+    advice(
+        "ai_api_key_required",
+        false,
+        "Send `api_key` with the provider's API key, or set it in Settings > General.",
+    ),
+    advice(
+        "ai_base_url_required",
+        false,
+        "Send `base_url`, such as `https://api.openai.com/v1` or `http://localhost:11434/v1` for Ollama.",
+    ),
+    advice(
+        "ai_auth_failed",
+        false,
+        "The provider rejected the API key. Check it in Settings > General and use Test.",
+    ),
+    advice(
+        "ai_rate_limited",
+        true,
+        "The provider is rate limiting or overloaded. Try again in a minute.",
+    ),
+    advice(
+        "ai_refused",
+        false,
+        "The model declined to explain this log. Use `oore build why` for the plain diagnosis.",
+    ),
+    advice(
+        "ai_provider_error",
+        true,
+        "The provider call failed. Try again, or check the model and address in Settings > General.",
+    ),
+    advice(
+        "build_not_failed",
+        false,
+        "Only failed or timed out builds can be explained.",
+    ),
+    advice(
+        "explanation_in_progress",
+        true,
+        "Wait a few seconds, then GET the explanation.",
+    ),
+    advice(
+        "explanation_not_found",
+        false,
+        "POST to the same path to write one, when AI explanations are on.",
+    ),
+    advice(
         "missing_auth",
         false,
         "Send `Authorization: Bearer <token>` with a session or API token. Create an API token in Settings > API tokens.",

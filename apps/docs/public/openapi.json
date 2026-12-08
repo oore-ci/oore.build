@@ -3322,6 +3322,129 @@
         ]
       }
     },
+    "/v1/builds/{build_id}/explanation": {
+      "get": {
+        "tags": [
+          "Builds"
+        ],
+        "summary": "Get a build's AI explanation",
+        "description": "The explanation a language model wrote for this failed build, if one\nwas asked for (or written automatically).",
+        "operationId": "get_build_explanation",
+        "parameters": [
+          {
+            "name": "build_id",
+            "in": "path",
+            "description": "Build ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Explanation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildExplanation"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Build not found, or not explained yet (`explanation_not_found`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Builds"
+        ],
+        "summary": "Explain a failed build with AI",
+        "description": "Sends the build's diagnosis (failed step, the end of its log, failed\ntests) to the language model in AI settings and stores what it\nanswers. Returns the stored explanation when there is one, unless\n`refresh` is true. Needs AI explanations turned on (`ai_not_enabled`).",
+        "operationId": "explain_build",
+        "parameters": [
+          {
+            "name": "build_id",
+            "in": "path",
+            "description": "Build ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "refresh",
+            "in": "query",
+            "description": "Write a new explanation even when one exists",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Explanation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildExplanation"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Build not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "AI explanations are off, the build did not fail, or one is already being written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The provider failed or refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/v1/builds/{build_id}/failure-hint": {
       "get": {
         "tags": [
@@ -15887,6 +16010,145 @@
         ]
       }
     },
+    "/v1/settings/ai": {
+      "get": {
+        "tags": [
+          "Instance Settings"
+        ],
+        "summary": "Get AI settings",
+        "description": "Whether failed builds can be explained by a language model, the\nprovider and model, and whether a key is stored. Never returns the key.",
+        "operationId": "get_ai_settings",
+        "responses": {
+          "200": {
+            "description": "AI settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiSettings"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "Instance Settings"
+        ],
+        "summary": "Update AI settings",
+        "description": "Owner only, since turning it on sends build log excerpts to the\nprovider. Absent fields keep their value; an empty `api_key` removes\nthe stored key.",
+        "operationId": "update_ai_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAiSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "AI settings updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Owner only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/v1/settings/ai/test": {
+      "post": {
+        "tags": [
+          "Instance Settings"
+        ],
+        "summary": "Test AI settings",
+        "description": "Makes one short call to the configured provider and reports whether\nit answered. Works while the feature is off, so the key can be checked\nbefore turning it on.",
+        "operationId": "test_ai_settings",
+        "responses": {
+          "200": {
+            "description": "Test result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiSettingsTestResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Owner only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/v1/settings/artifact-storage": {
       "get": {
         "tags": [
@@ -18953,6 +19215,90 @@
           }
         }
       },
+      "AiProvider": {
+        "type": "string",
+        "description": "Who explains failed builds. `anthropic` calls the Claude API;\n`openai_compatible` calls any `/chat/completions` endpoint, such as\nOpenAI, OpenRouter or a local Ollama.",
+        "enum": [
+          "anthropic",
+          "openai_compatible"
+        ]
+      },
+      "AiSettings": {
+        "type": "object",
+        "description": "`GET /v1/settings/ai`: whether failed builds can be explained by a\nlanguage model, and with which one. The API key itself is never returned.",
+        "required": [
+          "enabled",
+          "auto_explain",
+          "provider",
+          "model",
+          "api_key_set"
+        ],
+        "properties": {
+          "api_key_last4": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The last four characters of the key, to tell keys apart."
+          },
+          "api_key_set": {
+            "type": "boolean"
+          },
+          "auto_explain": {
+            "type": "boolean",
+            "description": "Explain each failed build as soon as it fails, instead of when\nsomeone asks."
+          },
+          "base_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The provider's API address. Required for `openai_compatible`, such as\n`https://api.openai.com/v1`; absent means `https://api.anthropic.com`\nfor `anthropic`."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Off until the owner turns it on. While off, nothing is sent anywhere."
+          },
+          "model": {
+            "type": "string",
+            "description": "Model ID, such as `claude-opus-5-5`."
+          },
+          "provider": {
+            "$ref": "#/components/schemas/AiProvider"
+          },
+          "updated_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "AiSettingsTestResponse": {
+        "type": "object",
+        "description": "`POST /v1/settings/ai/test`: one short call to the configured provider.",
+        "required": [
+          "ok",
+          "model"
+        ],
+        "properties": {
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the call failed, in the provider's words when it gave some."
+          },
+          "model": {
+            "type": "string",
+            "description": "The model that answered."
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
       "AnalyzerCounts": {
         "type": "object",
         "description": "Diagnostics counted by severity.",
@@ -21224,6 +21570,68 @@
           },
           "to_status": {
             "type": "string"
+          }
+        }
+      },
+      "BuildExplanation": {
+        "type": "object",
+        "description": "A language model's explanation of why a build failed and how to fix it,\nwritten from the build's diagnosis (failed step, log tail, failed tests).",
+        "required": [
+          "build_id",
+          "summary",
+          "cause",
+          "fix_steps",
+          "confidence",
+          "relevant_lines",
+          "provider",
+          "model",
+          "created_at"
+        ],
+        "properties": {
+          "build_id": {
+            "type": "string"
+          },
+          "cause": {
+            "type": "string",
+            "description": "Why it broke, in a few sentences."
+          },
+          "confidence": {
+            "$ref": "#/components/schemas/ExplanationConfidence"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "created_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who asked for it; absent when it was written automatically."
+          },
+          "fix_steps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What to do about it, in order."
+          },
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/AiProvider"
+          },
+          "relevant_lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Log lines the explanation rests on, quoted from the log."
+          },
+          "summary": {
+            "type": "string",
+            "description": "One sentence: what broke."
           }
         }
       },
@@ -23647,6 +24055,15 @@
             "type": "string"
           }
         }
+      },
+      "ExplanationConfidence": {
+        "type": "string",
+        "description": "How sure the model is of its explanation.",
+        "enum": [
+          "high",
+          "medium",
+          "low"
+        ]
       },
       "ExportPipelineYamlRequest": {
         "type": "object",
@@ -32128,6 +32545,54 @@
         "properties": {
           "settings": {
             "$ref": "#/components/schemas/TrustedProxySettingsPublic"
+          }
+        }
+      },
+      "UpdateAiSettingsRequest": {
+        "type": "object",
+        "description": "`PUT /v1/settings/ai`. Absent fields keep their value.",
+        "properties": {
+          "api_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new API key. An empty string removes the stored key."
+          },
+          "auto_explain": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "base_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An empty string clears it."
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AiProvider"
+              }
+            ]
           }
         }
       },

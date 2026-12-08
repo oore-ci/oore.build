@@ -415,9 +415,61 @@ pub(crate) struct BuildWhyArgs {
     #[command(flatten)]
     connection: ApiConnectionArgs,
 
+    /// Also ask the instance's language model to explain the failure and how
+    /// to fix it. Needs AI explanations turned on in Settings > General.
+    #[arg(long)]
+    explain: bool,
+
+    /// With --explain, write a new explanation even when one is stored.
+    #[arg(long, requires = "explain")]
+    refresh: bool,
+
     /// Print the diagnosis as JSON, the shape of `GET /v1/builds/{id}/diagnosis`.
+    /// With --explain it has an `explanation` field, the shape of
+    /// `POST /v1/builds/{id}/explanation`.
     #[arg(long)]
     json: bool,
+}
+
+/// A language model's explanation, as `POST /v1/builds/{id}/explanation`
+/// answers.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct BuildExplanation {
+    pub(crate) summary: String,
+    pub(crate) cause: String,
+    #[serde(default)]
+    pub(crate) fix_steps: Vec<String>,
+    pub(crate) confidence: String,
+    #[serde(default)]
+    pub(crate) relevant_lines: Vec<String>,
+    pub(crate) model: String,
+    #[serde(flatten)]
+    pub(crate) rest: serde_json::Map<String, serde_json::Value>,
+}
+
+pub(crate) fn render_explanation(explanation: &BuildExplanation) -> String {
+    let mut out = format!(
+        "{}\n\n{}\n",
+        explanation.summary.trim(),
+        explanation.cause.trim()
+    );
+    if !explanation.fix_steps.is_empty() {
+        out.push_str("\nTo fix it:\n");
+        for (i, step) in explanation.fix_steps.iter().enumerate() {
+            out.push_str(&format!("  {}. {step}\n", i + 1));
+        }
+    }
+    if !explanation.relevant_lines.is_empty() {
+        out.push_str("\nFrom the log:\n");
+        for line in &explanation.relevant_lines {
+            out.push_str(&format!("  {line}\n"));
+        }
+    }
+    out.push_str(&format!(
+        "\nWritten by {} ({} confidence). Check it before acting on it.\n",
+        explanation.model, explanation.confidence
+    ));
+    out
 }
 
 /// Why a build failed, as `GET /v1/builds/{id}/diagnosis` answers.
@@ -638,12 +690,44 @@ pub(crate) async fn handle_build_why(args: BuildWhyArgs) -> anyhow::Result<()> {
         Ok(None) => diagnose_from_parts(&api, build_id, tail).await?,
         Err(error) => return Err(error),
     };
-    if args.json {
-        print_json(&diagnosis)
-    } else {
-        print!("{}", render_diagnosis(&diagnosis));
-        Ok(())
+    if !args.explain {
+        return if args.json {
+            print_json(&diagnosis)
+        } else {
+            print!("{}", render_diagnosis(&diagnosis));
+            Ok(())
+        };
     }
+
+    let failed = matches!(diagnosis.status.as_str(), "failed" | "timed_out");
+    let explanation = if failed {
+        let url = api.url_with(&["v1", "builds", build_id, "explanation"])?;
+        let request = api
+            .client
+            .post(url)
+            .query(&[("refresh", args.refresh.to_string())])
+            .timeout(std::time::Duration::from_secs(300));
+        if !args.json {
+            eprintln!("Asking the model, this can take a minute…");
+        }
+        Some(
+            api.send::<BuildExplanation>(request, "build explanation")
+                .await?,
+        )
+    } else {
+        None
+    };
+    if args.json {
+        let mut value = serde_json::to_value(&diagnosis)?;
+        value["explanation"] = serde_json::to_value(&explanation)?;
+        return print_json(&value);
+    }
+    print!("{}", render_diagnosis(&diagnosis));
+    if let Some(explanation) = &explanation {
+        println!("\n── Explanation ──\n");
+        print!("{}", render_explanation(explanation));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -739,6 +823,31 @@ mod tests {
         let (kept, truncated) = tail.apply(lines);
         assert_eq!(kept.len(), 2);
         assert!(truncated);
+    }
+
+    #[test]
+    fn an_explanation_reads_summary_steps_and_model() {
+        let explanation: BuildExplanation = serde_json::from_value(serde_json::json!({
+            "build_id": "b1",
+            "summary": "Dependency resolution failed.",
+            "cause": "intl ^0.20.0 does not exist.",
+            "fix_steps": ["Pin `intl` to ^0.19.0", "Run `flutter pub get`"],
+            "confidence": "high",
+            "relevant_lines": ["version solving failed."],
+            "provider": "anthropic",
+            "model": "claude-opus-5-5",
+            "created_at": 1
+        }))
+        .unwrap();
+        let text = render_explanation(&explanation);
+        assert!(text.starts_with("Dependency resolution failed.\n"));
+        assert!(text.contains("  2. Run `flutter pub get`\n"));
+        assert!(text.contains("  version solving failed.\n"));
+        assert!(text.contains("claude-opus-5-5 (high confidence)"));
+        assert_eq!(
+            serde_json::to_value(&explanation).unwrap()["provider"],
+            "anthropic"
+        );
     }
 
     #[test]
