@@ -180,6 +180,27 @@ function demoRetryableSteps(build: (typeof demoState.builds)[number]) {
     (step) => step.name === 'artifacts' && step.status === 'succeeded',
   )
   if (!terminal || !stored) return []
+  if (build.rehearsal) {
+    const retried = demoState.builds
+      .filter(
+        (other) =>
+          other.source_build_id === build.id && other.status !== 'failed',
+      )
+      .flatMap((other) => other.retry_steps ?? [])
+    // A rehearsal releases the files it checked, store by store.
+    const rehearsed = new Map([
+      ['publish-play', 'rehearse-play'],
+      ['publish-app-store', 'rehearse-app-store'],
+    ])
+    return RETRYABLE_STEPS.filter(
+      (name) =>
+        !retried.includes(name) &&
+        steps.some(
+          (step) =>
+            step.name === rehearsed.get(name) && step.status === 'succeeded',
+        ),
+    )
+  }
   return RETRYABLE_STEPS.filter((name) =>
     steps.some((step) => step.name === name && step.status !== 'succeeded'),
   )
@@ -461,6 +482,14 @@ export const buildHandlers = [
     return HttpResponse.json({
       build: withBuildContext(build),
       retryable_steps: demoRetryableSteps(build),
+      retries: demoState.builds
+        .filter((other) => other.source_build_id === build.id)
+        .map((other) => ({
+          id: other.id,
+          build_number: other.build_number,
+          status: other.status,
+          retry_steps: other.retry_steps ?? [],
+        })),
       queue: demoQueue(build),
       retention: build.status === 'expired' ? null : demoRetention(build.id),
       release_notes: demoNotesForBuild(build),
@@ -747,6 +776,9 @@ export const buildHandlers = [
       status: 'queued',
       trigger_type: 'manual',
       trigger_event: 'retry',
+      // Releasing a rehearsal uploads for real.
+      rehearsal: undefined,
+      config_snapshot: { ...build.config_snapshot, rehearsal: undefined },
       source_build_id: build.id,
       retry_steps: retryable.slice(position),
       step_results: undefined,
