@@ -210,7 +210,22 @@ function AppPage(props: { detail: ProjectDetailResponse }) {
   }
   const [addingPipeline, setAddingPipeline] = createSignal(false)
   const freeze = useAppFreeze(() => project().id, owns)
+  const follow = async () => {
+    const on = !project().is_favorite
+    try {
+      await actions.follow.mutate(on)
+      overlays.notify(
+        on ? `Following ${project().name}` : `Not following ${project().name}`,
+      )
+    } catch (cause) {
+      overlays.notify(refusal(cause, 'Could not change that'))
+    }
+  }
   const menu = (): Array<MenuItem> => [
+    {
+      title: project().is_favorite ? 'Stop following' : 'Follow',
+      onAct: () => void follow(),
+    },
     ...(builds()
       ? [
           {

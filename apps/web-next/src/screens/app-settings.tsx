@@ -5,6 +5,8 @@ import type {
   ProjectMember,
   ProjectRole,
   SigningIdentity,
+  UpdateProjectAppStoreConnectionRequest,
+  UpdateProjectGooglePlayConnectionRequest,
 } from '@oore/client/models'
 import {
   getProjectStoresOptions,
@@ -45,6 +47,13 @@ import { Secrets } from './secrets'
 import { SigningSheet } from './signing-sheet'
 
 type Actions = ReturnType<typeof useAppActions>
+
+const STORES = { appStore: 'App Store', play: 'Google Play' }
+
+/** What a store connection is saved as, and what the store is asked with. */
+type Saved =
+  | UpdateProjectAppStoreConnectionRequest
+  | UpdateProjectGooglePlayConnectionRequest
 
 /** How the last check of a store connection went, as a row draws it. */
 function checked(last: { ok: boolean; message: string } | null | undefined) {
@@ -137,27 +146,69 @@ function Stores(props: { project: Project; actions: Actions }) {
     }
     setEditing(store)
   }
+  /** The store is asked at once; what it says shows on the app's row. */
+  const ask = async (saved: Saved) => {
+    const result =
+      'app_store_connect_key_id' in saved
+        ? await props.actions.checkAppStore.mutate(saved)
+        : await props.actions.checkPlay.mutate(saved)
+    return result?.ok ?? false
+  }
   const save = async () => {
+    const store = editing()
+    if (!store) return
+    const sent: Saved =
+      store === 'appStore'
+        ? {
+            app_store_connect_key_id: keyId(),
+            bundle_id: appId().trim() || null,
+          }
+        : {
+            service_account_secret: secret(),
+            package_name: appId().trim() || null,
+          }
     try {
-      if (editing() === 'appStore') {
-        await props.actions.setAppStore.mutate({
-          app_store_connect_key_id: keyId(),
-          bundle_id: appId().trim() || null,
-        })
+      if ('app_store_connect_key_id' in sent) {
+        await props.actions.setAppStore.mutate(sent)
       } else {
-        await props.actions.setPlay.mutate({
-          service_account_secret: secret(),
-          package_name: appId().trim() || null,
-        })
+        await props.actions.setPlay.mutate(sent)
       }
-      setEditing(undefined)
-      overlays.notify('Saved')
     } catch {
       // The sheet stays open and says so.
+      return
+    }
+    const took = await ask(sent).catch(() => undefined)
+    setEditing(undefined)
+    overlays.notify(
+      took === false ? `Saved. The ${STORES[store]} check failed` : 'Saved',
+    )
+  }
+  const again = async (store: 'appStore' | 'play') => {
+    const now = store === 'appStore' ? appStore() : play()
+    if (!now) return
+    const saved: Saved =
+      'key' in now
+        ? {
+            app_store_connect_key_id: now.key.id,
+            bundle_id: now.bundle_id ?? null,
+          }
+        : {
+            service_account_secret: now.service_account_secret,
+            package_name: now.package_name ?? null,
+          }
+    try {
+      const took = await ask(saved)
+      overlays.notify(
+        took
+          ? `${STORES[store]} accepts the key`
+          : `The ${STORES[store]} check failed`,
+      )
+    } catch (cause) {
+      overlays.notify(refusal(cause, `Could not check ${STORES[store]}`))
     }
   }
   const disconnect = async (store: 'appStore' | 'play') => {
-    const name = store === 'appStore' ? 'App Store' : 'Google Play'
+    const name = STORES[store]
     const yes = await overlays.confirm({
       title: `Disconnect ${name}?`,
       consequence: `Pipelines that publish to ${name} with it stop publishing.`,
@@ -174,7 +225,11 @@ function Stores(props: { project: Project; actions: Actions }) {
     }
   }
   const saving = () =>
-    props.actions.setAppStore.isPending || props.actions.setPlay.isPending
+    props.actions.setAppStore.isPending ||
+    props.actions.setPlay.isPending ||
+    (editing() !== undefined &&
+      (props.actions.checkAppStore.isPending ||
+        props.actions.checkPlay.isPending))
   const refused = () => {
     const asked =
       editing() === 'appStore'
@@ -185,6 +240,7 @@ function Stores(props: { project: Project; actions: Actions }) {
       : undefined
   }
   const menu = (store: 'appStore' | 'play') => [
+    { title: 'Check again', onAct: () => void again(store) },
     { title: 'Change', onAct: () => open(store) },
     { title: 'Disconnect', onAct: () => void disconnect(store) },
   ]

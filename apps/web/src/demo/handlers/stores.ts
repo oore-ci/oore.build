@@ -31,6 +31,13 @@ interface DemoAppStoreConnection {
 }
 
 // The shop app is connected to both stores; the others are not yet.
+/** An app whose Play Console never invited the demo's service account. */
+const NOT_INVITED = 'build.oore.demo.payments'
+
+function notInvited() {
+  return `${PLAY_EMAIL} is not invited for ${NOT_INVITED} in Play Console.`
+}
+
 const playConnections = new Map<string, DemoPlayConnection>([
   [
     PROJECT_IDS.flutterShop,
@@ -46,6 +53,23 @@ const playConnections = new Map<string, DemoPlayConnection>([
         checked_at: ago(2 * 3_600),
       },
       updated_at: ago(5 * 86_400),
+    },
+  ],
+  // Google refuses this one: the service account was never invited.
+  [
+    PROJECT_IDS.nativePayments,
+    {
+      service_account_secret: 'PLAY_SERVICE_ACCOUNT',
+      package_name: NOT_INVITED,
+      last_check: {
+        ok: false,
+        service_account_secret: 'PLAY_SERVICE_ACCOUNT',
+        message: notInvited(),
+        package_name: NOT_INVITED,
+        service_account_email: PLAY_EMAIL,
+        checked_at: ago(26 * 3_600),
+      },
+      updated_at: ago(2 * 86_400),
     },
   ],
 ])
@@ -159,6 +183,16 @@ function playTest(
       service_account_secret: secret,
       message:
         'Google accepted the key, but Oore does not know which app to check yet. Set the package name, then test again.',
+      service_account_email: PLAY_EMAIL,
+      checked_at,
+    }
+  }
+  if (body.package_name === NOT_INVITED) {
+    return {
+      ok: false,
+      service_account_secret: secret,
+      message: notInvited(),
+      package_name: NOT_INVITED,
       service_account_email: PLAY_EMAIL,
       checked_at,
     }
