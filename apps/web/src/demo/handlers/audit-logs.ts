@@ -2,7 +2,7 @@ import { demoApi } from './api'
 import { HttpResponse, delay } from 'msw'
 import type { AuditLogCategory, AuditLogEntry } from '@oore/client/models'
 import { demoState } from '../state'
-import { parseAuditDetails } from '@/lib/audit-log'
+import { auditDetailTexts } from '../rules'
 
 const DAY = 86_400
 
@@ -54,10 +54,8 @@ function category(entry: AuditLogEntry): AuditLogCategory {
 
 function referencedIds(entry: AuditLogEntry) {
   const ids = entry.resource_id ? [entry.resource_id] : []
-  for (const value of parseAuditDetails(entry.details).fields.values()) {
-    if (value.kind === 'text' && !ids.includes(value.text)) {
-      ids.push(value.text)
-    }
+  for (const text of auditDetailTexts(entry.details)) {
+    if (!ids.includes(text)) ids.push(text)
   }
   return ids
 }

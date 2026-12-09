@@ -15,8 +15,10 @@ import type {
   BuildTestResultsResponse,
   ExternalAccessNetworkSettings,
   InstancePreferences,
+  Integration,
   IntegrationInstallation,
   IntegrationRepository,
+  NotificationChannel,
   NotificationDelivery,
   Pipeline,
   PipelineWorkflowSettings,
@@ -34,9 +36,7 @@ import type {
   VersionReleaseNotes,
 } from '@oore/client/models'
 import { demoAiSettings, demoBuildExplanations } from './data/ai-explanations'
-import type { IntegrationWithStatus } from '@/lib/integration-status'
-import type { NotificationChannel } from '@/lib/notification-channels'
-import type { JsonObject } from '@/lib/types'
+import type { JsonObject } from './json'
 import type { Project, ProjectRole } from '@oore/client/models'
 import { demoArtifacts } from './data/artifacts'
 import { demoAuditLogs } from './data/audit-logs'
@@ -161,7 +161,7 @@ interface DemoState {
   environments: Array<DemoEnvironment>
   promotions: Array<DemoPromotion>
   runners: Array<Runner>
-  integrations: Array<IntegrationWithStatus>
+  integrations: Array<Integration>
   installations: Partial<Record<string, Array<IntegrationInstallation>>>
   repositories: Partial<Record<string, Array<IntegrationRepository>>>
   notificationChannels: Array<NotificationChannel>

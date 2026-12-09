@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
-import { demoPipelines } from '@/demo/data/pipelines'
-import { demoExportYaml } from '@/demo/pipeline-yaml'
-import { demoImportYaml, parseDemoYaml } from '@/demo/pipeline-yaml-import'
+import { demoPipelines } from './data/pipelines'
+import { demoExportYaml } from './pipeline-yaml'
+import { demoImportYaml, parseDemoYaml } from './pipeline-yaml-import'
 
 const androidRelease = demoPipelines.find((p) => p.name === 'Android Release')
 const request = {

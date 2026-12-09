@@ -1,6 +1,0 @@
-# https://www.robotstxt.org/robotstxt.html
-User-agent: *
-Disallow: /auth/
-Disallow: /settings/
-
-Sitemap: https://ci.oore.build/sitemap.xml

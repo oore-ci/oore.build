@@ -4,7 +4,7 @@ import type {
   PipelineWorkflowsResponse,
   RepositoryWorkflowPreview,
 } from '@oore/client/models'
-import { pipelineRepositoryFile } from '@/lib/pipeline-form-utils'
+import { pipelineRepositoryFile } from './rules'
 import { PROJECT_IDS } from './seed'
 import { demoState } from './state'
 

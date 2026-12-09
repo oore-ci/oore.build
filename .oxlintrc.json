@@ -34,28 +34,7 @@
   ],
   "overrides": [
     {
-      "files": ["apps/web/src/**/*.{ts,tsx}"],
-      "rules": {
-        // DESIGN.md, "Layout primitives": a long class list belongs in a
-        // recipe or a primitive, so only the primitives may exceed it.
-        "layout/max-class-utilities": "error"
-      }
-    },
-    {
-      "files": [
-        "apps/web/src/components/ui/**",
-        "apps/web/src/components/layout/**",
-        "apps/web/src/lib/recipes.ts"
-      ],
-      "rules": {
-        "layout/max-class-utilities": "off"
-      }
-    },
-    {
-      "files": [
-        "apps/web/**/*.{js,jsx,mjs,cjs,ts,tsx}",
-        "apps/web-next/**/*.{js,jsx,mjs,cjs,ts,tsx}"
-      ],
+      "files": ["apps/web/**/*.{js,jsx,mjs,cjs,ts,tsx}"],
       "rules": {
         "anti-slop/no-chained-type-assertions": "error",
         "anti-slop/no-conditional-empty-object-spread": "error",
@@ -75,9 +54,9 @@
       }
     },
     {
-      // The Solid app: no React, no Tailwind. Its one stylesheet belongs to
+      // The web app is Solid: no React, no Tailwind. Its one stylesheet belongs to
       // the kit, so class names there are not utilities.
-      "files": ["apps/web-next/**/*.{js,jsx,mjs,cjs,ts,tsx}"],
+      "files": ["apps/web/**/*.{js,jsx,mjs,cjs,ts,tsx}"],
       "rules": {
         // React Compiler's rule: a Solid component body runs once, so
         // assigning a local from a callback is ordinary there.
@@ -95,7 +74,7 @@
     {
       // Screens are built from the kit: no class, no style, no HTML element
       // but a link, no prose, at most three sections in a view.
-      "files": ["apps/web-next/**/src/screens/**/*.tsx"],
+      "files": ["apps/web/**/src/screens/**/*.tsx"],
       "rules": {
         "kit/kit-only": "error",
         "kit/max-sections": "error",
@@ -107,21 +86,17 @@
   "jsPlugins": [
     "oxlint-tailwindcss",
     {
-      "name": "layout",
-      "specifier": "./apps/web/tools/oxlint/layout/index.ts"
-    },
-    {
       "name": "anti-slop",
       "specifier": "./apps/web/tools/oxlint/anti-slop/index.ts"
     },
     {
       "name": "kit",
-      "specifier": "./apps/web-next/tools/oxlint/kit/index.ts"
+      "specifier": "./apps/web/tools/oxlint/kit/index.ts"
     }
   ],
   "settings": {
     "tailwindcss": {
-      "entryPoint": "apps/web/src/styles.css" // your CSS file with @import "tailwindcss"
+      "entryPoint": "apps/site/src/styles.css"
     }
   },
   "rules": {

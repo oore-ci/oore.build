@@ -7,7 +7,7 @@ import {
   getDemoPersonaFromRequest,
   getDemoSession,
 } from '../personas'
-import { READ_ONLY_REASON, isDemoMutationAllowed } from '@/lib/demo-mode'
+import { READ_ONLY_REASON, isDemoMutationAllowed } from '../demo-mode'
 
 const UNAUTHENTICATED_PATHS = new Set([
   '/v1/auth/oidc/start',

@@ -25,7 +25,7 @@ import {
   setDemoSharedKeyUsage,
 } from './store-credentials'
 import { demoAppHasAppStoreKey } from './stores'
-import type { JsonObject } from '@/lib/types'
+import type { JsonObject } from '../json'
 import type {
   AppStorePublishConfig,
   BuildPlatform,

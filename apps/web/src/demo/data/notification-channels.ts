@@ -7,7 +7,7 @@ import {
   ago,
 } from '../seed'
 import type { NotificationDelivery } from '@oore/client/models'
-import type { NotificationChannel } from '@/lib/notification-channels'
+import type { NotificationChannel } from '@oore/client/models'
 
 export const demoNotificationChannels: Array<NotificationChannel> = [
   {

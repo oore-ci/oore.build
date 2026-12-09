@@ -2,7 +2,7 @@ import { demoApi } from './api'
 import { HttpResponse, delay, http } from 'msw'
 import * as z from 'zod'
 import { DEMO_INSTANCE_ID, DEMO_USER_EMAIL } from '../seed'
-import { READ_ONLY_REASON } from '@/lib/demo-mode'
+import { READ_ONLY_REASON } from '../demo-mode'
 import { demoState } from '../state'
 
 const demoRelease = {
