@@ -29,6 +29,10 @@ pub const SETTINGS_KEYS: &[(&str, &str)] = &[
         "Base image the runner builds its VM images from",
     ),
     (
+        "OORE_TART_REGISTRY",
+        "Private OCI registry where runners share the VM images they build",
+    ),
+    (
         "OORE_TART_IMAGE_MAX_AGE_DAYS",
         "Days before the runner rebuilds a VM image",
     ),

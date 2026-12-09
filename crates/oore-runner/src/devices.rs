@@ -322,7 +322,7 @@ esac
                 r#"#!/bin/sh
 echo "adb $*" >> '{log}'
 case "$*" in
-  *"getprop sys.boot_completed") echo 1 ;;
+  *"getprop sys.boot_completed") [ -s '{avd}' ] && echo 1 ;;
   *"getprop init.svc.bootanim") echo stopped ;;
   *"emu avd name") cat '{avd}'; echo OK ;;
   *"emu kill") pkill -f "sleep 30" ;;
