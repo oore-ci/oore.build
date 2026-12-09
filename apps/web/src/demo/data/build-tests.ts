@@ -44,6 +44,16 @@ export const demoBuildTests = {
       skipped: 1,
       duration_ms: 10400,
     },
+    steps: [
+      {
+        step: 'flutter test',
+        total: 47,
+        passed: 46,
+        failed: 0,
+        skipped: 1,
+        duration_ms: 10400,
+      },
+    ],
     failures: [],
     history_window: HISTORY_WINDOW,
   },
@@ -87,6 +97,64 @@ export const demoBuildTests = {
         duration_ms: 84,
         flaky: false,
         history: history([...older, ...recent], [46]),
+      },
+    ],
+    history_window: HISTORY_WINDOW,
+  },
+  [BUILD_IDS.deviceTestsFailed]: {
+    summary: {
+      total: 82,
+      passed: 81,
+      failed: 1,
+      skipped: 0,
+      duration_ms: 228600,
+    },
+    steps: [
+      {
+        step: 'Unit tests',
+        total: 58,
+        passed: 58,
+        failed: 0,
+        skipped: 0,
+        duration_ms: 11200,
+      },
+      {
+        step: 'UI tests (iOS)',
+        device: 'iPhone 16 (iOS 18.2)',
+        total: 12,
+        passed: 12,
+        failed: 0,
+        skipped: 0,
+        duration_ms: 112300,
+      },
+      {
+        step: 'UI tests (Android)',
+        device: 'pixel_7 (API 36)',
+        total: 12,
+        passed: 11,
+        failed: 1,
+        skipped: 0,
+        duration_ms: 105100,
+      },
+    ],
+    failures: [
+      {
+        suite: 'integration_test/checkout_test.dart',
+        name: 'Checkout shares the receipt after paying',
+        step: 'UI tests (Android)',
+        message:
+          'The finder "Found 0 widgets with text "Share receipt": []" could not find any matching widgets.',
+        stack_trace:
+          'package:flutter_test/src/finders.dart 1023:7  _FinderBase.evaluate\nintegration_test/checkout_test.dart 88:14  main.<fn>.<fn>',
+        duration_ms: 9420,
+        flaky: false,
+        history: [
+          {
+            build_id: BUILD_IDS.deviceTestsFailed,
+            build_number: 47,
+            status: 'failed',
+          },
+        ],
       },
     ],
     history_window: HISTORY_WINDOW,

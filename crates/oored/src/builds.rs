@@ -427,17 +427,6 @@ fn create_config_snapshot(
 
 /// Record the pipeline's v2 workflow, which the runner plans. Pipelines
 /// without one keep the snapshot they always had.
-fn set_snapshot_workflow(snapshot: &mut serde_json::Value, pipeline_row: &sqlx::sqlite::SqliteRow) {
-    set_snapshot_workflow_name(
-        snapshot,
-        pipeline_row
-            .try_get::<Option<String>, _>("workflow")
-            .ok()
-            .flatten()
-            .as_deref(),
-    );
-}
-
 fn set_snapshot_workflow_name(snapshot: &mut serde_json::Value, workflow: Option<&str>) {
     if let Some(workflow) = workflow {
         snapshot["workflow"] = serde_json::json!(workflow);
@@ -1445,17 +1434,24 @@ async fn workflow_binding(
     pipeline_id: &str,
     file: Option<&RepositoryConfig>,
     workflow: Option<&str>,
+    selected_platforms: Option<&[BuildPlatform]>,
 ) -> Result<crate::signing_identities::WorkflowBinding, String> {
     let plan = file.and_then(|config| {
         config
             .plan(oore_contract::PlanRequest {
                 workflow,
+                selected_platforms,
                 ..oore_contract::PlanRequest::default()
             })
             .ok()
     });
-    let (signing, app_store) =
-        plan.map_or_default(|plan| (plan.signing, plan.publish.needs_app_store_export()));
+    let (signing, app_store, environments) = plan.map_or_default(|plan| {
+        (
+            plan.signing,
+            plan.publish.needs_app_store_export(),
+            plan.publish.environments,
+        )
+    });
     crate::signing_identities::resolve_workflow_binding(
         pool,
         project_id,
@@ -1463,6 +1459,7 @@ async fn workflow_binding(
         workflow,
         &signing,
         app_store,
+        &environments,
     )
     .await
 }
@@ -1632,6 +1629,7 @@ pub async fn create_build(
         &req.pipeline_id,
         file.as_deref(),
         workflow.as_deref(),
+        selected_platforms.as_deref(),
     )
     .await
     .map_err(|message| api_err(StatusCode::BAD_REQUEST, "invalid_signing", message))?;
@@ -2491,7 +2489,43 @@ async fn decide_build_approval(
         &auth.0.auth_source,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::ApproveBuild)?;
+    // A build that publishes to an environment with an approval rule is
+    // decided by that environment's approvers, as a promotion would be.
+    let environments = crate::signing_identities::job_approval_environments(pool, build_id)
+        .await
+        .map_err(|e| {
+            error!(error = %e, "failed to load the build's environments");
+            api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "store_error",
+                "Failed to fetch build",
+            )
+        })?;
+    if environments.is_empty() {
+        require_project_permission(&effective, ProjectPermission::ApproveBuild)?;
+    } else {
+        crate::environments::check_build_approver(
+            pool,
+            &project_id,
+            &effective,
+            Some(&auth.0.user_id),
+            &environments,
+        )
+        .await
+        .map_err(|error| match error {
+            crate::environments::EnvironmentError::Forbidden(message) => {
+                api_err(StatusCode::FORBIDDEN, "forbidden", message)
+            }
+            other => {
+                error!(error = ?other, "failed to check the environment's approvers");
+                api_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "store_error",
+                    "Failed to check who may approve this build",
+                )
+            }
+        })?;
+    }
 
     let now = now_unix();
     let (to_status, event_reason) = record_build_approval(
@@ -2751,11 +2785,16 @@ pub(crate) async fn queue_rerun(
     // when a pending build ends without a decision.
     // A store upload retried on its own stays gated whenever its source
     // was, since that gate may have come from the workflow rather than the
-    // pipeline (a rehearsal's release goes through here).
+    // pipeline (a rehearsal's release goes through here). An environment's
+    // approval rule follows the build into its rerun.
     let source_gated = source_row
         .get::<Option<i64>, _>("approval_requested_at")
         .is_some();
     let approval_required = approval_policy.applies_to("manual")
+        || config_snapshot
+            .get("environment_approval")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
         || (source_gated && (approval_policy.required || retry_steps.is_some()));
     if let Some(snapshot) = config_snapshot.as_object_mut() {
         snapshot.insert(
@@ -3308,6 +3347,7 @@ pub async fn trigger_build_from_webhook(
                     &pipeline_id,
                     file,
                     workflow.as_deref(),
+                    None,
                 )
                 .await
                 {
@@ -3518,9 +3558,41 @@ pub async fn create_scheduled_build(
     let concurrency: ConcurrencyPolicy =
         serde_json::from_str(&row.get::<String, _>("concurrency")).unwrap_or_default();
     let (timeout_minutes, approval_policy) = pipeline_gates(&row);
-    let approval_required = approval_policy.applies_to("schedule");
+    let config_path: String = row.get("config_path");
+    let workflow: Option<String> = row.try_get("workflow").ok().flatten();
+    // The workflow's signing identities and publish settings, as for a
+    // webhook build: a reference the library cannot satisfy still queues
+    // the build, which then fails with the reason when it asks for signing.
+    let file = match crate::repository_workflows::load_pipeline_file(
+        pool,
+        encryption_key,
+        &project_id,
+        &config_path,
+        Some(&commit_sha),
+    )
+    .await
+    {
+        Ok(Some(crate::repository_workflows::PipelineFile::Parsed { config, .. })) => Some(config),
+        _ => None,
+    };
+    let (binding, binding_error) = match workflow_binding(
+        pool,
+        &project_id,
+        pipeline_id,
+        file.as_deref(),
+        workflow.as_deref(),
+        None,
+    )
+    .await
+    {
+        Ok(binding) => (binding, None),
+        Err(message) => (Default::default(), Some(message)),
+    };
+    let approval_required = binding
+        .approval_required
+        .unwrap_or_else(|| approval_policy.applies_to("schedule"));
     let mut config_snapshot = create_config_snapshot(
-        &row.get::<String, _>("config_path"),
+        &config_path,
         &execution_config,
         timeout_minutes,
         "schedule",
@@ -3528,7 +3600,11 @@ pub async fn create_scheduled_build(
         Some(&branch),
         (&repository_id, &repo_url),
     );
-    set_snapshot_workflow(&mut config_snapshot, &row);
+    set_snapshot_workflow_name(&mut config_snapshot, workflow.as_deref());
+    binding.write_to(&mut config_snapshot);
+    if let Some(message) = &binding_error {
+        config_snapshot["signing_error"] = serde_json::json!(message);
+    }
 
     let now = now_unix();
     let build_id = Uuid::new_v4().to_string();

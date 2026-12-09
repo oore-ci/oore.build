@@ -166,6 +166,11 @@
             "preflight": { "$ref": "#/$defs/preflight" }
           }
         },
+        "environment": {
+          "description": "Key of an environment of the app, such as `beta`. The upload goes to the environment's store and track with its rollout policy, and an environment that requires approval holds the build for its approvers. Not with `play`, `testflight` or `app_store`. Android and iOS targets only.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,31}$"
+        },
         "testflight": {
           "description": "Upload to TestFlight. Same as `app_store: { destination: testflight, groups: [group] }`. iOS targets only.",
           "type": "object",
@@ -282,6 +287,35 @@
         }
       }
     },
+    "device": {
+      "oneOf": [
+        {
+          "description": "The newest iOS simulator or Android emulator the runner has.",
+          "type": "string",
+          "enum": ["ios", "android"]
+        },
+        {
+          "description": "A device with a model and OS version.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["platform"],
+          "properties": {
+            "platform": {
+              "type": "string",
+              "enum": ["ios", "android"]
+            },
+            "model": {
+              "description": "iOS: a simulator device type such as `iPhone 16`. Android: an avdmanager device profile such as `pixel_7`.",
+              "type": "string"
+            },
+            "os": {
+              "description": "iOS: a runtime version such as `18.2`. Android: an API level such as `34`.",
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
     "steps": {
       "type": "array",
       "items": {
@@ -303,6 +337,16 @@
               "run": {
                 "description": "The shell command to run.",
                 "type": "string"
+              },
+              "device": {
+                "description": "Boot a clean simulator or emulator for this step. A list runs the step once per device.",
+                "oneOf": [
+                  { "$ref": "#/$defs/device" },
+                  {
+                    "type": "array",
+                    "items": { "$ref": "#/$defs/device" }
+                  }
+                ]
               },
               "reports": {
                 "description": "Reports the step writes.",

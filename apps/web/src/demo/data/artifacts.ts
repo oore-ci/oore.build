@@ -6,6 +6,20 @@ interface DemoArtifactData {
 }
 
 export const demoArtifacts: DemoArtifactData = {
+  [BUILD_IDS.deviceTestsFailed]: [
+    {
+      id: 'art-device-047',
+      build_id: BUILD_IDS.deviceTestsFailed,
+      name: 'device-failure-UI-tests--Android-.png',
+      artifact_type: 'generic',
+      file_path: '.oore/device-captures/UI-tests--Android-.png',
+      file_size: 184320,
+      checksum: 'sha256:7c1d9e0f2a3b...',
+      metadata: { device_capture: true },
+      state: 'available',
+      created_at: ago(4985),
+    },
+  ],
   [BUILD_IDS.failedPublish1]: [
     {
       id: 'art-aab-141',

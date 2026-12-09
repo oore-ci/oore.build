@@ -84,7 +84,7 @@ const DEMO_WORKFLOW_FILES = [
         triggers: ['tag v*'],
         uses_pipeline_triggers: false,
         publishes: [
-          'ios publishes to the App Store and submits for review (workflows.app-store.targets.ios.publish.app_store)',
+          "ios publishes to the app's app-store track (workflows.app-store.targets.ios.publish.environment)",
         ],
       },
     },
