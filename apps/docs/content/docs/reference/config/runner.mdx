@@ -14,19 +14,22 @@ use them, see [Route builds with runner labels](/operate/runners/labels),
 
 A runner advertises its detected labels plus its custom labels. A build goes
 only to a runner that has every label in the pipeline's `runs_on`. A pipeline
-without `runs_on` uses `macos`.
+without `runs_on` uses `macos`. A build that targets iOS or macOS, or uses
+`isolation: vm`, also needs `macos`, so it never goes to a Linux runner.
 
 ### Detected labels
 
 The runner reports its host on every heartbeat, and Oore derives these labels
 from the report:
 
-| Label               | From                |
-| ------------------- | ------------------- |
-| `macos` or `linux`  | Operating system    |
-| `macos-15`          | macOS major version |
-| `xcode-16`          | Xcode major version |
-| `arm64` or `x86_64` | CPU architecture    |
+| Label               | From                       |
+| ------------------- | -------------------------- |
+| `macos` or `linux`  | Operating system           |
+| `macos-15`          | macOS major version        |
+| `ubuntu`            | Linux distribution         |
+| `ubuntu-24`         | Distribution major version |
+| `xcode-16`          | Xcode major version        |
+| `arm64` or `x86_64` | CPU architecture           |
 
 A macOS or Xcode upgrade changes these labels on the next heartbeat.
 
@@ -85,8 +88,9 @@ environment variable:
 | Android SDK packages (VM builds) | `android-sdk`     | None                     |
 
 - The directories live under
-  `~/Library/Caches/build.oore/runner-caches/<runner>/` unless
-  `OORE_RUNNER_CACHE_DIR` moves them.
+  `~/Library/Caches/build.oore/runner-caches/<runner>/` on macOS and
+  `~/.cache/oore/runner-caches/<runner>/` on Linux (or under
+  `$XDG_CACHE_HOME`), unless `OORE_RUNNER_CACHE_DIR` moves them.
 - A pipeline variable with the same name as a cache variable overrides the
   runner's value.
 - Host builds keep Xcode DerivedData in Xcode's default location. Each app
@@ -128,15 +132,15 @@ restart the runner. The file holds one `KEY=value` per line and only the
 variables below. The runner reports a file it cannot read or that names
 another key in its log, and starts without it.
 
-| Variable                            | Default                                              | Role                                                                                                                             |
-| ----------------------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `OORE_RUNNER_CACHE_DIR`             | `~/Library/Caches/build.oore/runner-caches/<runner>` | Where the dependency caches live                                                                                                 |
-| `OORE_RUNNER_CACHE_MAX_GB`          | `50`                                                 | Cache size limit in GiB                                                                                                          |
-| `OORE_TART_BIN`                     | None                                                 | Path to the `tart` binary. Without it, the runner tries `/opt/homebrew/bin/tart`, `/usr/local/bin/tart`, then the service `PATH` |
-| `OORE_TART_IMAGE`                   | `oore-flutter-{flutter}`                             | VM image name or OCI reference. `{flutter}` becomes the build's Flutter version                                                  |
-| `OORE_TART_BASE_IMAGE`              | Chosen by platform, see [Base images](#base-images)  | Base image for every image the runner builds                                                                                     |
-| `OORE_TART_IMAGE_MAX_AGE_DAYS`      | `30`                                                 | Days an unused built image is kept. `0` keeps every image                                                                        |
-| `OORE_TART_WARM_IMAGE_MAX_AGE_DAYS` | `7`                                                  | Days an app's [warm image](#warm-images) is reused before a build starts fresh. `0` turns warm images off                        |
+| Variable                            | Default                                                                                              | Role                                                                                                                             |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `OORE_RUNNER_CACHE_DIR`             | `~/Library/Caches/build.oore/runner-caches/<runner>` (Linux: `~/.cache/oore/runner-caches/<runner>`) | Where the dependency caches live                                                                                                 |
+| `OORE_RUNNER_CACHE_MAX_GB`          | `50`                                                                                                 | Cache size limit in GiB                                                                                                          |
+| `OORE_TART_BIN`                     | None                                                                                                 | Path to the `tart` binary. Without it, the runner tries `/opt/homebrew/bin/tart`, `/usr/local/bin/tart`, then the service `PATH` |
+| `OORE_TART_IMAGE`                   | `oore-flutter-{flutter}`                                                                             | VM image name or OCI reference. `{flutter}` becomes the build's Flutter version                                                  |
+| `OORE_TART_BASE_IMAGE`              | Chosen by platform, see [Base images](#base-images)                                                  | Base image for every image the runner builds                                                                                     |
+| `OORE_TART_IMAGE_MAX_AGE_DAYS`      | `30`                                                                                                 | Days an unused built image is kept. `0` keeps every image                                                                        |
+| `OORE_TART_WARM_IMAGE_MAX_AGE_DAYS` | `7`                                                                                                  | Days an app's [warm image](#warm-images) is reused before a build starts fresh. `0` turns warm images off                        |
 
 ## VM images
 

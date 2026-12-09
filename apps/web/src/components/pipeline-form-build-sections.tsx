@@ -419,6 +419,8 @@ function RunnerSubsection() {
                 <>
                   Comma-separated. A build waits for a runner that has every
                   label. Empty means <span className="font-mono">macos</span>.
+                  Android-only pipelines can use{' '}
+                  <span className="font-mono">linux</span>.
                   {knownLabels ? (
                     <>
                       {' '}

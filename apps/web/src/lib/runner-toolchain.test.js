@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test'
 import {
   checksFor,
+  isMacRunner,
   platformReadiness,
+  runnerHostLabel,
   runnerPlatformState,
 } from '@/lib/runner-toolchain'
 
@@ -54,4 +56,25 @@ test('any online runner that can build a platform makes it ready', () => {
   expect(platformReadiness([runner('d', [])], 'ios')).toEqual({
     state: 'unknown',
   })
+})
+
+test('a runner says which operating system it runs', () => {
+  const linux = {
+    capabilities: {
+      os: 'linux',
+      os_version: '24.04',
+      os_name: 'Ubuntu 24.04.1 LTS',
+      arch: 'x86_64',
+    },
+  }
+  const mac = {
+    capabilities: { os: 'macos', os_version: '15.3', arch: 'aarch64' },
+  }
+  expect(runnerHostLabel(linux)).toBe('Ubuntu 24.04.1 LTS · x86_64')
+  expect(runnerHostLabel(mac)).toBe('macOS 15.3 · arm64')
+  expect(runnerHostLabel({ capabilities: {} })).toBeUndefined()
+  expect(isMacRunner(linux)).toBe(false)
+  expect(isMacRunner(mac)).toBe(true)
+  // Runners from before OS reporting are all Macs.
+  expect(isMacRunner({ capabilities: {} })).toBe(true)
 })

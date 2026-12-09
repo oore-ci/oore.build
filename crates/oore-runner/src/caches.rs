@@ -211,16 +211,27 @@ pub(crate) struct RunnerCaches {
     workspace_marker: String,
 }
 
+/// Where runner caches live by default: the user's cache folder, which is
+/// `~/Library/Caches` on macOS and `$XDG_CACHE_HOME` or `~/.cache` elsewhere.
+fn default_cache_parent(home: Option<&Path>) -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        return Some(home?.join("Library/Caches/build.oore/runner-caches"));
+    }
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| home.map(|home| home.join(".cache")))?;
+    Some(base.join("oore/runner-caches"))
+}
+
 impl RunnerCaches {
     /// Resolves and creates the cache root for a runner.
     pub(crate) fn for_runner(runner_id: &str, workspace_prefix: &str) -> anyhow::Result<Self> {
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let root = match std::env::var_os(CACHE_DIR_ENV).filter(|value| !value.is_empty()) {
             Some(path) => PathBuf::from(path),
-            None => home
-                .as_deref()
+            None => default_cache_parent(home.as_deref())
                 .context("HOME is not set, so the runner cannot place its caches")?
-                .join("Library/Caches/build.oore/runner-caches")
                 .join(runner_cache_id(runner_id)),
         };
         let max_bytes = std::env::var(CACHE_MAX_GB_ENV)

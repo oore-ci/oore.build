@@ -11,7 +11,7 @@ use oore_contract::{
     CancelBuildResponse, ConcurrencyPolicy, CreateBuildRequest, CreateBuildResponse,
     DEFAULT_BUILD_TIMEOUT_MINUTES, ListBuildActorsResponse, ListBuildsResponse,
     PipelineExecutionConfig, RepositoryConfig, RerunBuildResponse, RunnerPolicyBlockReason,
-    ScheduleTrigger, TriggerConfig, TriggerEvent, TriggerSpec, scheduling_labels,
+    ScheduleTrigger, TriggerConfig, TriggerEvent, TriggerSpec, build_scheduling_labels,
 };
 use serde::Deserialize;
 use sqlx::Row;
@@ -414,7 +414,7 @@ fn create_config_snapshot(
         "config_path_explicit": pipeline_config_path.trim() != ".oore.yaml",
         "ui_execution_config": ui_execution_config_json,
         "artifact_patterns": ui_execution_config.artifact_patterns,
-        "runs_on": scheduling_labels(&ui_execution_config.runs_on),
+        "runs_on": build_scheduling_labels(ui_execution_config),
         "trigger_type": trigger_type,
         "timeout_secs": i64::from(timeout_minutes) * 60,
         "commit_sha": commit_sha,

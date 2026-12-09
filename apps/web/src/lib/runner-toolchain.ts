@@ -1,3 +1,4 @@
+import * as z from 'zod'
 import type {
   BuildPlatform,
   Runner,
@@ -18,6 +19,57 @@ export const PLATFORM_GROUPS: ReadonlyArray<{
   { label: 'Android', platform: 'android' },
   { label: 'iOS and macOS', platform: 'ios' },
 ]
+
+const hostSchema = z.object({
+  os: z.string().trim().catch(''),
+  os_version: z.string().trim().catch(''),
+  os_name: z.string().trim().catch(''),
+  arch: z.string().trim().catch(''),
+})
+
+/** What a runner reports about its host. Old runners report less. */
+function runnerHost(runner: Pick<Runner, 'capabilities'>) {
+  return (
+    hostSchema.safeParse(runner.capabilities ?? {}).data ?? {
+      os: '',
+      os_version: '',
+      os_name: '',
+      arch: '',
+    }
+  )
+}
+
+/** Whether the runner runs on a Mac. Runners from before OS reporting count as Macs. */
+export function isMacRunner(runner: Pick<Runner, 'capabilities'>): boolean {
+  const { os } = runnerHost(runner)
+  return os === '' || os.toLowerCase() === 'macos'
+}
+
+/** iOS and macOS build only on a Mac, whatever a Linux runner has installed. */
+export function needsMac(platform: BuildPlatform): boolean {
+  return platform === 'ios' || platform === 'macos'
+}
+
+function osName(os: string) {
+  if (os.toLowerCase() === 'macos') return 'macOS'
+  if (os.toLowerCase() === 'linux') return 'Linux'
+  return os
+}
+
+/**
+ * The runner's operating system and CPU as people say them, such as
+ * "Ubuntu 24.04.5 LTS · x86_64" or "macOS 15.3 · arm64".
+ */
+export function runnerHostLabel(
+  runner: Pick<Runner, 'capabilities'>,
+): string | undefined {
+  const host = runnerHost(runner)
+  if (!host.os) return undefined
+  const name =
+    host.os_name || [osName(host.os), host.os_version].filter(Boolean).join(' ')
+  const cpu = host.arch === 'aarch64' ? 'arm64' : host.arch
+  return [name, cpu].filter(Boolean).join(' · ')
+}
 
 /** The checks a build for `platform` depends on. */
 export function checksFor(
