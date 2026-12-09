@@ -1,13 +1,18 @@
-// Secrets of an app or of one pipeline: listed by name, never shown.
+// Secrets of the whole instance, of an app or of one pipeline: listed by
+// name, never shown.
 import {
+  createInstanceSecret,
   createPipelineSecret,
   createProjectSecret,
+  deleteInstanceSecret,
   deletePipelineSecret,
   deleteProjectSecret,
+  rotateInstanceSecret,
   rotatePipelineSecret,
   rotateProjectSecret,
 } from '@oore/client/operations'
 import {
+  listInstanceSecretsOptions,
   listPipelineSecretsOptions,
   listProjectSecretsOptions,
 } from '@oore/client/solid-query'
@@ -16,12 +21,18 @@ import { scoped } from './cache'
 import { client } from './client'
 import { refresh } from './refresh'
 
-export type SecretScope = { projectId: string } | { pipelineId: string }
+export type SecretScope =
+  | 'instance'
+  | { projectId: string }
+  | { pipelineId: string }
 
 export function useSecrets(scope: () => SecretScope) {
   const changed = () => refresh('Secrets')
   const listed = useQuery(() => {
     const where = scope()
+    if (where === 'instance') {
+      return scoped(listInstanceSecretsOptions({ client: client() }))
+    }
     return 'projectId' in where
       ? scoped(
           listProjectSecretsOptions({
@@ -39,6 +50,9 @@ export function useSecrets(scope: () => SecretScope) {
   const add = useMutation(() => ({
     mutationFn: (body: { name: string; value: string }) => {
       const where = scope()
+      if (where === 'instance') {
+        return createInstanceSecret({ client: client(), body })
+      }
       return 'projectId' in where
         ? createProjectSecret({
             client: client(),
@@ -57,6 +71,13 @@ export function useSecrets(scope: () => SecretScope) {
     mutationFn: (sent: { name: string; value: string }) => {
       const where = scope()
       const body = { value: sent.value }
+      if (where === 'instance') {
+        return rotateInstanceSecret({
+          client: client(),
+          path: { name: sent.name },
+          body,
+        })
+      }
       return 'projectId' in where
         ? rotateProjectSecret({
             client: client(),
@@ -74,6 +95,9 @@ export function useSecrets(scope: () => SecretScope) {
   const remove = useMutation(() => ({
     mutationFn: (name: string) => {
       const where = scope()
+      if (where === 'instance') {
+        return deleteInstanceSecret({ client: client(), path: { name } })
+      }
       return 'projectId' in where
         ? deleteProjectSecret({
             client: client(),

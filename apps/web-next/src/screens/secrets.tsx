@@ -1,4 +1,4 @@
-// The secrets of an app or of one pipeline: add, replace, delete.
+// The secrets of the instance, an app or one pipeline: add, replace, delete.
 import { createSignal, For, Show } from 'solid-js'
 import { answer } from '../data/answer'
 import { useSecrets, type SecretScope } from '../data/secret-actions'
@@ -6,10 +6,17 @@ import { ago, nowSeconds } from '../data/time'
 import { refusal } from '../data/refusal'
 import { Field, Menu, Mono, Row, Section, Sheet, useOverlays } from '../kit'
 
-export function Secrets(props: { scope: SecretScope }) {
+export function Secrets(props: {
+  scope: SecretScope
+  /** A secret another section of the page already shows. */
+  except?: string
+}) {
   const overlays = useOverlays()
   const actions = useSecrets(() => props.scope)
-  const secrets = () => answer(actions.listed)?.secrets ?? []
+  const secrets = () =>
+    (answer(actions.listed)?.secrets ?? []).filter(
+      (secret) => secret.name !== props.except,
+    )
   /** The secret being replaced, or '' while a new one is typed. */
   const [editing, setEditing] = createSignal<string>()
   const [name, setName] = createSignal('')
