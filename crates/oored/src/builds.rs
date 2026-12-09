@@ -21,7 +21,8 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::project_rbac::{
-    ProjectPermission, require_project_permission, resolve_effective_project_role,
+    EffectiveProjectRole, ProjectPermission, check_project_permission, require_project_permission,
+    resolve_effective_project_role,
 };
 use crate::store::write_audit_log;
 use crate::util::{api_err, now_unix};
@@ -73,6 +74,7 @@ pub(crate) fn row_to_build(row: &sqlx::sqlite::SqliteRow) -> Build {
             decided_by: row.try_get("approval_decided_by").ok().flatten(),
             decided_at: row.try_get("approval_decided_at").ok().flatten(),
             reason: row.try_get("approval_reason").ok().flatten(),
+            can_decide: None,
         });
 
     let release_outcome = row
@@ -512,6 +514,7 @@ fn pending_approval(approval_required: bool, now: i64) -> Option<BuildApproval> 
         decided_by: None,
         decided_at: None,
         reason: None,
+        can_decide: None,
     })
 }
 
@@ -1445,14 +1448,23 @@ async fn workflow_binding(
             })
             .ok()
     });
-    let (signing, app_store, environments) = plan.map_or_default(|plan| {
+    let (signing, app_store, environments, review) = plan.map_or_default(|plan| {
+        let review = plan
+            .publish
+            .app_store
+            .as_ref()
+            .filter(|planned| planned.error.is_none())
+            .and_then(|planned| {
+                crate::signing_identities::AppStoreReview::from_spec(&planned.spec)
+            });
         (
             plan.signing,
             plan.publish.needs_app_store_export(),
             plan.publish.environments,
+            review,
         )
     });
-    crate::signing_identities::resolve_workflow_binding(
+    let mut binding = crate::signing_identities::resolve_workflow_binding(
         pool,
         project_id,
         pipeline_id,
@@ -1461,7 +1473,11 @@ async fn workflow_binding(
         app_store,
         &environments,
     )
-    .await
+    .await?;
+    if !binding.publish_disabled {
+        binding.app_store_review = review;
+    }
+    Ok(binding)
 }
 
 /// `POST /v1/projects/{project_id}/builds` — create a new build (manual/API trigger).
@@ -2169,7 +2185,28 @@ pub async fn get_build(
     .await?;
     require_project_permission(&effective, ProjectPermission::Read)?;
 
-    let build = row_to_redacted_build(&build_row);
+    let mut build = row_to_redacted_build(&build_row);
+    if let Some(approval) = build
+        .approval
+        .as_mut()
+        .filter(|approval| approval.state == BuildApprovalState::Pending)
+    {
+        approval.can_decide = may_decide_build_approval(
+            pool,
+            &project_id,
+            &build_id,
+            &effective,
+            &auth.0.user_id,
+        )
+        .await
+        .map_or_else(
+            |e| {
+                warn!(build_id = %build_id, error = %e, "failed to check who may approve the build");
+                Some(false)
+            },
+            Some,
+        );
+    }
 
     let events = fetch_build_events(pool, &build_id).await?;
     let retryable_steps = crate::step_retry::retryable_steps(pool, &build)
@@ -2446,6 +2483,68 @@ pub(crate) async fn record_build_approval(
         )
     })?;
     Ok((to_status, event_reason))
+}
+
+/// Whether this caller may approve or reject the build, by the same rules
+/// as `decide_build_approval`: a build that publishes to an environment with
+/// an approval rule is decided by that environment's approvers.
+pub(crate) async fn may_decide_build_approval(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    build_id: &str,
+    role: &EffectiveProjectRole,
+    user_id: &str,
+) -> anyhow::Result<bool> {
+    let environments = crate::signing_identities::job_approval_environments(pool, build_id).await?;
+    if environments.is_empty() {
+        return Ok(check_project_permission(
+            role,
+            ProjectPermission::ApproveBuild,
+        ));
+    }
+    match crate::environments::check_build_approver(
+        pool,
+        project_id,
+        role,
+        Some(user_id),
+        &environments,
+    )
+    .await
+    {
+        Ok(()) => Ok(true),
+        Err(crate::environments::EnvironmentError::Forbidden(_)) => Ok(false),
+        Err(other) => Err(anyhow::anyhow!(
+            "failed to check the track's approvers: {other:?}"
+        )),
+    }
+}
+
+/// Whether a person, by their own role, may decide a build that publishes to
+/// these environments. Picks who sees and hears about a track's approvals.
+pub(crate) async fn person_may_approve_for_environments(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    user_id: &str,
+    instance_role: &str,
+    environment_ids: &[String],
+) -> anyhow::Result<bool> {
+    let role =
+        crate::project_rbac::person_project_role(pool, user_id, instance_role, project_id).await?;
+    match crate::environments::check_build_approver(
+        pool,
+        project_id,
+        &role,
+        Some(user_id),
+        environment_ids,
+    )
+    .await
+    {
+        Ok(()) => Ok(true),
+        Err(crate::environments::EnvironmentError::Forbidden(_)) => Ok(false),
+        Err(other) => Err(anyhow::anyhow!(
+            "failed to check the track's approvers: {other:?}"
+        )),
+    }
 }
 
 async fn decide_build_approval(

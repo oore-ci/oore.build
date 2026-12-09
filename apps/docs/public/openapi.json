@@ -21229,6 +21229,13 @@
           "requested_at"
         ],
         "properties": {
+          "can_decide": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "For a pending approval on a single build: whether the caller may\napprove or reject it. A build that publishes to a track with an\napproval rule is decided by that track's approvers."
+          },
           "decided_at": {
             "type": [
               "integer",
@@ -27243,7 +27250,7 @@
         "properties": {
           "app_store_export": {
             "type": "boolean",
-            "description": "Whether the pipeline's iOS signing exports App Store IPAs."
+            "description": "Whether builds can export App Store IPAs: the pipeline's iOS signing\ndoes, or the app's signing library has an App Store distribution\nidentity a workflow can use."
           },
           "config": {
             "$ref": "#/components/schemas/AppStorePublishConfig"

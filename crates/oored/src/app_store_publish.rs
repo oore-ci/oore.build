@@ -326,15 +326,18 @@ async fn build_response(
         Some((config, updated_at)) => (config, Some(updated_at)),
         None => (AppStorePublishConfig::default(), None),
     };
+    // A workflow can sign with an App Store identity from the app's library
+    // even when the pipeline's own iOS signing is ad hoc.
+    let app_store_export = signing.as_ref().is_some_and(|row| {
+        IosExportMethod::from_stored(&row.export_method) == IosExportMethod::AppStore
+    }) || app_has_app_store_identity(pool, pipeline_id).await?;
     Ok(PipelineAppStorePublishResponse {
         pipeline_id: pipeline_id.to_string(),
         config,
         has_api_key: signing
             .as_ref()
             .is_some_and(|row| row.api_private_key_encrypted.is_some()),
-        app_store_export: signing.as_ref().is_some_and(|row| {
-            IosExportMethod::from_stored(&row.export_method) == IosExportMethod::AppStore
-        }),
+        app_store_export,
         updated_at,
     })
 }
@@ -676,7 +679,15 @@ pub(crate) async fn record_upload(
         .await?
         .map(|(config, _)| config)
         .unwrap_or_default();
-    let config = uploaded_config(config, reported);
+    let mut config = uploaded_config(config, reported);
+    // The file's App Review settings, which the runner applied to its
+    // upload, decide what the monitor submits.
+    if config.destination == AppStoreDestination::AppStore
+        && let Some(review) =
+            crate::signing_identities::job_app_store_review(deps.pool, build_id).await?
+    {
+        review.apply(&mut config);
+    }
     // Notes the runner read from `release_notes_dir` win; otherwise the
     // version's release notes replace the pipeline's saved ones.
     let version_notes = if reported
