@@ -21,8 +21,9 @@ export const links = {
   approval: (approvalId: string): string | undefined =>
     `/approvals/${approvalId}`,
   insights: (): string | undefined => '/insights',
-  /** Step 6. */
-  runners: (): string | undefined => undefined,
+  runners: (): string | undefined => '/settings/runners',
+  runner: (runnerId: string): string | undefined =>
+    `/settings/runners/${runnerId}`,
   /** Step 6. The daemon names the page that repairs an incident. */
   repair: (_repairUrl: string): string | undefined => undefined,
 }

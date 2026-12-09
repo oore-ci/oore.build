@@ -12,7 +12,7 @@ import { session } from '../data/session'
 import { Notice, type Blocker } from '../kit/notice'
 import { Pending } from '../kit/pending'
 import { Failed } from './failed'
-import { places } from './places'
+import { places, settingsFor } from './places'
 import { Search } from './search'
 import { Wordmark } from './wordmark'
 
@@ -83,6 +83,20 @@ export function Shell(props: { children: JSX.Element }) {
             )}
           </For>
         </nav>
+        <Show when={settingsFor(session().role).length > 0}>
+          <nav class="nav s" aria-labelledby="nav-settings">
+            <div class="navh" id="nav-settings">
+              Settings
+            </div>
+            <For each={settingsFor(session().role)}>
+              {(place) => (
+                <a href={place.href}>
+                  <span>{place.title}</span>
+                </a>
+              )}
+            </For>
+          </nav>
+        </Show>
         <Errored fallback={() => undefined}>
           <Loading>
             <Show when={me.data?.user}>

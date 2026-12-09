@@ -23,6 +23,14 @@ const Router = createRouter({
       component: lazy(() => import('../screens/build')),
     },
     {
+      path: '/settings/runners',
+      component: lazy(() => import('../screens/runners')),
+    },
+    {
+      path: '/settings/runners/:runnerId',
+      component: lazy(() => import('../screens/runner')),
+    },
+    {
       path: '/insights',
       component: lazy(() => import('../screens/insights')),
     },
