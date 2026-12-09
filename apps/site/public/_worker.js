@@ -41,6 +41,8 @@ function withSiteHeaders(response, url) {
   } else if (url.pathname === '/' || url.pathname === '/index.html') {
     headers.set('cache-control', 'public, max-age=0, must-revalidate')
     headers.set('link', '<https://docs.oore.build/>; rel="service-doc"')
+  } else if (url.pathname.startsWith('/_astro/')) {
+    headers.set('cache-control', 'public, max-age=31536000, immutable')
   } else if (
     url.pathname === '/logo.svg' ||
     url.pathname.startsWith('/product/') ||
@@ -70,15 +72,17 @@ export default {
     if (markdownRequested) {
       const markdownUrl = new URL('/index.md', url)
       const asset = await env.ASSETS.fetch(new Request(markdownUrl, request))
-      const markdown = request.method === 'HEAD' ? '' : await asset.text()
-      const headers = new Headers(asset.headers)
-      headers.set('content-type', 'text/markdown; charset=utf-8')
-      headers.set('x-markdown-tokens', String(Math.ceil(markdown.length / 4)))
-      appendVary(headers, 'Accept')
-      return withSiteHeaders(
-        new Response(markdown, { status: asset.status, headers }),
-        url,
-      )
+      if (asset.ok) {
+        const markdown = request.method === 'HEAD' ? '' : await asset.text()
+        const headers = new Headers(asset.headers)
+        headers.set('content-type', 'text/markdown; charset=utf-8')
+        headers.set('x-markdown-tokens', String(Math.ceil(markdown.length / 4)))
+        appendVary(headers, 'Accept')
+        return withSiteHeaders(
+          new Response(markdown, { status: asset.status, headers }),
+          url,
+        )
+      }
     }
 
     const response = await env.ASSETS.fetch(request)

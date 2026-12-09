@@ -396,6 +396,16 @@ pub(crate) async fn require_build_log_read(
     session: &SessionInfo,
     build_id: &str,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
+    require_build_permission(pool, session, build_id, ProjectPermission::Read).await
+}
+
+/// `permission` on the build's app, for the signed-in person or token.
+pub(crate) async fn require_build_permission(
+    pool: &sqlx::SqlitePool,
+    session: &SessionInfo,
+    build_id: &str,
+    permission: ProjectPermission,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
     let project_id = load_build_project_id(pool, build_id).await?;
     // Log streams outlive the request scope, so apply the token's app list
     // from the session itself.
@@ -414,7 +424,7 @@ pub(crate) async fn require_build_log_read(
         &session.auth_source,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::Read)
+    require_project_permission(&effective, permission)
 }
 
 pub(crate) async fn load_current_stream_session(
@@ -1135,12 +1145,7 @@ mod tests {
     use super::*;
 
     async fn pool() -> sqlx::SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::store::test_db::pool().await;
         for statement in [
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u1', 'dev@example.com', 'sub', 'owner', 0, 0)",

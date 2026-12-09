@@ -2843,12 +2843,7 @@ mod tests {
 
     #[tokio::test]
     async fn release_event_reaches_global_and_matching_project_channels_only() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::store::test_db::pool().await;
         let key = vec![7u8; 32];
         let (base, received) = capture_server().await;
 
@@ -3005,12 +3000,7 @@ mod tests {
     }
 
     async fn channel_pool(channels: &[(&str, String)], key: &[u8]) -> SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::store::test_db::pool().await;
         for statement in [
             "INSERT INTO users (id, email, oidc_subject, created_at, updated_at) \
              VALUES ('u1', 'dev@example.com', 'sub', 0, 0)",

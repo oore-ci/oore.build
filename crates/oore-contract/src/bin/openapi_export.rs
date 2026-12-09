@@ -80,6 +80,9 @@ use utoipa::{
         operations::update_artifact_storage_settings,
         operations::get_instance_preferences,
         operations::update_instance_preferences,
+        operations::get_ai_settings,
+        operations::update_ai_settings,
+        operations::test_ai_settings,
         operations::get_external_access_network_settings,
         operations::update_external_access_network_settings,
         operations::get_external_access_trusted_proxy_settings,
@@ -214,6 +217,8 @@ use utoipa::{
         operations::get_build_trends,
         operations::get_build_failure_hint,
         operations::get_build_diagnosis,
+        operations::get_build_explanation,
+        operations::explain_build,
         operations::get_build_rehearsal,
         operations::get_release_notes,
         operations::update_release_notes,
@@ -663,6 +668,16 @@ use utoipa::{
         oore_contract::BuildDiagnosis,
         oore_contract::BuildDiagnosisStep,
         oore_contract::BuildDiagnosisTest,
+        oore_contract::AiProvider,
+        oore_contract::AiSettings,
+        oore_contract::UpdateAiSettingsRequest,
+        oore_contract::AiSettingsTestResponse,
+        oore_contract::ExplanationConfidence,
+        oore_contract::ExplainBuildRequest,
+        oore_contract::ExplanationStatus,
+        oore_contract::FailureCategory,
+        oore_contract::ExplanationError,
+        oore_contract::BuildExplanation,
         oore_contract::BuildFailureHintResponse,
         oore_contract::BuildRehearsalResponse,
         oore_contract::ReleaseFreeze,
@@ -1615,6 +1630,50 @@ mod operations {
         )
     )]
     pub(super) fn update_artifact_storage_settings() {}
+
+    /// Get AI settings
+    ///
+    /// Whether failed builds can be explained by a language model, the
+    /// provider and model, and whether a key is stored. Never returns the key.
+    #[utoipa::path(get, path = "/v1/settings/ai", tag = "Instance Settings",
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "AI settings", body = AiSettings),
+            (status = 403, description = "Forbidden", body = ApiError),
+        )
+    )]
+    pub(super) fn get_ai_settings() {}
+
+    /// Update AI settings
+    ///
+    /// Owner only, since turning it on sends build log excerpts to the
+    /// provider. Absent fields keep their value; an empty `api_key` removes
+    /// the stored key.
+    #[utoipa::path(put, path = "/v1/settings/ai", tag = "Instance Settings",
+        request_body = UpdateAiSettingsRequest,
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "AI settings updated", body = AiSettings),
+            (status = 400, description = "Invalid input", body = ApiError),
+            (status = 403, description = "Owner only", body = ApiError),
+        )
+    )]
+    pub(super) fn update_ai_settings() {}
+
+    /// Test AI settings
+    ///
+    /// Makes one short call to the configured provider and reports whether
+    /// it answered. Works while the feature is off, so the key can be checked
+    /// before turning it on.
+    #[utoipa::path(post, path = "/v1/settings/ai/test", tag = "Instance Settings",
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Test result; `ok` false with `code` when the provider failed", body = AiSettingsTestResponse),
+            (status = 400, description = "Not configured", body = ApiError),
+            (status = 403, description = "Owner only", body = ApiError),
+        )
+    )]
+    pub(super) fn test_ai_settings() {}
 
     /// Get instance preferences
     #[utoipa::path(get, path = "/v1/settings/preferences", tag = "Instance Settings",
@@ -3366,6 +3425,44 @@ mod operations {
         )
     )]
     pub(super) fn get_build_diagnosis() {}
+
+    /// Get a build's AI explanation
+    ///
+    /// The explanation a language model wrote, or is writing, for this
+    /// failed build. Poll while `status` is `pending`. Stored explanations
+    /// stay readable after AI explanations are turned off.
+    #[utoipa::path(get, path = "/v1/builds/{build_id}/explanation", tag = "Builds",
+        params(("build_id" = String, Path, description = "Build ID")),
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Explanation", body = BuildExplanation),
+            (status = 404, description = "Build not found, or never explained (`explanation_not_found`)", body = ApiError),
+        )
+    )]
+    pub(super) fn get_build_explanation() {}
+
+    /// Explain a failed build with AI
+    ///
+    /// Asks the language model in AI settings why the build failed. Sends the
+    /// app, pipeline, branch and commit title, the failed step and its log
+    /// (secrets are masked when logs are stored), and failed tests. Answers
+    /// 200 with the stored explanation when there is one (unless `refresh`),
+    /// or 202 with a `pending` one; poll `GET` until it is `ready` or
+    /// `failed`. Needs permission to run builds in the app.
+    #[utoipa::path(post, path = "/v1/builds/{build_id}/explanation", tag = "Builds",
+        params(("build_id" = String, Path, description = "Build ID")),
+        request_body(content = Option<ExplainBuildRequest>, description = "Optional"),
+        security(("bearer_auth" = [])),
+        responses(
+            (status = 200, description = "Stored explanation", body = BuildExplanation),
+            (status = 202, description = "Being written", body = BuildExplanation),
+            (status = 403, description = "Not allowed to run builds in this app", body = ApiError),
+            (status = 404, description = "Build not found", body = ApiError),
+            (status = 409, description = "AI explanations are off (`ai_not_enabled`), or the build did not fail or has nothing to explain", body = ApiError),
+            (status = 429, description = "The instance's daily limit of model calls is reached (`ai_limit_reached`)", body = ApiError),
+        )
+    )]
+    pub(super) fn explain_build() {}
 
     /// Get a release rehearsal's findings
     ///

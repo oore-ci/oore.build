@@ -817,7 +817,7 @@ mod migration_tests {
             .connect("sqlite::memory:")
             .await
             .unwrap();
-        let migrator = sqlx::migrate!("./migrations");
+        let migrator = &crate::store::MIGRATOR;
         // Everything before 068_aab_artifact_type.sql.
         migrator.run_to(67, &pool).await.unwrap();
         for statement in [

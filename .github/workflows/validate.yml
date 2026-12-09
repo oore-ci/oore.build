@@ -49,6 +49,8 @@ jobs:
               - 'tools/validate-standalone-web.sh'
               - 'bun.lock'
               - 'package.json'
+              - '.oxfmtrc.json'
+              - '.oxlintrc.json'
               - 'Makefile'
               - '.github/workflows/validate.yml'
             docs:
@@ -61,6 +63,7 @@ jobs:
               - 'bun.lock'
               - 'package.json'
               - '.oxfmtrc.json'
+              - '.oxlintrc.json'
               - 'Makefile'
               - '.github/workflows/validate.yml'
             rust:
@@ -233,6 +236,9 @@ jobs:
         with:
           cache-bin: false
           cache-on-failure: true
+
+      - name: Use all CPU cores
+        run: echo "CARGO_BUILD_JOBS=$(getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
 
       - name: Install, update and uninstall through the bootstrap scripts
         run: make smoke-install

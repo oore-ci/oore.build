@@ -5,9 +5,22 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::process::{Command, Output, Stdio};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 
 fn oore(args: &[&str], envs: &[(&str, &str)]) -> Output {
+    // On macOS, spawning a freshly linked unsigned binary from every test
+    // thread simultaneously can contend inside syspolicyd/XProtect. One
+    // synchronous warmup ensures the OS evaluates the binary once.
+    static WARMED: OnceLock<()> = OnceLock::new();
+    WARMED.get_or_init(|| {
+        let _ = Command::new(env!("CARGO_BIN_EXE_oore"))
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    });
+
     let home = tempfile::tempdir().unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_oore"));
     command

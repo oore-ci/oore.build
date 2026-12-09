@@ -146,7 +146,7 @@ Start the runner daemon (poll for jobs, execute builds).
 
 ## `oore runner install-service`
 
-Install and start the runner as a boot-time macOS service.
+Install and start the runner as a boot-time service (launchd on macOS, systemd on Linux).
 
 | Flag | What it does |
 | --- | --- |
@@ -167,7 +167,7 @@ Rotate this device's managed local runner token.
 
 ## `oore runner uninstall-service`
 
-Stop and remove the managed macOS runner service.
+Stop and remove the runner service.
 
 | Flag | What it does |
 | --- | --- |
@@ -403,7 +403,9 @@ Explain why a build failed: the step, the likely cause and fix, the failed tests
 | `--tail <TAIL>` | Lines of the failed step to show. Default `40`. |
 | `--url <DAEMON_URL>, --daemon-url` | Daemon URL. Falls back to OORE_URL, OORE_DAEMON_URL, the URL saved by `oore login`, then http://127.0.0.1:8787. Env `OORE_URL`. |
 | `--token <TOKEN>` | API or session token. Falls back to OORE_TOKEN, OORE_SESSION_TOKEN, then the session saved by `oore login`. Env `OORE_TOKEN`. |
-| `--json` | Print the diagnosis as JSON, the shape of `GET /v1/builds/{id}/diagnosis`. |
+| `--explain` | Also ask the instance's language model to explain the failure and how to fix it. Needs AI explanations turned on in Settings > General. |
+| `--refresh` | With --explain, write a new explanation even when one is stored. |
+| `--json` | Print the diagnosis as JSON, the shape of `GET /v1/builds/{id}/diagnosis`. With --explain it has an `explanation` field, the shape of `POST /v1/builds/{id}/explanation`. |
 
 ## `oore build cancel`
 

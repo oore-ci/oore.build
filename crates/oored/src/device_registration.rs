@@ -27,19 +27,13 @@ use crate::token::{generate_token, hash_token};
 use crate::util::{api_err, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
-type ApiErr = (StatusCode, Json<ApiError>);
 
 const REGISTRATION_TTL_SECS: i64 = 30 * 60;
 const MAX_DEVICE_NAME: usize = 50;
 /// Profile service callbacks are small signed plists.
 pub const MAX_CALLBACK_BYTES: usize = 64 * 1024;
 
-fn store_error(message: &'static str) -> impl FnOnce(sqlx::Error) -> ApiErr {
-    move |e| {
-        error!(error = %e, "{message}");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
-    }
-}
+use crate::util::map_store_error as store_error;
 
 fn parse_state(value: &str) -> DeviceRegistrationState {
     match value {

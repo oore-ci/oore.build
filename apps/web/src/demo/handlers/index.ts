@@ -29,6 +29,7 @@ import { personalHandlers } from './personal'
 import { releaseFreezeHandlers } from './release-freezes'
 import { testerHandlers } from './testers'
 import { releaseNotesHandlers } from './release-notes'
+import { aiHandlers } from './ai'
 
 export const allHandlers = [
   ...demoReadOnlyGuardHandlers,
@@ -61,4 +62,5 @@ export const allHandlers = [
   ...personalHandlers,
   ...testerHandlers,
   ...releaseNotesHandlers,
+  ...aiHandlers,
 ]
