@@ -415,9 +415,133 @@ pub(crate) struct BuildWhyArgs {
     #[command(flatten)]
     connection: ApiConnectionArgs,
 
+    /// Also ask the instance's language model to explain the failure and how
+    /// to fix it. Needs AI explanations turned on in Settings > General.
+    #[arg(long)]
+    explain: bool,
+
+    /// With --explain, write a new explanation even when one is stored.
+    #[arg(long, requires = "explain")]
+    refresh: bool,
+
     /// Print the diagnosis as JSON, the shape of `GET /v1/builds/{id}/diagnosis`.
+    /// With --explain it has an `explanation` field, the shape of
+    /// `POST /v1/builds/{id}/explanation`.
     #[arg(long)]
     json: bool,
+}
+
+/// A language model's explanation, as `GET /v1/builds/{id}/explanation`
+/// answers.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct BuildExplanation {
+    pub(crate) status: String,
+    #[serde(default)]
+    pub(crate) summary: Option<String>,
+    #[serde(default)]
+    pub(crate) cause: Option<String>,
+    #[serde(default)]
+    pub(crate) fix_steps: Vec<String>,
+    #[serde(default)]
+    pub(crate) category: Option<String>,
+    #[serde(default)]
+    pub(crate) confidence: Option<String>,
+    #[serde(default)]
+    pub(crate) relevant_lines: Vec<String>,
+    pub(crate) model: String,
+    #[serde(default)]
+    pub(crate) error: Option<ExplanationError>,
+    #[serde(flatten)]
+    pub(crate) rest: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ExplanationError {
+    pub(crate) code: String,
+    pub(crate) message: String,
+}
+
+/// Model-written text without terminal control characters.
+fn printable(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+pub(crate) fn render_explanation(explanation: &BuildExplanation) -> String {
+    let mut out = format!(
+        "{}\n\n{}\n",
+        printable(explanation.summary.as_deref().unwrap_or_default()),
+        printable(explanation.cause.as_deref().unwrap_or_default())
+    );
+    if !explanation.fix_steps.is_empty() {
+        out.push_str("\nTo fix it:\n");
+        for (i, step) in explanation.fix_steps.iter().enumerate() {
+            out.push_str(&format!("  {}. {}\n", i + 1, printable(step)));
+        }
+    }
+    if !explanation.relevant_lines.is_empty() {
+        out.push_str("\nFrom the log:\n");
+        for line in &explanation.relevant_lines {
+            out.push_str(&format!("  {}\n", printable(line)));
+        }
+    }
+    let mut about = vec![
+        printable(&explanation.model)
+            .chars()
+            .take(100)
+            .collect::<String>(),
+    ];
+    if let Some(category) = &explanation.category {
+        about.push(category.clone());
+    }
+    if let Some(confidence) = &explanation.confidence {
+        about.push(format!("{confidence} confidence"));
+    }
+    out.push_str(&format!(
+        "\nWritten by AI ({}). Check it before acting on it.\n",
+        about.join(", ")
+    ));
+    out
+}
+
+/// Asks for an explanation and waits up to five minutes for it.
+async fn fetch_explanation(
+    api: &Api,
+    build_id: &str,
+    refresh: bool,
+    quiet: bool,
+) -> anyhow::Result<BuildExplanation> {
+    let url = api.url_with(&["v1", "builds", build_id, "explanation"])?;
+    let mut explanation: BuildExplanation = api
+        .post_url(
+            url.clone(),
+            &serde_json::json!({ "refresh": refresh }),
+            "build explanation",
+        )
+        .await?;
+    if explanation.status == "pending" && !quiet {
+        eprintln!("Asking the model, this can take a minute…");
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    while explanation.status == "pending" {
+        if std::time::Instant::now() > deadline {
+            return Err(CliError::new(
+                exit::FAILED,
+                "ai_timeout",
+                "the explanation is still being written",
+            )
+            .with_hint("Run the same command again in a minute.")
+            .into());
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        explanation = api
+            .send(api.client.get(url.clone()), "build explanation")
+            .await?;
+    }
+    Ok(explanation)
 }
 
 /// Why a build failed, as `GET /v1/builds/{id}/diagnosis` answers.
@@ -638,12 +762,45 @@ pub(crate) async fn handle_build_why(args: BuildWhyArgs) -> anyhow::Result<()> {
         Ok(None) => diagnose_from_parts(&api, build_id, tail).await?,
         Err(error) => return Err(error),
     };
-    if args.json {
-        print_json(&diagnosis)
-    } else {
-        print!("{}", render_diagnosis(&diagnosis));
-        Ok(())
+    if !args.explain {
+        return if args.json {
+            print_json(&diagnosis)
+        } else {
+            print!("{}", render_diagnosis(&diagnosis));
+            Ok(())
+        };
     }
+
+    let failed = matches!(diagnosis.status.as_str(), "failed" | "timed_out");
+    if !args.json {
+        print!("{}", render_diagnosis(&diagnosis));
+    }
+    let result = if failed {
+        Some(fetch_explanation(&api, build_id, args.refresh, args.json).await)
+    } else {
+        None
+    };
+    if args.json {
+        let mut value = serde_json::to_value(&diagnosis)?;
+        match result {
+            Some(Ok(explanation)) => value["explanation"] = serde_json::to_value(explanation)?,
+            Some(Err(e)) => value["explanation_error"] = serde_json::json!(e.to_string()),
+            None => value["explanation"] = serde_json::Value::Null,
+        }
+        return print_json(&value);
+    }
+    match result {
+        Some(Ok(explanation)) => {
+            println!("\n── AI explanation ──\n");
+            match (&explanation.status[..], &explanation.error) {
+                ("failed", Some(error)) => eprintln!("Could not explain it: {}", error.message),
+                _ => print!("{}", render_explanation(&explanation)),
+            }
+        }
+        Some(Err(e)) => eprintln!("\nCould not explain it: {e:#}"),
+        None => {}
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -739,6 +896,33 @@ mod tests {
         let (kept, truncated) = tail.apply(lines);
         assert_eq!(kept.len(), 2);
         assert!(truncated);
+    }
+
+    #[test]
+    fn an_explanation_reads_summary_steps_and_model() {
+        let explanation: BuildExplanation = serde_json::from_value(serde_json::json!({
+            "build_id": "b1",
+            "status": "ready",
+            "category": "dependencies",
+            "summary": "Dependency resolution failed.",
+            "cause": "intl ^0.20.0 does not exist.",
+            "fix_steps": ["Pin `intl` to ^0.19.0", "Run `flutter pub get`"],
+            "confidence": "high",
+            "relevant_lines": ["version solving failed."],
+            "provider": "anthropic",
+            "model": "claude-opus-5-5",
+            "created_at": 1
+        }))
+        .unwrap();
+        let text = render_explanation(&explanation);
+        assert!(text.starts_with("Dependency resolution failed.\n"));
+        assert!(text.contains("  2. Run `flutter pub get`\n"));
+        assert!(text.contains("  version solving failed.\n"));
+        assert!(text.contains("(claude-opus-5-5, dependencies, high confidence)"));
+        assert_eq!(
+            serde_json::to_value(&explanation).unwrap()["provider"],
+            "anthropic"
+        );
     }
 
     #[test]

@@ -396,6 +396,16 @@ pub(crate) async fn require_build_log_read(
     session: &SessionInfo,
     build_id: &str,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
+    require_build_permission(pool, session, build_id, ProjectPermission::Read).await
+}
+
+/// `permission` on the build's app, for the signed-in person or token.
+pub(crate) async fn require_build_permission(
+    pool: &sqlx::SqlitePool,
+    session: &SessionInfo,
+    build_id: &str,
+    permission: ProjectPermission,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
     let project_id = load_build_project_id(pool, build_id).await?;
     // Log streams outlive the request scope, so apply the token's app list
     // from the session itself.
@@ -414,7 +424,7 @@ pub(crate) async fn require_build_log_read(
         &session.auth_source,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::Read)
+    require_project_permission(&effective, permission)
 }
 
 pub(crate) async fn load_current_stream_session(

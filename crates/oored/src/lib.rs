@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod agent_api_tests;
+pub mod ai_explain;
 pub mod api_tokens;
 pub mod app_store_connect;
 pub mod app_store_connect_keys;
@@ -2537,6 +2538,7 @@ pub async fn build_router_with_recovery(
         store_vitals::start_store_vitals_monitor(shared_state.clone());
         store_sync::start_store_sync(shared_state.clone());
         pipeline_schedules::start_schedule_monitor(shared_state.clone());
+        ai_explain::start_auto_explain_monitor(shared_state.clone());
     }
 
     let allowed_origins_for_cors = allowed_origins_state.clone();
@@ -2756,6 +2758,11 @@ pub async fn build_router_with_recovery(
             get(instance_settings::get_instance_preferences)
                 .put(instance_settings::update_instance_preferences),
         )
+        .route(
+            "/v1/settings/ai",
+            get(ai_explain::get_ai_settings).put(ai_explain::update_ai_settings),
+        )
+        .route("/v1/settings/ai/test", post(ai_explain::test_ai_settings))
         .route(
             "/v1/settings/external-access/network",
             get(instance_settings::get_external_access_network_settings)
@@ -3115,6 +3122,10 @@ pub async fn build_router_with_recovery(
         .route(
             "/v1/builds/{build_id}/diagnosis",
             get(build_diagnosis::get_build_diagnosis),
+        )
+        .route(
+            "/v1/builds/{build_id}/explanation",
+            get(ai_explain::get_build_explanation).post(ai_explain::explain_build),
         )
         .route(
             "/v1/builds/{build_id}/failure-hint",
