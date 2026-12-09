@@ -74,12 +74,14 @@ function getInitials(email: string): string {
 }
 
 function changePersona(role: UserRole) {
+  if (import.meta.env.VITE_DEMO_MODE !== 'true') return
   void import('@/demo/controls').then(({ activateDemoPersona }) => {
     if (activateDemoPersona(role)) window.location.reload()
   })
 }
 
 function changeScenario(scenario: DemoScenario) {
+  if (import.meta.env.VITE_DEMO_MODE !== 'true') return
   void import('@/demo/controls').then(({ demoScenarioUrl }) => {
     window.location.assign(demoScenarioUrl(window.location.href, scenario))
   })

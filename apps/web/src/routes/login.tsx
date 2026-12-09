@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Add01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { ConnectivityIssue } from '@/lib/connectivity'
@@ -42,7 +42,6 @@ import { PageMeta } from '@/lib/seo'
 import { resolveLoginFlow } from '@/lib/login-flow'
 import { resolveInstanceApiBaseUrl } from '@/lib/instance-url'
 
-import DemoLoginForm from '@/components/demo-login-form'
 import { FocusedFlowHeader } from '@/components/focused-flow-header'
 import { isDemoMode } from '@/lib/demo-mode'
 import { useTime } from '@/hooks/use-time'
@@ -58,6 +57,11 @@ import { Stack } from '@/components/layout/stack'
 import { Text } from '@/components/layout/text'
 import { FocusedFlowLayout } from '@/components/focused-flow-layout'
 import { Mono } from '@/components/layout/mono'
+
+const DemoLoginForm =
+  import.meta.env.VITE_DEMO_MODE === 'true'
+    ? lazy(() => import('@/components/demo-login-form'))
+    : null
 
 interface LoginSearch {
   redirect?: string
@@ -367,7 +371,7 @@ function LoginPage() {
 
   const backendCommands = buildLoginBackendCommands(instance?.url ?? '')
 
-  if (isDemoMode) {
+  if (isDemoMode && DemoLoginForm) {
     return (
       <FocusedFlowLayout>
         <PageMeta title="Demo login" />
@@ -380,7 +384,9 @@ function LoginPage() {
                 : 'Choose a role to see its real navigation, data, and permissions.'
             }
           />
-          <DemoLoginForm redirectTo={redirect ?? '/'} />
+          <Suspense fallback={null}>
+            <DemoLoginForm redirectTo={redirect ?? '/'} />
+          </Suspense>
         </div>
       </FocusedFlowLayout>
     )

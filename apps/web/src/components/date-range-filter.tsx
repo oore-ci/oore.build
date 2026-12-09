@@ -19,9 +19,16 @@ export function validSearchDate(value: SearchValue): string | undefined {
   if (!parsed.success || !/^\d{4}-\d{2}-\d{2}$/.test(parsed.data)) {
     return undefined
   }
-  return Number.isNaN(new Date(`${parsed.data}T00:00:00`).getTime())
-    ? undefined
-    : parsed.data
+  const [year, month, day] = parsed.data.split('-').map(Number)
+  const date = new Date(year, month - 1, day)
+  if (
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day
+  ) {
+    return undefined
+  }
+  return parsed.data
 }
 
 /** Local midnight at the start of a `yyyy-MM-dd` day. */
