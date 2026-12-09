@@ -6,6 +6,8 @@ import defaultMdxComponents from 'fumadocs-ui/mdx'
 import CodeBlock from '@/components/code-block.astro'
 import { Docs } from '@/components/docs'
 import Layout from '@/components/layout.astro'
+import { OpenAPIDocs } from '@/components/openapi-docs'
+import { pruneOpenAPIDocument } from '@/lib/prune-openapi'
 import { canonicalUrl } from '@/lib/shared'
 import {
   isAuthoredPage,
@@ -64,11 +66,22 @@ if (isAuthoredPage(page)) {
   }))
 } else {
   toc = page.data.toc ?? []
+  const rawProps = page.data.getOpenAPIPageProps()
   openapiPage = {
     title: pageTitle,
     description,
     operation,
-    props: page.data.getOpenAPIPageProps(),
+    props: {
+      ...rawProps,
+      payload: {
+        ...rawProps.payload,
+        bundled: pruneOpenAPIDocument(
+          rawProps.payload.bundled,
+          rawProps.operations,
+          rawProps.webhooks,
+        ),
+      },
+    },
   }
 }
 ---
@@ -125,7 +138,7 @@ if (isAuthoredPage(page)) {
         </div>
       </Docs>
     ) : openapiPage ? (
-      <Docs
+      <OpenAPIDocs
         tree={pageTree}
         pathname={page.url}
         params={Astro.params}

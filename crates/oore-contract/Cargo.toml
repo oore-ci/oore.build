@@ -8,13 +8,16 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+openapi = ["dep:utoipa"]
+
 [dependencies]
 hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 sha2.workspace = true
-utoipa.workspace = true
+utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
@@ -22,3 +25,4 @@ tempfile.workspace = true
 [[bin]]
 name = "openapi-export"
 path = "src/bin/openapi_export.rs"
+required-features = ["openapi"]

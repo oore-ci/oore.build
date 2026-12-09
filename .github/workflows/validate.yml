@@ -27,6 +27,8 @@ jobs:
       frontend: ${{ steps.filter.outputs.frontend }}
       docs: ${{ steps.filter.outputs.docs }}
       rust: ${{ steps.filter.outputs.rust }}
+      installer: ${{ steps.filter.outputs.installer }}
+      installer_macos: ${{ steps.filter.outputs.installer_macos }}
       tooling: ${{ steps.filter.outputs.tooling }}
     timeout-minutes: 5
     steps:
@@ -76,6 +78,30 @@ jobs:
               - 'tools/release-smoke.sh'
               - 'Makefile'
               - '.github/workflows/validate.yml'
+            installer:
+              - 'crates/oore/**'
+              - 'crates/oore-cli-ui/**'
+              - 'crates/oore-contract/**'
+              - 'crates/oore-google-play/**'
+              - 'crates/oore-runner/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - 'scripts/**'
+              - 'tools/install-smoke.sh'
+              - 'Makefile'
+              - '.github/workflows/validate.yml'
+            installer_macos:
+              - 'scripts/install.sh'
+              - 'scripts/uninstall.sh'
+              - 'tools/install-smoke.sh'
+              - 'crates/oore/src/installer.rs'
+              - 'crates/oore/src/uninstaller.rs'
+              - 'crates/oore/src/managed_services.rs'
+              - 'crates/oore/src/install_lock.rs'
+              - 'crates/oore/src/install_manifest.rs'
+              - 'crates/oore-contract/src/install_root.rs'
+              - 'rust-toolchain.toml'
             tooling:
               - 'scripts/**'
               - 'tools/**'
@@ -182,10 +208,25 @@ jobs:
         run: |
           target_dir="$HOME/.cache/oore-ci/cargo-target/$RUNNER_NAME"
           mkdir -p "$target_dir"
-          # Start over once the directory passes 30 GiB.
-          if [ "$(du -sk "$target_dir" | cut -f1)" -gt 31457280 ]; then
-            rm -rf "$target_dir"
-            mkdir -p "$target_dir"
+          # CI builds with CARGO_INCREMENTAL=0; drop any leftover incremental state.
+          rm -rf "$target_dir/debug/incremental"
+          # Run cache maintenance at most once every 24h so every PR does not
+          # pay a full APFS `du -sk` walk (~70s on a warm target directory).
+          gc_stamp="$target_dir/.last-gc-check"
+          if [ ! -f "$gc_stamp" ] || [ -z "$(find "$gc_stamp" -mmin -1440 2>/dev/null)" ]; then
+            # Prune stale workspace crate artifacts older than 3 days first
+            # without touching warm third-party dependency caches.
+            if [ -d "$target_dir/debug/deps" ]; then
+              find "$target_dir/debug/deps" -maxdepth 1 -type f -mtime +3 \
+                \( -name 'oore*' -o -name 'liboore*' -o -name 'cli_contract*' -o -name 'pipeline*' -o -name 'openapi_export*' \) \
+                -delete
+            fi
+            # Only wipe the whole directory if it still passes 30 GiB after pruning.
+            if [ "$(du -sk "$target_dir" | cut -f1)" -gt 31457280 ]; then
+              rm -rf "$target_dir"
+              mkdir -p "$target_dir"
+            fi
+            touch "$gc_stamp"
           fi
           echo "CARGO_TARGET_DIR=$target_dir" >> "$GITHUB_ENV"
 
@@ -213,11 +254,71 @@ jobs:
         run: make test-rust
 
   installer:
-    name: Installer
+    name: Installer (Linux)
     needs: changes
-    if: needs.changes.result == 'success' && needs.changes.outputs.rust == 'true'
+    if: needs.changes.result == 'success' && needs.changes.outputs.installer == 'true'
+    # Linux installer smoke checks install, update, uninstall and the cli-only
+    # guard with no launchd services on the host, so self-hosted oore-linux
+    # runs it without waiting in the GitHub-hosted macos-latest queue.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || vars.RUNNER_LINUX || 'oore-linux' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read pinned Rust toolchain
+        id: rust-toolchain
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+
+      - name: Use persistent target directory
+        if: runner.environment == 'self-hosted'
+        run: |
+          target_dir="$HOME/.cache/oore-ci/cargo-target/$RUNNER_NAME"
+          mkdir -p "$target_dir"
+          # CI builds with CARGO_INCREMENTAL=0; drop any leftover incremental state.
+          rm -rf "$target_dir/debug/incremental"
+          # Run cache maintenance at most once every 24h so every PR does not
+          # pay a full `du -sk` walk on a warm target directory.
+          gc_stamp="$target_dir/.last-gc-check"
+          if [ ! -f "$gc_stamp" ] || [ -z "$(find "$gc_stamp" -mmin -1440 2>/dev/null)" ]; then
+            # Prune stale workspace crate artifacts older than 3 days first
+            # without touching warm third-party dependency caches.
+            if [ -d "$target_dir/debug/deps" ]; then
+              find "$target_dir/debug/deps" -maxdepth 1 -type f -mtime +3 \
+                \( -name 'oore*' -o -name 'liboore*' -o -name 'cli_contract*' -o -name 'pipeline*' -o -name 'openapi_export*' \) \
+                -delete
+            fi
+            # Only wipe the whole directory if it still passes 30 GiB after pruning.
+            if [ "$(du -sk "$target_dir" | cut -f1)" -gt 31457280 ]; then
+              rm -rf "$target_dir"
+              mkdir -p "$target_dir"
+            fi
+            touch "$gc_stamp"
+          fi
+          echo "CARGO_TARGET_DIR=$target_dir" >> "$GITHUB_ENV"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: runner.environment == 'github-hosted'
+        with:
+          cache-bin: false
+          cache-on-failure: true
+
+      - name: Use all CPU cores
+        run: echo "CARGO_BUILD_JOBS=$(getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+
+      - name: Install, update and uninstall through the bootstrap scripts
+        run: make smoke-install
+
+  installer_macos:
+    name: Installer (macOS)
+    needs: changes
+    if: needs.changes.result == 'success' && (needs.changes.outputs.installer_macos == 'true' || (github.event_name == 'push' && needs.changes.outputs.installer == 'true'))
     # The self-hosted Macs run real Oore services, which the bootstrap guard
-    # rightly refuses to install over, so this needs a clean GitHub-hosted Mac.
+    # rightly refuses to install over, so macOS smoke needs a clean GitHub-hosted
+    # Mac. Scope it to macOS installer/service files and release-branch pushes.
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -289,7 +390,7 @@ jobs:
   required:
     name: Required validation
     if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-    needs: [changes, frontend, docs, rust, installer, tooling]
+    needs: [changes, frontend, docs, rust, installer, installer_macos, tooling]
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || vars.RUNNER_LINUX || 'oore-linux' }}
     timeout-minutes: 5
     env:
@@ -298,6 +399,7 @@ jobs:
       DOCS_RESULT: ${{ needs.docs.result }}
       RUST_RESULT: ${{ needs.rust.result }}
       INSTALLER_RESULT: ${{ needs.installer.result }}
+      INSTALLER_MACOS_RESULT: ${{ needs.installer_macos.result }}
       TOOLING_RESULT: ${{ needs.tooling.result }}
     steps:
       - name: Evaluate path-aware validation
@@ -307,4 +409,5 @@ jobs:
           case "$DOCS_RESULT" in success|skipped) ;; *) exit 1 ;; esac
           case "$RUST_RESULT" in success|skipped) ;; *) exit 1 ;; esac
           case "$INSTALLER_RESULT" in success|skipped) ;; *) exit 1 ;; esac
+          case "$INSTALLER_MACOS_RESULT" in success|skipped) ;; *) exit 1 ;; esac
           case "$TOOLING_RESULT" in success|skipped) ;; *) exit 1 ;; esac
