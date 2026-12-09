@@ -45,6 +45,8 @@ export function Row(props: {
   title: JSX.Element
   meta?: JSX.Element
   href?: string
+  /** For sentences to read: the text wraps, and the meta sits under it. */
+  wrap?: boolean
   children?: JSX.Element
 }) {
   const inner = () => (
@@ -60,8 +62,11 @@ export function Row(props: {
     </>
   )
   return (
-    <Show when={props.href} fallback={<div class="row">{inner()}</div>}>
-      <a class="row" href={props.href}>
+    <Show
+      when={props.href}
+      fallback={<div class={['row', props.wrap && 'wrap']}>{inner()}</div>}
+    >
+      <a class={['row', props.wrap && 'wrap']} href={props.href}>
         {inner()}
       </a>
     </Show>

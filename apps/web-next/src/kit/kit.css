@@ -412,13 +412,15 @@
   }
   .sech {
     display: flex;
-    justify-content: space-between;
     align-items: baseline;
     gap: 12px;
     padding-bottom: 8px;
     border-bottom: 1px solid var(--line);
     font-size: 13px;
     color: var(--muted);
+  }
+  .sech > :first-child {
+    margin-right: auto;
   }
   .sech b {
     font-weight: 500;
@@ -446,6 +448,30 @@
   }
   .row.set {
     grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .qr {
+    width: 128px;
+    height: 128px;
+    margin: 6px 0;
+    border-radius: 6px;
+    background: white;
+    fill: black;
+  }
+  .row.wrap {
+    align-items: start;
+  }
+  .row.wrap > .g {
+    margin-top: 7px;
+  }
+  .row.wrap > .cell {
+    white-space: normal;
+    max-width: 78ch;
+    padding: 4px 0;
+  }
+  .row.wrap > .cell > .m {
+    display: block;
+    margin: 2px 0 0;
+    white-space: pre-line;
   }
   .cell {
     white-space: nowrap;
@@ -1280,6 +1306,14 @@
     }
     .tbl {
       grid-template-columns: var(--cols-phone);
+    }
+    /* A section's aside drops under its title when an action follows it. */
+    .sech {
+      flex-wrap: wrap;
+    }
+    .sech > span:nth-child(2):not(:last-child) {
+      order: 3;
+      flex-basis: 100%;
     }
     /* A row's title and what follows it stack, so neither is cut short. */
     .row > .cell {

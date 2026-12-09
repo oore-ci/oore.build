@@ -7,11 +7,15 @@ import type {
   UpdateProjectRequest,
 } from '@oore/client/models'
 import {
+  addProjectFavorite,
   addProjectMember,
   deleteProject,
   deleteProjectAppStoreConnection,
   deleteProjectGooglePlayConnection,
+  removeProjectFavorite,
   removeProjectMember,
+  testProjectAppStoreConnection,
+  testProjectGooglePlayConnection,
   updateProject,
   updateProjectAppStoreConnection,
   updateProjectGooglePlayConnection,
@@ -19,7 +23,7 @@ import {
 } from '@oore/client/operations'
 import { useMutation } from '@tanstack/solid-query'
 import { client } from './client'
-import { refresh } from './refresh'
+import { refresh, refreshAsked } from './refresh'
 
 export const APP_ROLES: Array<{ id: ProjectRole; title: string }> = [
   { id: 'maintainer', title: 'Maintainer' },
@@ -51,6 +55,14 @@ export function useAppActions(projectId: () => string) {
     }))
 
   return {
+    /** Following is this person's own: it changes what they are told. */
+    follow: useMutation(() => ({
+      mutationFn: (on: boolean) =>
+        on
+          ? addProjectFavorite({ client: client(), path: path() })
+          : removeProjectFavorite({ client: client(), path: path() }),
+      onSuccess: () => refreshAsked('getProject', 'listProjects'),
+    })),
     update: change(
       (body: UpdateProjectRequest) =>
         updateProject({ client: client(), path: path(), body }),
@@ -99,6 +111,21 @@ export function useAppActions(projectId: () => string) {
     setPlay: change(
       (body: UpdateProjectGooglePlayConnectionRequest) =>
         updateProjectGooglePlayConnection({
+          client: client(),
+          path: path(),
+          body,
+        }),
+      'App Stores',
+    ),
+    /** Asks the store whether it takes the key; the app's row keeps the answer. */
+    checkAppStore: change(
+      (body: UpdateProjectAppStoreConnectionRequest) =>
+        testProjectAppStoreConnection({ client: client(), path: path(), body }),
+      'App Stores',
+    ),
+    checkPlay: change(
+      (body: UpdateProjectGooglePlayConnectionRequest) =>
+        testProjectGooglePlayConnection({
           client: client(),
           path: path(),
           body,

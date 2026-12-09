@@ -102,6 +102,12 @@ export const setupHandlers = [
         : { phase: 'idle', managed_service: true },
     ),
   ),
+  demoApi.startRuntimeUpdate(() =>
+    HttpResponse.json(
+      { error: READ_ONLY_REASON, code: 'demo_read_only' },
+      { status: 403 },
+    ),
+  ),
   http.get('*/v1/system/update/preflight', () =>
     HttpResponse.json({
       ready: true,

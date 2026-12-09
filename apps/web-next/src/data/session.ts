@@ -128,10 +128,13 @@ export function holdSession(next: Session): void {
 
 /**
  * Reads storage again: at boot, after demo mode has seeded it, and after a
- * sign-in or another Oore was written there.
+ * sign-in or another Oore was written there. Returns what it read: the
+ * signal itself changes only once the page has caught up.
  */
-export function restoreSession(): void {
-  setSession(read())
+export function restoreSession(): Session {
+  const next = read()
+  setSession(next)
+  return next
 }
 
 /** Drops what is kept for a sign-in to that Oore. */

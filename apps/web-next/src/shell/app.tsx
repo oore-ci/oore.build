@@ -5,18 +5,6 @@ import { cache } from '../data/cache'
 import { OverlayRoot } from '../kit/overlays'
 import { Shell } from './shell'
 
-// Sources used to live at /settings/integrations, and the daemon still sends
-// people back there after GitHub or GitLab says yes. The address is put
-// right before the router reads it.
-const MOVED = '/settings/integrations'
-if (location.pathname === MOVED || location.pathname.startsWith(`${MOVED}/`)) {
-  history.replaceState(
-    null,
-    '',
-    `/settings/sources${location.pathname.slice(MOVED.length)}${location.search}`,
-  )
-}
-
 const Router = createRouter({
   routes: [
     { path: '/', component: lazy(() => import('../screens/home')) },
@@ -81,6 +69,10 @@ const Router = createRouter({
     {
       path: '/settings/audit-log',
       component: lazy(() => import('../screens/audit-log')),
+    },
+    {
+      path: '/settings/updates',
+      component: lazy(() => import('../screens/updates')),
     },
     {
       path: '/settings/users',

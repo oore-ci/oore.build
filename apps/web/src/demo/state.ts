@@ -1174,6 +1174,8 @@ export function createDemoState(
     state.releaseHistory = {}
     state.environments = []
     state.promotions = []
+    // No apps, so nothing an agent could be asking to do to one.
+    state.approvalRequests = []
     // A Complete profile install enrolls this Mac as the first runner.
     state.runners =
       scenario === 'empty'

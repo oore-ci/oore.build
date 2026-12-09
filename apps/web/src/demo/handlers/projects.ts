@@ -7,6 +7,7 @@ import {
   requireDemoInstancePermission,
   requireDemoProjectPermission,
 } from '../authorization'
+import { demoRepositoryConfigFiles } from '../repository-config-files'
 import { demoState } from '../state'
 import { demoAppStorePublishEnabled, demoPipelineIosSigning } from './pipelines'
 import { demoPlayPublishEnabled } from './secrets'
@@ -233,9 +234,11 @@ export const projectHandlers = [
     return HttpResponse.json({
       reference: project.default_branch ?? 'main',
       flutter: true,
-      app_name: 'coin',
+      app_name: project.name,
       platforms: ['android', 'ios'],
-      config_files: [],
+      config_files: demoRepositoryConfigFiles(project.id)
+        .files.filter((file) => file.valid)
+        .map((file) => file.path),
     })
   }),
 
@@ -250,6 +253,7 @@ export const projectHandlers = [
       description: 'A new Flutter app Oore created to show a first build.',
       repository_id: 'local:oore-sample',
       repository_full_name: 'oore_sample_3f9c2a1e',
+      repository_provider: 'local_git' as const,
       default_branch: 'main',
       settings: {},
       auto_add_pipelines: true,
@@ -259,6 +263,7 @@ export const projectHandlers = [
     }
     demoState.projects.unshift(project)
     demoState.projectRoles[project.id] = { [persona.userId]: 'maintainer' }
+    demoState.repositoryWorkflows[project.id] = []
     return HttpResponse.json({ project }, { status: 201 })
   }),
 
@@ -464,13 +469,38 @@ export const projectHandlers = [
         { status: 404 },
       )
     }
+    // A folder on the Mac, as a Local Only Oore adds an app.
+    const path = body.local_repository_path?.trim()
+    if (path !== undefined) {
+      if (demoState.setupStatus.runtime_mode !== 'local') {
+        return HttpResponse.json(
+          {
+            error: 'Local repositories are only available in local mode',
+            code: 'mode_restricted',
+          },
+          { status: 403 },
+        )
+      }
+      if (!path.startsWith('/')) {
+        return HttpResponse.json(
+          {
+            error: 'local_repository_path must be an absolute path',
+            code: 'invalid_input',
+          },
+          { status: 400 },
+        )
+      }
+    }
+    const folder = path?.split('/').filter(Boolean).at(-1)
     const project = {
       id: `proj-demo-new-${crypto.randomUUID().slice(0, 8)}`,
       name: body.name,
       description: body.description,
-      repository_id: body.repository_id,
+      repository_id:
+        body.repository_id ?? (folder ? `local:${folder}` : undefined),
       // The daemon joins these from the repository row.
-      repository_full_name: repository?.full_name,
+      repository_full_name: repository?.full_name ?? folder,
+      repository_provider: folder ? ('local_git' as const) : undefined,
       repository_avatar_url: repository?.avatar_url,
       default_branch:
         body.default_branch ?? repository?.default_branch ?? 'main',
@@ -482,6 +512,7 @@ export const projectHandlers = [
     }
     demoState.projects.unshift(project)
     demoState.projectRoles[project.id] = { [persona.userId]: 'maintainer' }
+    demoState.repositoryWorkflows[project.id] = []
     return HttpResponse.json({ project }, { status: 201 })
   }),
 

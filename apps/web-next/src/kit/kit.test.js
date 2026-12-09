@@ -23,7 +23,8 @@ const PARTS = [
   'Tabs',
   'useOverlays', // Confirm, and the toast line
 ]
-const VALUES = ['Bad', 'Copy', 'Mono']
+// Qr: a tester on a computer gets the install page onto a phone.
+const VALUES = ['Bad', 'Copy', 'Mono', 'Qr']
 const HELPERS = ['Pending', 'took']
 
 test('the kit exports exactly its parts, values and helpers', () => {

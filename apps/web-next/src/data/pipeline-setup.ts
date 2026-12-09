@@ -7,6 +7,7 @@ import type {
   PipelineIosSigningResponse,
   PipelineWorkflowSummary,
 } from '@oore/client/models'
+import { platformName } from './pipelines'
 import { expiryBand } from './signing-expiry'
 
 const DAY = 86_400
@@ -94,22 +95,11 @@ export function playLine(
   return { text: parts.join(' · ') }
 }
 
-const PLATFORM = new Map([
-  ['android', 'Android'],
-  ['ios', 'iOS'],
-  ['macos', 'macOS'],
-  ['web', 'Web'],
-  ['linux', 'Linux'],
-  ['windows', 'Windows'],
-])
-
 /** What a workflow builds and where it sends it. */
 export function workflowLine(workflow: PipelineWorkflowSummary): SetupLine {
   const wrong = workflow.errors?.[0]
   if (wrong) return { text: wrong, bad: true }
-  const builds = workflow.platforms.map(
-    (platform) => PLATFORM.get(platform) ?? platform,
-  )
+  const builds = workflow.platforms.map(platformName)
   // The daemon writes "ios publishes to the TestFlight group Internal
   // (workflows.release…)"; the row keeps where it goes.
   const sends = workflow.publishes.map((line) =>

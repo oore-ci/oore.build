@@ -18,8 +18,11 @@ import { answer } from '../data/answer'
 import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
 import { refusal } from '../data/refusal'
+import { session } from '../data/session'
+import { switchInstance } from '../data/session-edit'
 import { signOut } from '../data/sign-in-actions'
 import { Field, Page, Section, useOverlays } from '../kit'
+import { useOtherOores } from './other-oores'
 
 export default function Account() {
   const me = useQuery(() => scoped(getMeOptions({ client: client() })))
@@ -40,6 +43,7 @@ function AccountPage(props: {
   const overlays = useOverlays()
   const actions = useAccountActions()
   const [leaving, setLeaving] = createSignal(false)
+  const oores = useOtherOores(switchInstance)
 
   const leave = () => {
     setLeaving(true)
@@ -60,6 +64,10 @@ function AccountPage(props: {
     <Page
       title={personName(props.user)}
       meta={accountLine(props.user)}
+      facts={[
+        { label: 'Oore', value: new URL(session().instance.baseUrl).host },
+      ]}
+      menu={[oores.item]}
       action={{
         verb: 'Sign out',
         plain: true,
@@ -115,6 +123,8 @@ function AccountPage(props: {
           </>
         )}
       </Show>
+      <oores.Rows />
+      <oores.Sheet />
     </Page>
   )
 }

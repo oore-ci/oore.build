@@ -1,27 +1,38 @@
-// Add app: pick the repository; its name and branch are filled in.
+// Add app: pick the repository, or on a Local Only Oore type the folder; its
+// name and branch are filled in.
 import type { SourceRepository } from '@oore/client/models'
-import { createProject, listSourceRepositories } from '@oore/client/operations'
+import { listSourceRepositories } from '@oore/client/operations'
 import { useNavigate } from '@solidjs/router'
-import { useMutation } from '@tanstack/solid-query'
-import { createSignal } from 'solid-js'
+import { createSignal, Show, untrack } from 'solid-js'
+import { addAppRefusal, appRequest, folderName } from '../data/add-app'
 import { client } from '../data/client'
 import { links } from '../data/links'
-import { refresh } from '../data/refresh'
-import { refusal } from '../data/refusal'
+import { useAddApp } from '../data/use-add-app'
 import { Field, Sheet } from '../kit'
 
 const MATCHES = 20
 
-export function AddApp(props: { open: boolean; onClose: () => void }) {
+export function AddApp(props: {
+  open: boolean
+  /** Apps come from a folder on this Mac, not from a connected repository. */
+  folder: boolean
+  /** The folder `oore setup` was told the app is in. */
+  path?: string
+  onClose: () => void
+}) {
   const navigate = useNavigate()
   const seen = new Map<string, SourceRepository>()
   const [repositoryId, setRepositoryId] = createSignal('')
+  const [path, setPath] = createSignal(untrack(() => props.path ?? ''))
   const [typedName, setTypedName] = createSignal<string>()
   const [typedBranch, setTypedBranch] = createSignal<string>()
 
   const repository = () => seen.get(repositoryId())
   const name = () =>
-    typedName() ?? repository()?.full_name.split('/').at(-1) ?? ''
+    typedName() ??
+    (props.folder
+      ? folderName(path())
+      : (repository()?.full_name.split('/').at(-1) ?? ''))
   const branch = () => typedBranch() ?? repository()?.default_branch ?? ''
 
   const find = async (text: string) => {
@@ -35,22 +46,18 @@ export function AddApp(props: { open: boolean; onClose: () => void }) {
       title: each.full_name,
     }))
   }
-  const add = useMutation(() => ({
-    mutationFn: () =>
-      createProject({
-        client: client(),
-        body: {
-          name: name().trim(),
-          repository_id: repositoryId(),
-          default_branch: branch().trim() || undefined,
-        },
-      }),
-    onSuccess: () => refresh('Projects', 'Pipelines'),
-  }))
+  const add = useAddApp()
   const done = async () => {
-    if (!repositoryId() || !name().trim()) return
+    const body = appRequest({
+      folder: props.folder,
+      path: path(),
+      repositoryId: repositoryId(),
+      name: name(),
+      branch: branch(),
+    })
+    if (!body) return
     try {
-      const made = await add.mutate()
+      const made = await add.mutate(body)
       props.onClose()
       navigate(links.app(made.project.id) ?? links.home())
     } catch {
@@ -64,20 +71,31 @@ export function AddApp(props: { open: boolean; onClose: () => void }) {
       title="Add app"
       verb="Add app"
       pending={add.isPending}
-      error={
-        add.isError ? refusal(add.error, 'Could not add the app') : undefined
-      }
+      error={add.isError ? addAppRefusal(add.error) : undefined}
       onClose={props.onClose}
       onDone={() => void done()}
     >
-      <Field
-        kind="search"
-        label="Repository"
-        value={repositoryId()}
-        none="No repositories"
-        find={find}
-        onChange={setRepositoryId}
-      />
+      <Show
+        when={props.folder}
+        fallback={
+          <Field
+            kind="search"
+            label="Repository"
+            value={repositoryId()}
+            none="No repositories"
+            find={find}
+            onChange={setRepositoryId}
+          />
+        }
+      >
+        <Field
+          kind="code"
+          label="Path"
+          value={path()}
+          placeholder="/Users/you/code/my_app"
+          onChange={setPath}
+        />
+      </Show>
       <Field kind="text" label="Name" value={name()} onChange={setTypedName} />
       <Field
         kind="code"
