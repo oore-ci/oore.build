@@ -29,12 +29,19 @@ export function savedInstances(): Array<Instance> {
   }
 }
 
-/** Points the app at another saved Oore, or at a new one by its address. */
-export function chooseInstance(
-  target: { id: string } | { baseUrl: string },
-): void {
+/** Remembers which Oore is in use; says whether there is such an Oore. */
+function saveChoice(target: { id: string } | { baseUrl: string }): boolean {
   const before = stored()
   const instances = { ...before?.state.instances }
+  // The Oore this page is served from is in use without being saved. It
+  // is kept, so there is a way back to it.
+  const now = session().instance
+  instances[now.id] ??= {
+    id: now.id,
+    label: now.label,
+    url: now.id === 'local' ? 'local' : now.baseUrl,
+    addedAt: Date.now(),
+  }
   let id = 'id' in target ? target.id : undefined
   if ('baseUrl' in target) {
     const url = target.baseUrl.trim().replace(/\/+$/, '')
@@ -44,7 +51,7 @@ export function chooseInstance(
       instances[id] = { id, label: new URL(url).host, url, addedAt: Date.now() }
     }
   }
-  if (!id || !instances[id]) return
+  if (!id || !instances[id]) return false
   localStorage.setItem(
     INSTANCES_KEY,
     JSON.stringify({
@@ -53,7 +60,27 @@ export function chooseInstance(
       state: { ...before?.state, instances, activeInstanceId: id },
     }),
   )
-  restoreSession()
+  return true
+}
+
+/**
+ * Points the app at another saved Oore, or at a new one by its address.
+ * Says whether this browser is still signed in to it.
+ */
+export function chooseInstance(
+  target: { id: string } | { baseUrl: string },
+): boolean {
+  return saveChoice(target) && restoreSession().token !== undefined
+}
+
+/**
+ * The same choice made by someone signed in: the page is loaded afresh, so
+ * nothing of the Oore they leave stays in memory.
+ */
+export function switchInstance(
+  target: { id: string } | { baseUrl: string },
+): void {
+  if (saveChoice(target)) location.replace('/')
 }
 
 export type SignInWay = 'oidc' | 'local' | 'recovery' | 'trusted_proxy'

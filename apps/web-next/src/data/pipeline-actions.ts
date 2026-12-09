@@ -9,6 +9,7 @@ import type {
 } from '@oore/client/models'
 import {
   deletePipeline,
+  syncPipelineIosSigning,
   updatePipeline,
   updatePipelineAndroidSigning,
   updatePipelineAppStorePublish,
@@ -84,8 +85,20 @@ export function usePipelineActions(pipelineId: () => string) {
     onSuccess: changed,
   }))
   const setIos = useMutation(() => ({
-    mutationFn: (body: UpdatePipelineIosSigningRequest) =>
-      updatePipelineIosSigning({ client: client(), path: path(), body }),
+    mutationFn: async (body: UpdatePipelineIosSigningRequest) => {
+      const api = client()
+      const saved = await updatePipelineIosSigning({
+        client: api,
+        path: path(),
+        body,
+      })
+      // Signing Oore manages needs its certificate and profiles from App
+      // Store Connect before a build, and Apple's refusal belongs here.
+      if (body.enabled && body.mode === 'api') {
+        await syncPipelineIosSigning({ client: api, path: path() })
+      }
+      return saved
+    },
     onSuccess: () => refresh('Pipeline Signing', 'Projects'),
   }))
   const setAndroid = useMutation(() => ({

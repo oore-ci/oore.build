@@ -44,10 +44,38 @@ export function triggers(pipeline: Pipeline, sendsEvents: boolean): string {
   return scheduled ? `${sentence}, ${scheduled}` : sentence
 }
 
+const PLATFORMS = new Map([
+  ['android', 'Android'],
+  ['ios', 'iOS'],
+  ['macos', 'macOS'],
+  ['web', 'Web'],
+  ['linux', 'Linux'],
+  ['windows', 'Windows'],
+])
+
+/** A platform as people write it. */
+export function platformName(platform: string): string {
+  return PLATFORMS.get(platform) ?? platform
+}
+
+/**
+ * What the pipeline builds from its own settings while the repository has
+ * no file for it, such as "Android, until .oore.yaml is on main". Nothing
+ * for a pipeline that builds from a file, or that names a workflow, which
+ * only a file can define.
+ */
+export function ownBuild(pipeline: Pipeline): string | undefined {
+  const health = pipeline.health
+  if (health?.state !== 'file_missing' || pipeline.workflow) return undefined
+  const builds = listed(pipeline.execution_config.platforms.map(platformName))
+  const until = `until ${pipeline.config_path} is on ${health.branch}`
+  return builds ? `${builds}, ${until}` : `Oore's settings, ${until}`
+}
+
 /** What is wrong with the pipeline's file, or nothing when it is fine. */
 export function trouble(pipeline: Pipeline): string | undefined {
   const health = pipeline.health
-  if (!health || health.state === 'ok') return undefined
+  if (!health || health.state === 'ok' || ownBuild(pipeline)) return undefined
   const file = health.path ?? pipeline.config_path
   switch (health.state) {
     case 'file_missing':

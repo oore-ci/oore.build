@@ -48,6 +48,17 @@ export function queryHasTag(query: Pick<Query, 'queryKey'>, tags: Set<string>) {
   return params?.tags?.some((tag) => tags.has(tag)) ?? false
 }
 
+/** Whether a scoped generated query asks one of these operations. */
+export function queryAsks(
+  query: Pick<Query, 'queryKey'>,
+  operations: Set<string>,
+) {
+  // SAFETY: generated keys are `[instanceId, { _id, baseUrl, tags? }]`;
+  // other keys have no object at index 1, so `_id` reads as undefined.
+  const params = query.queryKey[1] as { _id?: string } | null | undefined
+  return params?._id !== undefined && operations.has(params._id)
+}
+
 /** Exponential reconnect delay: 1s, 2s, 4s ... capped at 30s. */
 export function reconnectDelay(attempt: number) {
   return Math.min(1_000 * 2 ** Math.max(0, attempt - 1), MAX_RECONNECT_DELAY_MS)

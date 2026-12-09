@@ -1,5 +1,7 @@
 // Asks the daemon everything "Needs you" is made of. Home lists the answer
 // and the shell puts a dot on the Home link when it is not empty.
+import type { OoreClient } from '@oore/client/client'
+import { listSigningIdentities } from '@oore/client/operations'
 import {
   getBuildInsightsOptions,
   getInboxOptions,
@@ -10,12 +12,10 @@ import {
   listRecentFeedbackOptions,
   listReleasesOptions,
   listRunnersOptions,
-  listSigningIdentitiesOptions,
 } from '@oore/client/solid-query'
-import { useQueries, useQuery } from '@tanstack/solid-query'
-import { createMemo } from 'solid-js'
+import { useQuery } from '@tanstack/solid-query'
 import { answer } from './answer'
-import { scoped, spared } from './cache'
+import { cache, scoped, spared } from './cache'
 import { client } from './client'
 import {
   agentNeeds,
@@ -41,6 +41,21 @@ import { nowSeconds } from './time'
 const INSIGHTS_DAYS = 90
 const FEEDBACK_DAYS = 2
 const HOUR = 3600
+
+const SIGNING_EVERYWHERE = 'signingEverywhere'
+
+/** One app's signing identities; an app that cannot say has none to remind of. */
+async function signingOf(api: OoreClient, projectId: string) {
+  try {
+    const answer = await listSigningIdentities({
+      client: api,
+      path: { project_id: projectId },
+    })
+    return answer.identities
+  } catch {
+    return []
+  }
+}
 
 /** What Home itself lists. "Needs you" reads the same answers. */
 export function homeQueries() {
@@ -124,29 +139,31 @@ export function useNeeds(): () => Array<Need> {
     ),
   )
   // Signing reminders look across every app, so only people who can see
-  // every app's signing get them.
-  // The list of apps is asked again often; the questions only change when
-  // an app is added or removed.
-  const appIds = createMemo(() =>
-    (seesSigning() && projects.isSuccess ? projects.data.projects : [])
-      .map((project) => project.id)
-      .join(' '),
-  )
-  const signing = useQueries(() => ({
-    queries: appIds()
-      .split(' ')
-      .filter(Boolean)
-      .map((projectId) =>
-        spared(
-          scoped(
-            listSigningIdentitiesOptions({
-              client: client(),
-              path: { project_id: projectId },
-            }),
-          ),
-        ),
-      ),
-  }))
+  // every app's signing get them. It is one question whose inputs never
+  // change: a question keyed on the list of apps starts over whenever an
+  // app is added, while its first answer is still on the way.
+  const signing = useQuery(() => {
+    const api = client()
+    const { instance, token } = session()
+    const apps = scoped(
+      listProjectsOptions({ client: api, query: { limit: 100 } }),
+    )
+    return {
+      // Shaped like a generated key, so a signing change asks it again.
+      queryKey: [instance.id, { _id: SIGNING_EVERYWHERE, tags: ['Projects'] }],
+      enabled: !!token && seesSigning(),
+      queryFn: async () => {
+        const { projects: every } = await cache.ensureQueryData({
+          queryKey: apps.queryKey,
+          queryFn: apps.queryFn,
+        })
+        const found = await Promise.all(
+          every.map((project) => signingOf(api, project.id)),
+        )
+        return found.flat()
+      },
+    }
+  })
 
   return () => {
     const now = nowSeconds()
@@ -154,9 +171,7 @@ export function useNeeds(): () => Array<Need> {
     const hour = Math.floor(now / HOUR) * HOUR
     const everyApp = answer(projects)?.projects ?? []
     const names = new Map(everyApp.map((project) => [project.id, project.name]))
-    const identities = signing.flatMap(
-      (source) => answer(source)?.identities ?? [],
-    )
+    const identities = answer(signing, seesSigning()) ?? []
     return ranked([
       ...(answer(runners, seesRunners())?.online_total === 0
         ? [noRunnerNeed()]

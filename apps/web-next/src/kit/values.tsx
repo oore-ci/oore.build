@@ -1,5 +1,6 @@
 // Kit: values. What may sit inside a row or a cell besides plain text.
 import type { JSX } from '@solidjs/web'
+import { createEffect, createSignal, Show } from 'solid-js'
 import { Button } from './button'
 import { useOverlays } from './overlays'
 
@@ -29,5 +30,51 @@ export function Copy(props: { value: string; label: string }) {
         Copy
       </Button>
     </span>
+  )
+}
+
+interface Drawn {
+  size: number
+  path: string
+}
+
+/** The dark squares of a code as one path, one unit a square. */
+async function draw(value: string): Promise<Drawn> {
+  // Only pages that show a code pay for drawing one.
+  const { encode } = await import('uqr')
+  const { data, size } = encode(value, { border: 2, ecc: 'M' })
+  const path = data
+    .flatMap((row, y) =>
+      row.flatMap((dark, x) => (dark ? [`M${x} ${y}h1v1h-1z`] : [])),
+    )
+    .join('')
+  return { size, path }
+}
+
+/**
+ * A code a phone's camera opens. Dark on white whatever the theme, which
+ * is what cameras read best.
+ */
+export function Qr(props: { value: string; label: string }) {
+  const [drawn, setDrawn] = createSignal<Drawn>()
+  createEffect(
+    () => props.value,
+    (value) => {
+      void draw(value).then(setDrawn)
+    },
+  )
+  return (
+    <Show when={drawn()}>
+      {(code) => (
+        <svg
+          class="qr"
+          role="img"
+          aria-label={props.label}
+          viewBox={`0 0 ${code().size} ${code().size}`}
+        >
+          <path d={code().path} />
+        </svg>
+      )}
+    </Show>
   )
 }
