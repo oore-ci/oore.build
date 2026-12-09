@@ -22,7 +22,7 @@ use crate::extractors::AuthUser;
 use crate::project_rbac::{
     ProjectPermission, require_project_permission, resolve_effective_project_role,
 };
-use crate::util::api_err;
+use crate::util::{api_err, log_api_err, map_store_error};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -214,14 +214,11 @@ async fn response_bytes(
         ));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|e| {
-        error!(error = %e, "failed to read source provider response");
-        api_err(
-            StatusCode::BAD_GATEWAY,
-            "source_api_error",
-            "Failed to read the source provider response",
-        )
-    })? {
+    while let Some(chunk) = response.chunk().await.map_err(log_api_err(
+        StatusCode::BAD_GATEWAY,
+        "source_api_error",
+        "Failed to read the source provider response",
+    ))? {
         if bytes.len() + chunk.len() > max_bytes {
             return Err(api_err(
                 StatusCode::BAD_GATEWAY,
@@ -281,14 +278,11 @@ fn gitlab_api_url(
 }
 
 fn source_client() -> Result<&'static reqwest::Client, (StatusCode, Json<ApiError>)> {
-    crate::integrations::scm_http_client().map_err(|e| {
-        error!(error = %e, "failed to build workflow discovery client");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "http_client_error",
-            "Failed to create the source provider client",
-        )
-    })
+    crate::integrations::scm_http_client().map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "http_client_error",
+        "Failed to create the source provider client",
+    ))
 }
 
 async fn gitlab_request(
@@ -303,14 +297,11 @@ async fn gitlab_request(
     } else {
         request.header("PRIVATE-TOKEN", token)
     };
-    request.send().await.map_err(|e| {
-        error!(error = %e, "GitLab workflow discovery request failed");
-        api_err(
-            StatusCode::BAD_GATEWAY,
-            "source_api_error",
-            "Failed to communicate with GitLab",
-        )
-    })
+    request.send().await.map_err(log_api_err(
+        StatusCode::BAD_GATEWAY,
+        "source_api_error",
+        "Failed to communicate with GitLab",
+    ))
 }
 
 async fn gitlab_token(
@@ -325,14 +316,7 @@ async fn gitlab_token(
     .bind(&source.integration_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to load GitLab workflow discovery credentials");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load source credentials",
-        )
-    })?;
+    .map_err(map_store_error("Failed to load source credentials"))?;
     let token = crypto::decrypt(
         encrypted_token.as_deref().ok_or_else(|| {
             api_err(
@@ -343,14 +327,11 @@ async fn gitlab_token(
         })?,
         encryption_key,
     )
-    .map_err(|e| {
-        error!(error = %e, "failed to decrypt GitLab workflow discovery credentials");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "encryption_error",
-            "Failed to decrypt source credentials",
-        )
-    })?;
+    .map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "encryption_error",
+        "Failed to decrypt source credentials",
+    ))?;
     Ok(token)
 }
 
@@ -440,14 +421,11 @@ async fn discover_gitlab(
             kind: String,
         }
         let body = response_bytes(tree_response, MAX_DIRECTORY_RESPONSE_BYTES).await?;
-        let entries = serde_json::from_slice::<Vec<TreeEntry>>(&body).map_err(|e| {
-            error!(error = %e, "failed to parse GitLab repository tree");
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "source_parse_error",
-                "Failed to parse the GitLab repository tree",
-            )
-        })?;
+        let entries = serde_json::from_slice::<Vec<TreeEntry>>(&body).map_err(log_api_err(
+            StatusCode::BAD_GATEWAY,
+            "source_parse_error",
+            "Failed to parse the GitLab repository tree",
+        ))?;
         directory_config_paths(
             entries
                 .iter()
@@ -519,14 +497,11 @@ async fn github_get(
         .header("User-Agent", "oore-ci")
         .send()
         .await
-        .map_err(|e| {
-            error!(error = %e, "GitHub workflow discovery request failed");
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "source_api_error",
-                "Failed to communicate with GitHub",
-            )
-        })
+        .map_err(log_api_err(
+            StatusCode::BAD_GATEWAY,
+            "source_api_error",
+            "Failed to communicate with GitHub",
+        ))
 }
 
 fn github_contents_url(full_name: &str, path: &str, reference: &str) -> url::Url {
@@ -599,14 +574,11 @@ async fn discover_github(
             kind: String,
         }
         let body = response_bytes(tree_response, MAX_DIRECTORY_RESPONSE_BYTES).await?;
-        let entries = serde_json::from_slice::<Vec<ContentEntry>>(&body).map_err(|e| {
-            error!(error = %e, "failed to parse GitHub repository contents");
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "source_parse_error",
-                "Failed to parse the GitHub repository contents",
-            )
-        })?;
+        let entries = serde_json::from_slice::<Vec<ContentEntry>>(&body).map_err(log_api_err(
+            StatusCode::BAD_GATEWAY,
+            "source_parse_error",
+            "Failed to parse the GitHub repository contents",
+        ))?;
         let mut relative = entries
             .iter()
             .filter(|entry| entry.kind == "file")
@@ -713,14 +685,11 @@ async fn discover_local(
                 &format!("{reference}^{{commit}}"),
             ])
             .output()
-            .map_err(|e| {
-                error!(error = %e, "failed to resolve local workflow discovery ref");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "git_error",
-                    "Failed to inspect the local repository",
-                )
-            })?;
+            .map_err(log_api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "git_error",
+                "Failed to inspect the local repository",
+            ))?;
         if !commit_output.status.success() {
             return Err(api_err(
                 StatusCode::BAD_REQUEST,
@@ -776,14 +745,11 @@ async fn discover_local(
             let size = Command::new("git")
                 .args(["-C", repo_path.as_str(), "cat-file", "-s", &object])
                 .output()
-                .map_err(|e| {
-                    error!(error = %e, "failed to inspect local workflow file");
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "git_error",
-                        "Failed to inspect the local repository",
-                    )
-                })?;
+                .map_err(log_api_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "git_error",
+                    "Failed to inspect the local repository",
+                ))?;
             if !size.status.success() {
                 continue;
             }
@@ -827,14 +793,11 @@ async fn discover_local(
         Ok((workflows, truncated))
     })
     .await
-    .map_err(|e| {
-        error!(error = %e, "local workflow discovery task failed");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "git_error",
-            "Failed to inspect the local repository",
-        )
-    })?
+    .map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "git_error",
+        "Failed to inspect the local repository",
+    ))?
 }
 
 pub(crate) async fn load_project_source(
@@ -1010,14 +973,11 @@ async fn read_repository_file(
                 read_limited_stdout(cat, MAX_WORKFLOW_BYTES)
             })
             .await
-            .map_err(|e| {
-                error!(error = %e, "local repository file task failed");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "git_error",
-                    "Failed to inspect the local repository",
-                )
-            })?
+            .map_err(log_api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "git_error",
+                "Failed to inspect the local repository",
+            ))?
             .map_err(|_| {
                 api_err(
                     StatusCode::PAYLOAD_TOO_LARGE,

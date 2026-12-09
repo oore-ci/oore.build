@@ -13,11 +13,11 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use oore_contract::{ApiError, CreateProjectRequest, CreateProjectResponse, RuntimeMode};
-use tracing::{error, warn};
+use tracing::warn;
 
 use crate::AppState;
 use crate::extractors::AuthUser;
-use crate::util::{api_err, resolve_oored_data_dir};
+use crate::util::{api_err, map_store_error, resolve_oored_data_dir};
 
 /// `flutter create` without `pub get` takes seconds; a first run of a new
 /// Flutter install can take longer while it sets itself up.
@@ -118,14 +118,7 @@ pub async fn create_sample_project(
     auth.require_admin_or_above()?;
     let mode = crate::instance_settings::load_runtime_mode(&state.db)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load runtime mode");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to determine runtime mode",
-            )
-        })?;
+        .map_err(map_store_error("Failed to determine runtime mode"))?;
     if mode != RuntimeMode::Local {
         return Err(api_err(
             StatusCode::FORBIDDEN,

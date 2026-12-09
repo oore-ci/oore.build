@@ -495,8 +495,7 @@ mod tests {
     }
 
     async fn seeded_pool() -> SqlitePool {
-        let pool = crate::store::test_db::pool().await;
-        for statement in [
+        crate::store::test_db::pool_with_sql(&[
             "INSERT INTO users (id, email, oidc_subject, created_at, updated_at) \
              VALUES ('u1', 'dev@example.com', 'sub', 0, 0)",
             "INSERT INTO projects (id, name, default_branch, created_by, created_at, updated_at) \
@@ -508,10 +507,8 @@ mod tests {
             "INSERT INTO integration_webhooks (id, integration_id, provider_delivery_id, event_type, payload, received_at) \
              VALUES ('w1', 'i1', 'd1', 'pull_request', \
                  '{\"pull_request\":{\"base\":{\"ref\":\"develop\"}}}', 0)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
-        pool
+        ])
+        .await
     }
 
     struct Seed<'a> {

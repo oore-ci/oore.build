@@ -10,11 +10,10 @@ use axum::http::StatusCode;
 use oore_contract::{ApiError, BuildTrendsResponse, FlakyTest, SlowerStep, StepResult};
 use serde::Deserialize;
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
-use tracing::error;
 
 use crate::AppState;
 use crate::extractors::AuthUser;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -70,14 +69,7 @@ pub async fn get_build_trends(
     load_build_trends(&state.db, member, days, now_unix())
         .await
         .map(Json)
-        .map_err(|e| {
-            error!(error = %e, "Failed to load build trends");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load build trends",
-            )
-        })
+        .map_err(map_store_error("Failed to load build trends"))
 }
 
 pub(crate) async fn load_build_trends(
@@ -275,8 +267,7 @@ mod tests {
     const NOW: i64 = 1_760_000_000;
 
     async fn pool() -> SqlitePool {
-        let pool = crate::store::test_db::pool().await;
-        for statement in [
+        crate::store::test_db::pool_with_sql(&[
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u1', 'lead@example.com', 'sub', 'owner', 0, 0)",
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
@@ -285,10 +276,8 @@ mod tests {
              VALUES ('p1', 'Shop', 'u1', 0, 0)",
             "INSERT INTO pipelines (id, project_id, name, created_at, updated_at) \
              VALUES ('pl1', 'p1', 'android', 0, 0)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
-        pool
+        ])
+        .await
     }
 
     async fn build(pool: &SqlitePool, number: i64, sha: &str, status: &str, ago: i64, steps: &str) {

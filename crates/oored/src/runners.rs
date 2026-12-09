@@ -26,7 +26,7 @@ use crate::incidents::{self, IncidentInput};
 use crate::rbac::check_permission;
 use crate::store::write_audit_log;
 use crate::token::{generate_token, hash_token};
-use crate::util::{api_err, extract_bearer, now_unix};
+use crate::util::{api_err, extract_bearer, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -132,14 +132,7 @@ impl FromRequestParts<Arc<AppState>> for RunnerAuth {
                 .bind(&token_hash)
                 .fetch_optional(pool)
                 .await
-                .map_err(|e| {
-                    error!(error = %e, "failed to look up runner by token");
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "store_error",
-                        "Failed to authenticate runner",
-                    )
-                })?
+                .map_err(map_store_error("Failed to authenticate runner"))?
                 .ok_or_else(|| {
                     api_err(
                         StatusCode::UNAUTHORIZED,
@@ -248,10 +241,7 @@ pub async fn register_runner(
     .bind(now)
     .execute(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to insert runner");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to register runner")
-    })?;
+    .map_err(map_store_error("Failed to register runner"))?;
 
     let details = serde_json::json!({
         "runner_id": runner_id,
@@ -588,14 +578,10 @@ pub(crate) async fn claim_eligible_direct_runner_build(
     actor: &str,
     signing_token_hash: &str,
 ) -> Result<bool, (StatusCode, Json<ApiError>)> {
-    let mut tx = pool.begin().await.map_err(|e| {
-        error!(error = %e, "failed to start runner claim transaction");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to claim build",
-        )
-    })?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(map_store_error("Failed to claim build"))?;
     let now = now_unix();
     let result = sqlx::query(concat!(
         "UPDATE builds SET status = 'scheduled', updated_at = ?1 \
@@ -741,14 +727,7 @@ async fn fail_credential_blocked_builds(
     )
     .fetch_all(pool)
     .await
-    .map_err(|error| {
-        error!(%error, "failed to run source credential build preflight");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to check source credentials",
-        )
-    })?;
+    .map_err(map_store_error("Failed to check source credentials"))?;
 
     for row in blocked {
         let build_id: String = row.get("id");
@@ -974,14 +953,9 @@ pub async fn claim_job(
 
     fail_credential_blocked_builds(pool).await?;
 
-    let build_row = next_eligible_build(pool, &runner_id).await.map_err(|e| {
-        error!(error = %e, "failed to query queued builds");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to query builds",
-        )
-    })?;
+    let build_row = next_eligible_build(pool, &runner_id)
+        .await
+        .map_err(map_store_error("Failed to query builds"))?;
 
     let build_row = match build_row {
         Some(row) => row,
@@ -1128,14 +1102,7 @@ pub async fn update_job_status(
         .bind(&job_id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to fetch build");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch build",
-            )
-        })?
+        .map_err(map_store_error("Failed to fetch build"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
 
     let build_runner_id: Option<String> = build_row.get("runner_id");
@@ -1342,14 +1309,7 @@ pub async fn get_job_status(
         .bind(&job_id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to fetch build status");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch build",
-            )
-        })?
+        .map_err(map_store_error("Failed to fetch build"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
 
     let build_runner_id: Option<String> = row.get("runner_id");
@@ -1438,26 +1398,12 @@ pub async fn list_runners(
         .build_query_scalar()
         .fetch_one(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to count runners");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to list runners",
-            )
-        })?;
+        .map_err(map_store_error("Failed to list runners"))?;
     let online_total: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM runners WHERE status IN ('online', 'busy')")
             .fetch_one(pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to count online runners");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to list runners",
-                )
-            })?;
+            .map_err(map_store_error("Failed to list runners"))?;
 
     let mut query = QueryBuilder::<Sqlite>::new("SELECT * FROM runners");
     if let Some(search) = search {
@@ -1475,14 +1421,11 @@ pub async fn list_runners(
         .push(" OFFSET ")
         .push_bind(offset);
 
-    let rows = query.build().fetch_all(pool).await.map_err(|e| {
-        error!(error = %e, "failed to list runners");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to list runners",
-        )
-    })?;
+    let rows = query
+        .build()
+        .fetch_all(pool)
+        .await
+        .map_err(map_store_error("Failed to list runners"))?;
 
     let runners = rows.iter().map(row_to_runner).collect();
 
@@ -1501,14 +1444,7 @@ pub async fn list_runners(
     )
     .fetch_one(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to count queued builds");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to list runners",
-        )
-    })?;
+    .map_err(map_store_error("Failed to list runners"))?;
 
     Ok(Json(ListRunnersResponse {
         runners,
@@ -1919,8 +1855,7 @@ mod tests {
     const GIB: u64 = 1024 * 1024 * 1024;
 
     async fn pool() -> sqlx::SqlitePool {
-        let pool = crate::store::test_db::pool().await;
-        for statement in [
+        crate::store::test_db::pool_with_sql(&[
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u1', 'owner@example.com', 'sub', 'owner', 0, 0)",
             "INSERT INTO integrations (id, provider, auth_mode, created_by, created_at, updated_at) \
@@ -1932,10 +1867,8 @@ mod tests {
             "INSERT INTO projects (id, name, created_by, repository_id, created_at, updated_at) \
              VALUES ('p1', 'App', 'u1', 'repo1', 0, 0)",
             "INSERT INTO pipelines (id, project_id, name, created_at, updated_at) VALUES ('pl1', 'p1', 'main', 0, 0)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
-        pool
+        ])
+        .await
     }
 
     async fn insert_runner(pool: &sqlx::SqlitePool, id: &str, os: &str) {
@@ -2308,14 +2241,11 @@ mod tests {
 
     #[tokio::test]
     async fn purge_request_clears_only_once_the_runner_caught_up() {
-        let pool = crate::store::test_db::pool().await;
-        sqlx::query(
+        let pool = crate::store::test_db::pool_with_sql(&[
             "INSERT INTO runners (id, name, token_hash, status, capabilities, created_at, updated_at, cache_purge_requested_at) \
              VALUES ('r1', 'Mac Studio', 'hash', 'online', '{}', 0, 0, 100)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        ])
+        .await;
 
         assert_eq!(
             settle_cache_purge_request(&pool, "r1", None).await.unwrap(),

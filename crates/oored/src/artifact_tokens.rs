@@ -25,7 +25,7 @@ use crate::project_rbac::{
 };
 use crate::store::write_audit_log;
 use crate::token::{generate_token, hash_token};
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, log_api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -66,14 +66,7 @@ async fn load_artifact_access(
     .bind(artifact_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to fetch artifact project");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to fetch artifact",
-        )
-    })?
+    .map_err(map_store_error("Failed to fetch artifact"))?
     .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Artifact not found"))?;
 
     Ok((row.get("expires_at"), row.get("project_id")))
@@ -245,14 +238,11 @@ pub async fn create_scoped_token_handler(
     let (id, token, prefix, expires_at) =
         create_download_token(&pool, &artifact_id, &auth.0.user_id, ttl, req.single_use)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to create scoped download token");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "db_error",
-                    "Failed to create download token",
-                )
-            })?;
+            .map_err(log_api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "db_error",
+                "Failed to create download token",
+            ))?;
 
     // Build the download URL
     let public_url = state.public_url.read().await.clone();
@@ -319,14 +309,11 @@ pub async fn list_scoped_tokens_handler(
     .bind(&artifact_id)
     .fetch_all(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to list scoped download tokens");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "db_error",
-            "Failed to list download tokens",
-        )
-    })?;
+    .map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "db_error",
+        "Failed to list download tokens",
+    ))?;
 
     let tokens: Vec<ArtifactDownloadTokenSummary> = rows
         .iter()
@@ -376,14 +363,11 @@ pub async fn revoke_scoped_token_handler(
     .bind(&token_id)
     .fetch_optional(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to query download token");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "db_error",
-            "Failed to query download token",
-        )
-    })?;
+    .map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "db_error",
+        "Failed to query download token",
+    ))?;
 
     let row = row.ok_or_else(|| {
         api_err(
@@ -418,14 +402,11 @@ pub async fn revoke_scoped_token_handler(
         .bind(&token_id)
         .execute(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to revoke download token");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "db_error",
-                "Failed to revoke download token",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "db_error",
+            "Failed to revoke download token",
+        ))?;
 
     // Audit log
     let _ = write_audit_log(
@@ -456,14 +437,11 @@ pub async fn download_via_scoped_token(
 
     let validated = validate_download_token(&pool, &token)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to validate scoped download token");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "db_error",
-                "Failed to validate download token",
-            )
-        })?
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "db_error",
+            "Failed to validate download token",
+        ))?
         .ok_or_else(|| {
             api_err(
                 StatusCode::UNAUTHORIZED,
@@ -477,14 +455,7 @@ pub async fn download_via_scoped_token(
         .bind(&validated.artifact_id)
         .fetch_optional(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to check artifact expiry");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to check artifact",
-            )
-        })?;
+        .map_err(map_store_error("Failed to check artifact"))?;
 
     if let Some(row) = &artifact_expires {
         let expires_at: Option<i64> = row.get("expires_at");
@@ -514,26 +485,16 @@ pub async fn download_via_scoped_token(
     let network_settings =
         crate::instance_settings::load_effective_external_access_network_settings(&pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to load artifact delivery settings");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to load artifact delivery settings",
-                )
-            })?;
+            .map_err(map_store_error("Failed to load artifact delivery settings"))?;
     let storage = state.storage.read().await.clone();
     let warpgate_ticket = if validated.artifact_type == "ipa" {
         crate::instance_settings::load_warpgate_install_ticket(&pool, &state.encryption_key)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to load Warpgate install ticket");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "warpgate_ticket_error",
-                    "Failed to load Warpgate install configuration",
-                )
-            })?
+            .map_err(log_api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "warpgate_ticket_error",
+                "Failed to load Warpgate install configuration",
+            ))?
     } else {
         None
     };
@@ -553,14 +514,11 @@ pub async fn download_via_scoped_token(
                 .map(|ticket| ("warpgate-ticket", ticket)),
         )
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to generate download URL for scoped token");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "storage_error",
-                "Failed to generate download URL",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "storage_error",
+            "Failed to generate download URL",
+        ))?;
 
     if let Some(url) = download_url {
         // For S3/R2 presigned URLs, redirect

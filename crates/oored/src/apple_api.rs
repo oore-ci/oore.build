@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{error, warn};
 use uuid::Uuid;
 
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, log_api_err, now_unix};
 
 const DEFAULT_APP_STORE_CONNECT_API_BASE: &str = "https://api.appstoreconnect.apple.com";
 
@@ -167,23 +167,17 @@ pub(crate) fn generate_app_store_connect_jwt(
     let mut header = Header::new(Algorithm::ES256);
     header.kid = Some(creds.key_id.clone());
 
-    let key = EncodingKey::from_ec_pem(creds.private_key_pem.as_bytes()).map_err(|e| {
-        error!(error = %e, "failed to parse App Store Connect private key");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "key_error",
-            "Invalid App Store Connect API private key",
-        )
-    })?;
+    let key = EncodingKey::from_ec_pem(creds.private_key_pem.as_bytes()).map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "key_error",
+        "Invalid App Store Connect API private key",
+    ))?;
 
-    jsonwebtoken::encode(&header, &claims, &key).map_err(|e| {
-        error!(error = %e, "failed to generate App Store Connect JWT");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "jwt_error",
-            "Failed to generate App Store Connect token",
-        )
-    })
+    jsonwebtoken::encode(&header, &claims, &key).map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "jwt_error",
+        "Failed to generate App Store Connect token",
+    ))
 }
 
 pub(crate) fn parse_apple_error(body: &str) -> String {
@@ -346,14 +340,11 @@ pub async fn list_devices(
         .bearer_auth(jwt)
         .send()
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to call App Store Connect devices API");
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "apple_api_error",
-                "Failed to list devices from Apple",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::BAD_GATEWAY,
+            "apple_api_error",
+            "Failed to list devices from Apple",
+        ))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -361,14 +352,11 @@ pub async fn list_devices(
         return Err(map_upstream_error("Apple device list", status, &body));
     }
 
-    let payload: AppleApiListResponse<AppleDeviceData> = resp.json().await.map_err(|e| {
-        error!(error = %e, "failed to parse App Store Connect device list response");
-        api_err(
-            StatusCode::BAD_GATEWAY,
-            "apple_api_error",
-            "Invalid response from Apple device list",
-        )
-    })?;
+    let payload: AppleApiListResponse<AppleDeviceData> = resp.json().await.map_err(log_api_err(
+        StatusCode::BAD_GATEWAY,
+        "apple_api_error",
+        "Invalid response from Apple device list",
+    ))?;
 
     Ok(payload.data.into_iter().map(to_device_record).collect())
 }
@@ -407,14 +395,11 @@ pub async fn register_device(
         .json(&body)
         .send()
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to call App Store Connect register device API");
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "apple_api_error",
-                "Failed to register device with Apple",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::BAD_GATEWAY,
+            "apple_api_error",
+            "Failed to register device with Apple",
+        ))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -426,14 +411,11 @@ pub async fn register_device(
         ));
     }
 
-    let payload: AppleApiDataResponse<AppleDeviceData> = resp.json().await.map_err(|e| {
-        error!(error = %e, "failed to parse App Store Connect register device response");
-        api_err(
-            StatusCode::BAD_GATEWAY,
-            "apple_api_error",
-            "Invalid response from Apple device registration",
-        )
-    })?;
+    let payload: AppleApiDataResponse<AppleDeviceData> = resp.json().await.map_err(log_api_err(
+        StatusCode::BAD_GATEWAY,
+        "apple_api_error",
+        "Invalid response from Apple device registration",
+    ))?;
 
     Ok(to_device_record(payload.data))
 }
@@ -457,14 +439,11 @@ pub async fn list_bundle_ids(
         req = req.query(&[("filter[identifier]", bundle_identifiers.join(","))]);
     }
 
-    let resp = req.send().await.map_err(|e| {
-        error!(error = %e, "failed to call App Store Connect bundleIds API");
-        api_err(
-            StatusCode::BAD_GATEWAY,
-            "apple_api_error",
-            "Failed to list bundle identifiers from Apple",
-        )
-    })?;
+    let resp = req.send().await.map_err(log_api_err(
+        StatusCode::BAD_GATEWAY,
+        "apple_api_error",
+        "Failed to list bundle identifiers from Apple",
+    ))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -476,14 +455,12 @@ pub async fn list_bundle_ids(
         ));
     }
 
-    let payload: AppleApiListResponse<AppleBundleIdData> = resp.json().await.map_err(|e| {
-        error!(error = %e, "failed to parse App Store Connect bundleIds response");
-        api_err(
+    let payload: AppleApiListResponse<AppleBundleIdData> =
+        resp.json().await.map_err(log_api_err(
             StatusCode::BAD_GATEWAY,
             "apple_api_error",
             "Invalid response from Apple bundle identifier lookup",
-        )
-    })?;
+        ))?;
 
     Ok(payload.data.into_iter().map(to_bundle_id_record).collect())
 }
@@ -507,14 +484,11 @@ pub async fn list_distribution_certificates(
         .bearer_auth(jwt)
         .send()
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to call App Store Connect certificates API");
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "apple_api_error",
-                "Failed to list certificates from Apple",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::BAD_GATEWAY,
+            "apple_api_error",
+            "Failed to list certificates from Apple",
+        ))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -522,14 +496,12 @@ pub async fn list_distribution_certificates(
         return Err(map_upstream_error("Apple certificate list", status, &body));
     }
 
-    let payload: AppleApiListResponse<AppleCertificateData> = resp.json().await.map_err(|e| {
-        error!(error = %e, "failed to parse App Store Connect certificates response");
-        api_err(
+    let payload: AppleApiListResponse<AppleCertificateData> =
+        resp.json().await.map_err(log_api_err(
             StatusCode::BAD_GATEWAY,
             "apple_api_error",
             "Invalid response from Apple certificate list",
-        )
-    })?;
+        ))?;
 
     Ok(payload
         .data
@@ -690,14 +662,11 @@ pub async fn create_profile(
         .json(&body)
         .send()
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to call App Store Connect create profile API");
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "apple_api_error",
-                "Failed to create iOS provisioning profile",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::BAD_GATEWAY,
+            "apple_api_error",
+            "Failed to create iOS provisioning profile",
+        ))?;
 
     let resp_status = resp.status();
     if resp_status == reqwest::StatusCode::CONFLICT {
@@ -723,14 +692,11 @@ pub async fn create_profile(
             .json(&body)
             .send()
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to retry App Store Connect create profile API");
-                api_err(
-                    StatusCode::BAD_GATEWAY,
-                    "apple_api_error",
-                    "Failed to create iOS provisioning profile on retry",
-                )
-            })?;
+            .map_err(log_api_err(
+                StatusCode::BAD_GATEWAY,
+                "apple_api_error",
+                "Failed to create iOS provisioning profile on retry",
+            ))?;
         if !retry_resp.status().is_success() {
             let retry_status = retry_resp.status();
             let retry_body = retry_resp.text().await.unwrap_or_default();
@@ -741,14 +707,11 @@ pub async fn create_profile(
             ));
         }
         let payload: AppleApiDataResponse<AppleProfileData> =
-            retry_resp.json().await.map_err(|e| {
-                error!(error = %e, "failed to parse App Store Connect profile creation retry response");
-                api_err(
-                    StatusCode::BAD_GATEWAY,
-                    "apple_api_error",
-                    "Invalid response from Apple profile creation retry",
-                )
-            })?;
+            retry_resp.json().await.map_err(log_api_err(
+                StatusCode::BAD_GATEWAY,
+                "apple_api_error",
+                "Invalid response from Apple profile creation retry",
+            ))?;
         return Ok(to_profile_record(payload.data));
     }
 
@@ -761,14 +724,12 @@ pub async fn create_profile(
         ));
     }
 
-    let payload: AppleApiDataResponse<AppleProfileData> = resp.json().await.map_err(|e| {
-        error!(error = %e, "failed to parse App Store Connect profile creation response");
-        api_err(
+    let payload: AppleApiDataResponse<AppleProfileData> =
+        resp.json().await.map_err(log_api_err(
             StatusCode::BAD_GATEWAY,
             "apple_api_error",
             "Invalid response from Apple profile creation",
-        )
-    })?;
+        ))?;
 
     Ok(to_profile_record(payload.data))
 }

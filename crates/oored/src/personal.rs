@@ -27,7 +27,7 @@ use crate::extractors::AuthUser;
 use crate::project_rbac::{
     ProjectPermission, require_project_permission, resolve_effective_project_role,
 };
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, html_escape, map_store_error, median_upper as median, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -40,7 +40,7 @@ const EMAIL_MAX_ATTEMPTS: i64 = 5;
 /// The digest goes out on Monday from this hour (UTC).
 const DIGEST_HOUR_UTC: i64 = 8;
 
-use crate::util::map_store_error as store_error;
+use map_store_error as store_error;
 
 fn is_admin(role: &str) -> bool {
     role == "owner" || role == "admin"
@@ -568,14 +568,6 @@ pub async fn get_inbox(
 
 // ── Weekly digest ───────────────────────────────────────────────
 
-fn median(values: &mut [i64]) -> Option<i64> {
-    if values.is_empty() {
-        return None;
-    }
-    values.sort_unstable();
-    Some(values[values.len() / 2])
-}
-
 /// The last 7 days of the apps this person pinned, or every app they can
 /// see when they pinned none.
 pub async fn digest_for(
@@ -695,14 +687,6 @@ pub async fn digest_for(
         apps,
         expiring,
     })
-}
-
-pub(crate) fn html_escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 fn minutes(seconds: i64) -> String {

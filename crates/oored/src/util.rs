@@ -63,9 +63,95 @@ pub fn store_error(context: &str, error: impl std::fmt::Display) -> ApiFailure {
     api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", context)
 }
 
+/// Logs an error and returns an [`ApiFailure`] with the given status, code, and static message.
+pub fn log_api_err<E: std::fmt::Display>(
+    status: StatusCode,
+    code: &'static str,
+    message: &'static str,
+) -> impl FnOnce(E) -> ApiFailure {
+    move |error| {
+        tracing::error!(error = %error, "{message}");
+        api_err(status, code, message)
+    }
+}
+
 /// Closure form of [`store_error`] for `.map_err(map_store_error("..."))`.
-pub fn map_store_error(message: &'static str) -> impl FnOnce(sqlx::Error) -> ApiFailure {
+pub fn map_store_error<E: std::fmt::Display>(
+    message: &'static str,
+) -> impl FnOnce(E) -> ApiFailure {
     move |error| store_error(message, error)
+}
+
+/// Constant-time byte comparison.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter()
+        .zip(b.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
+}
+
+/// Trims an optional string and turns empty/whitespace-only values into `None`.
+pub fn trim_opt(value: Option<String>) -> Option<String> {
+    value.and_then(|raw| {
+        let trimmed = raw.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    })
+}
+
+/// Escapes HTML special characters (`&`, `<`, `>`, `"`, `'`).
+pub fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+/// Collapses control characters/whitespace and truncates to `max` Unicode scalar values.
+pub fn clean_text(raw: &str, max: usize) -> String {
+    raw.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max)
+        .collect()
+}
+
+/// Upper-median of an integer slice (used by queue and digest summaries).
+pub fn median_upper(values: &mut [i64]) -> Option<i64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_unstable();
+    Some(values[values.len() / 2])
+}
+
+/// Canonical OIDC-style subject identifier for a local user account.
+pub fn local_subject_for_email(email: &str) -> String {
+    format!("local::{}", email.trim().to_lowercase())
+}
+
+/// Canonical subject identifier for a trusted-proxy user account.
+pub fn trusted_proxy_subject_for_email(email: &str) -> String {
+    format!("trusted-proxy::{}", email.trim().to_lowercase())
+}
+
+/// Returns whether a pipeline row with `pipeline_id` exists.
+pub async fn pipeline_exists(
+    pool: &sqlx::SqlitePool,
+    pipeline_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let exists: Option<String> = sqlx::query_scalar("SELECT id FROM pipelines WHERE id = ?1")
+        .bind(pipeline_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(exists.is_some())
 }
 
 /// Whether a write failed on a UNIQUE constraint, as when a concurrent request

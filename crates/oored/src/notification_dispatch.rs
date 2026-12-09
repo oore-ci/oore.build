@@ -25,7 +25,7 @@ use crate::instance_settings::load_effective_external_access_network_settings;
 use crate::scheduler::{
     BuildStateEvent, ReleaseEvent, ReleaseEventKind, RunnerStateEvent, Scheduler,
 };
-use crate::util::now_unix;
+use crate::util::{html_escape, now_unix};
 
 /// Terminal build statuses that trigger notifications.
 const TERMINAL_STATUSES: &[&str] = &["succeeded", "failed", "canceled", "timed_out", "expired"];
@@ -2330,15 +2330,6 @@ fn test_email_html() -> String {
     )
 }
 
-/// Escape HTML special characters to prevent injection in email templates.
-fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#x27;")
-}
-
 fn build_email_html(payload: &serde_json::Value) -> (String, String) {
     let project_name = html_escape(
         payload["project_name"]
@@ -3043,17 +3034,15 @@ mod tests {
     }
 
     async fn channel_pool(channels: &[(&str, String)], key: &[u8]) -> SqlitePool {
-        let pool = crate::store::test_db::pool().await;
-        for statement in [
+        let pool = crate::store::test_db::pool_with_sql(&[
             "INSERT INTO users (id, email, oidc_subject, created_at, updated_at) \
              VALUES ('u1', 'dev@example.com', 'sub', 0, 0)",
             "INSERT INTO projects (id, name, created_by, created_at, updated_at) \
              VALUES ('p1', 'Kite', 'u1', 0, 0)",
             "INSERT INTO pipelines (id, project_id, name, created_at, updated_at) \
              VALUES ('pl1', 'p1', 'Android', 0, 0)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
+        ])
+        .await;
         for (id, url) in channels {
             sqlx::query(
                 "INSERT INTO notification_channels \

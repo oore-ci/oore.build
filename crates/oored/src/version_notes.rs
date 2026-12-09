@@ -27,7 +27,7 @@ use oore_contract::{
     VersionReleaseNotes,
 };
 use sqlx::{Row, SqlitePool};
-use tracing::{error, warn};
+use tracing::warn;
 
 use crate::AppState;
 use crate::extractors::AuthUser;
@@ -35,7 +35,7 @@ use crate::integrations::CommitSummary;
 use crate::project_rbac::{ProjectPermission, require_project_permission};
 use crate::releases::project_role;
 use crate::store::write_audit_log;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, map_store_error as store_err, now_unix};
 
 type ApiFailure = (StatusCode, Json<ApiError>);
 type ApiResult<T> = Result<Json<T>, ApiFailure>;
@@ -44,13 +44,6 @@ type ApiResult<T> = Result<Json<T>, ApiFailure>;
 pub(crate) const MAX_NOTES_CHARS: usize = 4000;
 const MAX_LOCALES: usize = 50;
 const DEFAULT_LOCALE: &str = "en-US";
-
-fn store_err(message: &'static str) -> impl FnOnce(sqlx::Error) -> ApiFailure {
-    move |e| {
-        error!(error = %e, "{message}");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
-    }
-}
 
 const SELECT: &str = "SELECT n.project_id, n.version_name, n.text, n.locales, n.source, \
      n.source_path, n.drafted_since, n.updated_at, u.email AS updated_by \
@@ -912,8 +905,7 @@ mod tests {
     }
 
     async fn pool() -> SqlitePool {
-        let pool = crate::store::test_db::pool().await;
-        for statement in [
+        crate::store::test_db::pool_with_sql(&[
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u1', 'owner@example.com', 'sub', 'owner', 0, 0)",
             "INSERT INTO projects (id, name, created_by, created_at, updated_at) \
@@ -923,10 +915,8 @@ mod tests {
             "INSERT INTO builds (id, project_id, pipeline_id, build_number, status, trigger_type, \
              version_name, queued_at, created_at, updated_at) \
              VALUES ('b1', 'p1', 'pl1', 1, 'succeeded', 'manual', '2.5.1', 0, 0, 0)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
-        pool
+        ])
+        .await
     }
 
     fn notes(text: &str, source: ReleaseNotesSource) -> Upsert<'_> {

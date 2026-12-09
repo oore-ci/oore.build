@@ -36,7 +36,7 @@ use crate::project_rbac::{
     ProjectPermission, require_pipeline_project_permission, require_project_permission,
     resolve_effective_project_role,
 };
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, log_api_err, now_unix};
 
 type ApiFailure = (StatusCode, Json<ApiError>);
 type ApiResult<T> = Result<Json<T>, ApiFailure>;
@@ -1258,14 +1258,11 @@ async fn snapshot_identity(
 }
 
 fn decrypt_material(encrypted: &str, encryption_key: &[u8]) -> Result<Material, ApiFailure> {
-    let mut plain = crypto::decrypt(encrypted, encryption_key).map_err(|e| {
-        error!(error = %e, "failed to decrypt a signing identity");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "decryption_error",
-            "Failed to load build signing settings",
-        )
-    })?;
+    let mut plain = crypto::decrypt(encrypted, encryption_key).map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "decryption_error",
+        "Failed to load build signing settings",
+    ))?;
     let material = serde_json::from_str::<Material>(&plain)
         .map_err(|e| store_error("Failed to load build signing settings", e));
     plain.zeroize();
@@ -1639,8 +1636,7 @@ mod tests {
     }
 
     async fn pool() -> SqlitePool {
-        let pool = crate::store::test_db::pool().await;
-        for statement in [
+        crate::store::test_db::pool_with_sql(&[
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u1', 'lead@example.com', 'sub', 'owner', 0, 0)",
             "INSERT INTO projects (id, name, created_by, created_at, updated_at) \
@@ -1649,10 +1645,8 @@ mod tests {
              VALUES ('p2', 'Other', 'u1', 0, 0)",
             "INSERT INTO pipelines (id, project_id, name, trigger_config, created_at, updated_at) \
              VALUES ('pl1', 'p1', 'Coin', '{}', 0, 0)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
-        pool
+        ])
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]

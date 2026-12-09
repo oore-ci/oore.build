@@ -18,7 +18,7 @@ use crate::rbac;
 use crate::session::{Ability, AuthSource, SessionInfo, TokenGrant};
 use crate::store::write_audit_log;
 use crate::token::{api_token_display_prefix, generate_api_token, hash_token};
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, log_api_err, now_unix};
 
 // ── Role hierarchy ───────────────────────────────────────────────
 
@@ -321,14 +321,11 @@ pub async fn list_api_tokens_handler(
         .build_query_scalar()
         .fetch_one(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to count api tokens");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "db_error",
-                "Failed to list API tokens",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "db_error",
+            "Failed to list API tokens",
+        ))?;
 
     let mut query = QueryBuilder::<Sqlite>::new(
         "SELECT t.id, t.name, t.prefix, t.role, t.created_by, t.created_at, t.expires_at, t.last_used_at, t.revoked_at, t.abilities, t.project_ids, t.approval_abilities, CASE WHEN u.kind = 'service' THEN COALESCE(u.display_name, u.email) ELSE u.email END AS created_by_email, u.kind AS created_by_kind, ib.email AS issued_by_email FROM api_tokens t JOIN users u ON u.id = t.created_by LEFT JOIN users ib ON ib.id = t.issued_by WHERE 1 = 1",
@@ -357,14 +354,11 @@ pub async fn list_api_tokens_handler(
 
     let rows = query.build().fetch_all(&pool).await;
 
-    let rows = rows.map_err(|e| {
-        error!(error = %e, "failed to list api tokens");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "db_error",
-            "Failed to list API tokens",
-        )
-    })?;
+    let rows = rows.map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "db_error",
+        "Failed to list API tokens",
+    ))?;
 
     let tokens: Vec<ApiTokenSummary> = rows
         .iter()
@@ -462,14 +456,11 @@ pub async fn create_api_token_handler(
             .bind(account_id)
             .fetch_optional(&pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to look up service account");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "db_error",
-                    "Failed to create API token",
-                )
-            })?
+            .map_err(log_api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "db_error",
+                "Failed to create API token",
+            ))?
             .ok_or_else(|| {
                 api_err(
                     StatusCode::NOT_FOUND,
@@ -518,14 +509,11 @@ pub async fn create_api_token_handler(
         &limits,
     )
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to create api token");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "db_error",
-            "Failed to create API token",
-        )
-    })?;
+    .map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "db_error",
+        "Failed to create API token",
+    ))?;
     if service_account.is_some()
         && let Err(e) = sqlx::query("UPDATE api_tokens SET issued_by = ?1 WHERE id = ?2")
             .bind(&auth.0.user_id)
@@ -683,14 +671,11 @@ pub(crate) async fn resolve_token_limits(
             .bind(project_id)
             .fetch_optional(pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to check token project");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "db_error",
-                    "Failed to create API token",
-                )
-            })?;
+            .map_err(log_api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "db_error",
+                "Failed to create API token",
+            ))?;
         let effective = if exists.is_none() {
             crate::project_rbac::EffectiveProjectRole::None
         } else {
@@ -755,6 +740,70 @@ pub(crate) async fn resolve_token_limits(
     })
 }
 
+const MAX_DELEGATED_TOKEN_TTL_SECS: i64 = 366 * 86_400;
+
+pub(crate) struct ValidatedDelegatedGrant {
+    pub limits: TokenLimits,
+    pub abilities: Vec<Ability>,
+    pub expires_at: i64,
+}
+
+/// Require a browser session (not an API token) with `api_tokens:write` permission.
+pub(crate) async fn require_browser_token_manager(
+    state: &AppState,
+    auth: &AuthUser,
+    message: &'static str,
+) -> Result<(), (StatusCode, Json<oore_contract::ApiError>)> {
+    if auth.0.auth_source != AuthSource::Session || auth.0.token.is_some() {
+        return Err(api_err(StatusCode::FORBIDDEN, "session_required", message));
+    }
+    rbac::check_permission(&state.enforcer, &auth.0.role, "api_tokens", "write").await
+}
+
+/// Validate requested abilities, project scope, approval gates, and TTL for delegated token approval flows.
+pub(crate) async fn validate_delegated_token_grant(
+    pool: &SqlitePool,
+    creator: &SessionInfo,
+    abilities: Option<&[Ability]>,
+    project_ids: Option<&[String]>,
+    approval_abilities: Option<&[Ability]>,
+    expires_at: Option<i64>,
+    now: i64,
+) -> Result<ValidatedDelegatedGrant, (StatusCode, Json<oore_contract::ApiError>)> {
+    let grantable = Ability::implied_by_role(&creator.role);
+    if let Some(extra) = abilities
+        .iter()
+        .copied()
+        .flatten()
+        .find(|ability| !grantable.contains(ability))
+    {
+        return Err(api_err(
+            StatusCode::FORBIDDEN,
+            "ability_escalation",
+            format!(
+                "Your role cannot give the '{}' ability, because it does not hold it",
+                extra.as_str()
+            ),
+        ));
+    }
+    let limits =
+        resolve_token_limits(pool, creator, abilities, project_ids, approval_abilities).await?;
+    let abilities = limits.abilities.clone().unwrap_or_default();
+    let expires_at = expires_at.unwrap_or(now + crate::token::DEFAULT_API_TOKEN_TTL_SECS);
+    if expires_at <= now || expires_at > now + MAX_DELEGATED_TOKEN_TTL_SECS {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            "invalid_expiry",
+            "Token expiry must be in the future and within a year",
+        ));
+    }
+    Ok(ValidatedDelegatedGrant {
+        limits,
+        abilities,
+        expires_at,
+    })
+}
+
 pub async fn revoke_api_token_handler(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
@@ -769,14 +818,11 @@ pub async fn revoke_api_token_handler(
         .bind(&token_id)
         .fetch_optional(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to query api token");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "db_error",
-                "Failed to query API token",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "db_error",
+            "Failed to query API token",
+        ))?;
 
     let row =
         row.ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "API token not found"))?;
@@ -804,14 +850,11 @@ pub async fn revoke_api_token_handler(
         .bind(&token_id)
         .execute(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to revoke api token");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "db_error",
-                "Failed to revoke API token",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "db_error",
+            "Failed to revoke API token",
+        ))?;
 
     // Audit log
     if let Err(e) = write_audit_log(

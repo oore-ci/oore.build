@@ -263,29 +263,15 @@ mod tests {
     }
 
     async fn pool() -> SqlitePool {
-        let pool = crate::store::test_db::pool().await;
-        sqlx::query(
+        crate::store::test_db::pool_with_sql(&[
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u1', 'a@example.com', 'sub', 'owner', 0, 0)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
             "INSERT INTO projects (id, name, created_by, created_at, updated_at) \
              VALUES ('p1', 'App', 'u1', 0, 0)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
             "INSERT INTO pipelines (id, project_id, name, created_at, updated_at) \
              VALUES ('pl1', 'p1', 'Main', 0, 0)",
-        )
-        .execute(&pool)
+        ])
         .await
-        .unwrap();
-        pool
     }
 
     fn marker(name: &str) -> String {

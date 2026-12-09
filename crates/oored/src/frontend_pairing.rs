@@ -5,12 +5,12 @@ use axum::Json;
 use axum::extract::{ConnectInfo, State};
 use axum::http::StatusCode;
 use oore_contract::{ApiError, FrontendPairRequest, FrontendPairResponse, SetupState};
-use tracing::{error, warn};
+use tracing::warn;
 
 use crate::AppState;
 use crate::instance_settings;
 use crate::token::hash_token;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, log_api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -30,14 +30,10 @@ pub async fn pair(
 
     let setup = {
         let store = state.store.lock().await;
-        store.load().await.map_err(|error| {
-            error!(%error, "failed to load setup state for frontend pairing");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load setup state",
-            )
-        })?
+        store
+            .load()
+            .await
+            .map_err(map_store_error("Failed to load setup state"))?
     };
     if setup.setup_state != SetupState::Ready {
         return Err(api_err(
@@ -49,14 +45,7 @@ pub async fn pair(
 
     let settings = instance_settings::load_effective_trusted_proxy_settings(&state.db)
         .await
-        .map_err(|error| {
-            error!(%error, "failed to load trusted proxy settings for frontend pairing");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load trusted proxy settings",
-            )
-        })?;
+        .map_err(map_store_error("Failed to load trusted proxy settings"))?;
     if !instance_settings::is_trusted_proxy_peer(peer_addr.ip(), &settings) {
         warn!(peer_ip = %peer_addr.ip(), "rejected frontend pairing from non-allowlisted peer");
         return Err(api_err(
@@ -74,25 +63,19 @@ pub async fn pair(
         )
     })?;
     let backend_proof = crate::crypto::decrypt(encrypted_proof, state.encryption_key.as_slice())
-        .map_err(|error| {
-            error!(%error, "failed to decrypt backend proof for frontend pairing");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "decryption_failed",
-                "Failed to prepare frontend pairing proof",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "decryption_failed",
+            "Failed to prepare frontend pairing proof",
+        ))?;
 
     let token_hash = hash_token(code);
     let now = now_unix();
-    let mut transaction = state.db.begin().await.map_err(|error| {
-        error!(%error, "failed to begin frontend pairing transaction");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to consume frontend pairing invite",
-        )
-    })?;
+    let mut transaction = state
+        .db
+        .begin()
+        .await
+        .map_err(map_store_error("Failed to consume frontend pairing invite"))?;
     let invite_id: Option<String> = sqlx::query_scalar(
         "UPDATE frontend_pairing_invites SET consumed_at = ?1 \
          WHERE token_hash = ?2 AND consumed_at IS NULL AND expires_at >= ?1 \
@@ -102,14 +85,7 @@ pub async fn pair(
     .bind(token_hash)
     .fetch_optional(&mut *transaction)
     .await
-    .map_err(|error| {
-        error!(%error, "failed to consume frontend pairing invite");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to consume frontend pairing invite",
-        )
-    })?;
+    .map_err(map_store_error("Failed to consume frontend pairing invite"))?;
     let Some(invite_id) = invite_id else {
         return Err(api_err(
             StatusCode::UNAUTHORIZED,
@@ -127,22 +103,11 @@ pub async fn pair(
     .bind(now)
     .execute(&mut *transaction)
     .await
-    .map_err(|error| {
-        error!(%error, "failed to audit frontend pairing completion");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to complete frontend pairing",
-        )
-    })?;
-    transaction.commit().await.map_err(|error| {
-        error!(%error, "failed to commit frontend pairing transaction");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to complete frontend pairing",
-        )
-    })?;
+    .map_err(map_store_error("Failed to complete frontend pairing"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(map_store_error("Failed to complete frontend pairing"))?;
 
     Ok(Json(FrontendPairResponse {
         backend_proof,

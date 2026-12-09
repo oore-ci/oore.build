@@ -9,12 +9,11 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use oore_contract::{ApiError, BuildFailureHint, BuildFailureHintResponse, StepResult};
 use sqlx::{Row, SqlitePool};
-use tracing::error;
 
 use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::logs::require_build_log_read;
-use crate::util::api_err;
+use crate::util::map_store_error;
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -316,14 +315,7 @@ pub async fn get_build_failure_hint(
     load_failure_hint(&state.db, &build_id)
         .await
         .map(|hint| Json(BuildFailureHintResponse { hint }))
-        .map_err(|e| {
-            error!(error = %e, "Failed to read the build log");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to read the build log",
-            )
-        })
+        .map_err(map_store_error("Failed to read the build log"))
 }
 
 pub(crate) async fn load_failure_hint(

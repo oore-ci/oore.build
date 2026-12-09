@@ -102,10 +102,13 @@ pub(crate) fn cleanup_command(state: &Path) -> String {
 }
 
 fn script_call(args: &[String]) -> String {
-    let mut call = format!("/bin/sh -c {} oore-device", shell_quote(WRAPPER));
+    let mut call = format!(
+        "/bin/sh -c {} oore-device",
+        crate::tart::shell_quote(WRAPPER)
+    );
     for arg in args {
         call.push(' ');
-        call.push_str(&shell_quote(arg));
+        call.push_str(&crate::tart::shell_quote(arg));
     }
     call
 }
@@ -131,10 +134,6 @@ pub(crate) fn describe(device: &DeviceSpec) -> String {
     } else {
         format!("{kind} ({})", details.join(", "))
     }
-}
-
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]
