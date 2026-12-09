@@ -1141,6 +1141,22 @@
     .tbl {
       grid-template-columns: var(--cols-phone);
     }
+    /* A row's title and what follows it stack, so neither is cut short. */
+    .row > .cell {
+      white-space: normal;
+    }
+    .row > .cell > .t {
+      display: block;
+    }
+    .row > .cell > .m {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      overflow: hidden;
+    }
+    .row > .cell > .t + .m {
+      margin-left: 0;
+    }
     .hs {
       display: none;
     }

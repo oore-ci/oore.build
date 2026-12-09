@@ -9,6 +9,7 @@ import { scoped } from '../data/cache'
 import { client } from '../data/client'
 import { followLiveEvents } from '../data/live'
 import { session } from '../data/session'
+import { useNeeds } from '../data/use-needs'
 import { Notice, type Blocker } from '../kit/notice'
 import { Pending } from '../kit/pending'
 import { Failed } from './failed'
@@ -28,6 +29,7 @@ function isUnreachable(cause: unknown): boolean {
 
 export function Shell(props: { children: JSX.Element }) {
   const me = useQuery(() => scoped(getMeOptions({ client: client() })))
+  const needs = useNeeds()
 
   // The demo answers every request in the browser and has no event stream.
   createEffect(
@@ -70,6 +72,15 @@ export function Shell(props: { children: JSX.Element }) {
             {(place) => (
               <a href={place.href}>
                 <span>{place.title}</span>
+                <Show when={place.href === '/'}>
+                  <Errored fallback={() => undefined}>
+                    <Loading>
+                      <Show when={needs().length > 0}>
+                        <span class="dot" role="img" aria-label="Needs you" />
+                      </Show>
+                    </Loading>
+                  </Errored>
+                </Show>
               </a>
             )}
           </For>
