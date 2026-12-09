@@ -10,7 +10,8 @@ import {
 } from '../data/builds'
 import { links } from '../data/links'
 import { nowSeconds, since } from '../data/time'
-import { answer, homeQueries, useNeeds } from '../data/use-needs'
+import { answer } from '../data/answer'
+import { homeQueries, useNeeds } from '../data/use-needs'
 import { Button, Empty, Page, Row, Section, Table, type Column } from '../kit'
 
 interface AppLine {

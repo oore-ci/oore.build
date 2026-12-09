@@ -7,7 +7,7 @@ import {
   ScrollAreaThumb,
   ScrollAreaViewport,
 } from '@ui-sdk/solid/scroll-area'
-import { createMemo, createSignal, For, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js'
 import { Button } from './button'
 import { useOverlays } from './overlays'
 import { State, type StateName } from './state'
@@ -22,6 +22,13 @@ export interface LogLine {
 
 /** Lines kept above the first error when the start of a long log is folded. */
 const CONTEXT = 6
+/**
+ * A log is drawn in blocks of this many lines, and only the blocks near the
+ * part being read hold their lines, so a log of any length opens at once.
+ */
+const BLOCK = 200
+/** How far outside the visible part a block is already drawn. */
+const AHEAD = '600px'
 
 function Text(props: { text: string; find: string }) {
   const parts = createMemo(() => {
@@ -57,12 +64,44 @@ function Text(props: { text: string; find: string }) {
   )
 }
 
+function Block(props: { lines: Array<LogLine>; find: string }) {
+  const [place, setPlace] = createSignal<HTMLDivElement>()
+  const [near, setNear] = createSignal(false)
+  createEffect(place, (element) => {
+    if (!element) return undefined
+    const watcher = new IntersectionObserver(
+      (entries) => setNear(entries.some((entry) => entry.isIntersecting)),
+      {
+        root: element.closest('[data-slot="scroll-area-viewport"]'),
+        rootMargin: AHEAD,
+      },
+    )
+    watcher.observe(element)
+    return () => watcher.disconnect()
+  })
+  return (
+    <div class="blk" style={{ '--lines': props.lines.length }} ref={setPlace}>
+      <Show when={near()}>
+        <For each={props.lines} keyed={(line) => line.n}>
+          {(line) => (
+            <div class={['ln', line().kind]}>
+              <i>{line().n}</i>
+              <time>{line().at}</time>
+              <Text text={line().text} find={props.find} />
+            </div>
+          )}
+        </For>
+      </Show>
+    </div>
+  )
+}
+
 export function Log(props: {
   /** What the log belongs to. View state resets when it changes. */
   of: string
   title: string
   state: StateName
-  took: string
+  took?: string
   /** The line that explains a failure, lifted above the log. */
   cause?: string
   lines: Array<LogLine>
@@ -77,6 +116,8 @@ export function Log(props: {
   const [wrap, setWrap] = createSignal(false)
 
   const needle = createMemo(() => find().trim().toLowerCase())
+  // Not every source records when a line was written.
+  const timed = createMemo(() => props.lines.some((line) => line.at))
   const firstError = createMemo(() =>
     props.lines.findIndex((line) => line.kind === 'err'),
   )
@@ -94,6 +135,14 @@ export function Log(props: {
     }
     return folded() ? props.lines.slice(folded()) : props.lines
   })
+  const blocks = createMemo(() => {
+    const lines = shown()
+    return Array.from({ length: Math.ceil(lines.length / BLOCK) }, (_, at) =>
+      lines.slice(at * BLOCK, (at + 1) * BLOCK),
+    )
+  })
+  /** Room for the longest line number. */
+  const digits = () => String(props.lines.at(-1)?.n ?? 0).length
   const overlays = useOverlays()
   const copy = () => {
     const text = props.lines.map((line) => line.text).join('\n')
@@ -112,7 +161,9 @@ export function Log(props: {
           <span class="m">
             {needle()
               ? `${shown().length} of ${props.lines.length} lines`
-              : `${props.took} · ${props.lines.length} lines`}
+              : [props.took, `${props.lines.length} lines`]
+                  .filter(Boolean)
+                  .join(' · ')}
           </span>
         </div>
         <div class="acts">
@@ -124,13 +175,15 @@ export function Log(props: {
             value={find()}
             onInput={(event) => setFind(event.currentTarget.value)}
           />
-          <Button
-            quiet
-            pressed={stamps()}
-            onClick={() => setStamps((on) => !on)}
-          >
-            Time
-          </Button>
+          <Show when={timed()}>
+            <Button
+              quiet
+              pressed={stamps()}
+              onClick={() => setStamps((on) => !on)}
+            >
+              Time
+            </Button>
+          </Show>
           <Button quiet pressed={wrap()} onClick={() => setWrap((on) => !on)}>
             Wrap
           </Button>
@@ -149,7 +202,10 @@ export function Log(props: {
           <span class="t">{props.cause}</span>
         </div>
       </Show>
-      <div class={['log', { ts: stamps(), wrap: wrap() }]}>
+      <div
+        class={['log', { ts: stamps(), wrap: wrap() }]}
+        style={{ '--digits': digits() }}
+      >
         <ScrollArea stickToEnd={props.live} type="hover">
           <ScrollAreaViewport
             role="region"
@@ -166,14 +222,8 @@ export function Log(props: {
                   {folded()} earlier lines
                 </button>
               </Show>
-              <For each={shown()}>
-                {(line) => (
-                  <div class={['ln', line.kind]}>
-                    <i>{line.n}</i>
-                    <time>{line.at}</time>
-                    <Text text={line.text} find={needle()} />
-                  </div>
-                )}
+              <For each={blocks()} keyed={false}>
+                {(block) => <Block lines={block()} find={needle()} />}
               </For>
             </ScrollAreaContent>
           </ScrollAreaViewport>

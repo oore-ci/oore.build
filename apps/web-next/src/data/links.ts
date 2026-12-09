@@ -4,10 +4,8 @@
 // up at once.
 export const links = {
   home: (): string => '/',
-  /** Step 3. */
-  build: (_buildId: string): string | undefined => undefined,
-  /** Step 3. */
-  builds: (): string | undefined => undefined,
+  build: (buildId: string): string | undefined => `/builds/${buildId}`,
+  builds: (): string | undefined => '/builds',
   /** Step 4. */
   app: (_projectId: string): string | undefined => undefined,
   /** Step 4. */

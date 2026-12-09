@@ -4,12 +4,11 @@ import { isOoreApiError } from '@oore/client/client'
 import { getMeOptions } from '@oore/client/solid-query'
 import type { JSX } from '@solidjs/web'
 import { useQuery } from '@tanstack/solid-query'
-import { createEffect, Errored, For, Loading, Show } from 'solid-js'
+import { createEffect, Errored, For, lazy, Loading, Show } from 'solid-js'
 import { scoped } from '../data/cache'
 import { client } from '../data/client'
 import { followLiveEvents } from '../data/live'
 import { session } from '../data/session'
-import { useNeeds } from '../data/use-needs'
 import { Notice, type Blocker } from '../kit/notice'
 import { Pending } from '../kit/pending'
 import { Failed } from './failed'
@@ -18,6 +17,8 @@ import { Search } from './search'
 import { Wordmark } from './wordmark'
 
 const demo = import.meta.env.VITE_DEMO_MODE === 'true'
+
+const NeedsDot = lazy(() => import('./needs-dot'))
 
 /** Answers a proxy gives when the daemon behind it is not there. */
 const GATEWAY_ERRORS = new Set([502, 503, 504])
@@ -29,7 +30,6 @@ function isUnreachable(cause: unknown): boolean {
 
 export function Shell(props: { children: JSX.Element }) {
   const me = useQuery(() => scoped(getMeOptions({ client: client() })))
-  const needs = useNeeds()
 
   // The demo answers every request in the browser and has no event stream.
   createEffect(
@@ -75,9 +75,7 @@ export function Shell(props: { children: JSX.Element }) {
                 <Show when={place.href === '/'}>
                   <Errored fallback={() => undefined}>
                     <Loading>
-                      <Show when={needs().length > 0}>
-                        <span class="dot" role="img" aria-label="Needs you" />
-                      </Show>
+                      <NeedsDot />
                     </Loading>
                   </Errored>
                 </Show>
