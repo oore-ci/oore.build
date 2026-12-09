@@ -25,7 +25,10 @@ import { links } from '../data/links'
 import { pollNow } from '../data/live'
 import { can } from '../data/permissions'
 import { refresh } from '../data/refresh'
+import { refusal } from '../data/refusal'
 import { session } from '../data/session'
+import { testsLine, type TestsLine } from '../data/tests'
+import { useBuildTests, useExplanation } from '../data/use-explanation'
 import {
   failureLine,
   logLines,
@@ -40,6 +43,7 @@ import {
 import { nowSeconds, thisSecond } from '../data/time'
 import { answer } from '../data/answer'
 import {
+  Bad,
   Button,
   Empty,
   Field,
@@ -57,6 +61,7 @@ import {
   type Fact,
   type MenuItem,
 } from '../kit'
+import { FailedTests, Why } from './build-why'
 import { ReleaseRow } from './release-row'
 
 const GOING_POLL_MS = 5000
@@ -88,7 +93,7 @@ function version(build: Build): string | undefined {
     : build.version_name
 }
 
-function facts(build: Build): Array<Fact> {
+function facts(build: Build, tests: TestsLine | undefined): Array<Fact> {
   const ref = build.branch ?? build.trigger_ref
   const commit = [build.commit_sha?.slice(0, SHA), ref].filter(Boolean)
   const by = [
@@ -103,6 +108,10 @@ function facts(build: Build): Array<Fact> {
     },
     { label: 'Started by', value: by.join(' · ') },
     { label: 'Runner', value: build.context?.runner_name },
+    {
+      label: 'Tests',
+      value: tests?.failed ? <Bad>{tests.text}</Bad> : tests?.text,
+    },
   ].flatMap((fact) =>
     fact.value ? [{ label: fact.label, value: fact.value }] : [],
   )
@@ -198,6 +207,8 @@ function BuildPage(props: { detail: BuildDetailResponse }) {
     )
     return { ...options, enabled: options.enabled && stopped() }
   })
+  const tests = useBuildTests(buildId, () => !going())
+  const why = useExplanation(buildId, stopped, () => build().finished_at)
   const log = useBuildLog(buildId, going, () => refresh('Builds'))
   const actions = useBuildActions(buildId)
 
@@ -277,6 +288,16 @@ function BuildPage(props: { detail: BuildDetailResponse }) {
     overlays.notify('Rejected')
   }
 
+  const explanation = () => answer(why.found, stopped())
+  const mayExplain = () => writes() && why.offered()
+  const explain = async () => {
+    try {
+      await why.explain.mutate(true)
+    } catch (cause) {
+      overlays.notify(refusal(cause, 'Could not explain the build'))
+    }
+  }
+
   const action = (): Act | undefined => {
     if (waitsForApproval()) {
       return build().approval?.can_decide
@@ -316,6 +337,9 @@ function BuildPage(props: { detail: BuildDetailResponse }) {
         : []),
       ...(waitsForApproval() && writes()
         ? [{ title: 'Cancel build', onAct: () => void cancel() }]
+        : []),
+      ...(stopped() && mayExplain() && !explanation()
+        ? [{ title: 'Explain with AI', onAct: () => void explain() }]
         : []),
       ...retryable.map((step) => ({
         title: `Retry ${retryLabel(step)}`,
@@ -377,13 +401,26 @@ function BuildPage(props: { detail: BuildDetailResponse }) {
         props.detail.queue,
         going() ? thisSecond() : nowSeconds(),
       )}
-      facts={facts(build())}
+      facts={facts(build(), testsLine(answer(tests, !going())?.summary))}
       action={action()}
       menu={menu()}
     >
       <Show when={build().status === 'succeeded'}>
         <Released buildId={buildId()} />
         <Files files={answer(files)?.artifacts ?? []} />
+      </Show>
+      <Show when={explanation()}>
+        {(written) => (
+          <Why
+            explanation={written()}
+            mayAsk={mayExplain()}
+            asking={why.explain.isPending}
+            onAsk={() => void explain()}
+          />
+        )}
+      </Show>
+      <Show when={answer(tests, !going())}>
+        {(results) => <FailedTests results={results()} />}
       </Show>
       <Steps
         of={buildId()}
