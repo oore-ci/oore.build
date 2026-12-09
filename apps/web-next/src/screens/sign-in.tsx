@@ -3,13 +3,12 @@ import { getSetupStatusOptions } from '@oore/client/solid-query'
 import type { SetupStatus } from '@oore/client/models'
 import { useNavigate, useSearchParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
-import { createSignal, For, lazy, onSettled, Show } from 'solid-js'
+import { createSignal, lazy, onSettled, Show } from 'solid-js'
 import { scoped, spared, unsigned } from '../data/cache'
 import { client } from '../data/client'
 import { session } from '../data/session'
-import { chooseInstance, savedInstances } from '../data/session-edit'
+import { chooseInstance } from '../data/session-edit'
 import {
-  addressOf,
   ELSEWHERE,
   isLoopback,
   recoveryFrom,
@@ -19,15 +18,8 @@ import {
   wayVerb,
 } from '../data/sign-in'
 import { signIn } from '../data/sign-in-actions'
-import {
-  Button,
-  Field,
-  Page,
-  Row,
-  Section,
-  Sheet,
-  type StateName,
-} from '../kit'
+import { Field, Page, Section, type StateName } from '../kit'
+import { useOtherOores } from './other-oores'
 
 // The demo has no daemon to sign in to: it offers its people instead.
 const DemoPeople =
@@ -65,9 +57,11 @@ function SignInPage(props: { status: SetupStatus | undefined }) {
   const [email, setEmail] = createSignal('')
   const [pending, setPending] = createSignal(false)
   const [refused, setRefused] = createSignal<string>()
-  const [adding, setAdding] = createSignal(false)
-  const [address, setAddress] = createSignal('')
-  const [addressError, setAddressError] = createSignal<string>()
+  const oores = useOtherOores((target) => {
+    setRefused(undefined)
+    // An Oore this browser is still signed in to needs no sign-in.
+    if (chooseInstance(target)) navigate(back() ?? '/', { replace: true })
+  })
 
   const host = () => new URL(session().instance.baseUrl).host
   const way = () =>
@@ -125,20 +119,6 @@ function SignInPage(props: { status: SetupStatus | undefined }) {
     if (!how || how === 'elsewhere') return undefined
     return { verb: wayVerb(how), pending: pending(), onAct: () => void go() }
   }
-  const others = () =>
-    savedInstances().filter(({ id }) => id !== session().instance.id)
-
-  const add = () => {
-    const origin = addressOf(address())
-    if (!origin) {
-      setAddressError('Enter the address of your Oore')
-      return
-    }
-    chooseInstance({ baseUrl: origin })
-    setAdding(false)
-    setAddress('')
-    setRefused(undefined)
-  }
 
   return (
     <Page
@@ -146,15 +126,7 @@ function SignInPage(props: { status: SetupStatus | undefined }) {
       meta={host()}
       state={state()}
       action={action()}
-      menu={[
-        {
-          title: 'Use another Oore',
-          onAct: () => {
-            setAddressError(undefined)
-            setAdding(true)
-          },
-        },
-      ]}
+      menu={[oores.item]}
     >
       <Show when={way() === 'local'}>
         <Section title="Account">
@@ -167,40 +139,8 @@ function SignInPage(props: { status: SetupStatus | undefined }) {
           />
         </Section>
       </Show>
-      <Show when={others().length > 0}>
-        <Section title="Other Oores">
-          <For each={others()} keyed={(other) => other.id}>
-            {(other) => (
-              <Row title={other().label} meta={new URL(other().baseUrl).host}>
-                <Button
-                  onClick={() => {
-                    setRefused(undefined)
-                    chooseInstance({ id: other().id })
-                  }}
-                >
-                  Use
-                </Button>
-              </Row>
-            )}
-          </For>
-        </Section>
-      </Show>
-      <Sheet
-        open={adding()}
-        title="Use another Oore"
-        verb="Use"
-        error={addressError()}
-        onClose={() => setAdding(false)}
-        onDone={add}
-      >
-        <Field
-          kind="text"
-          label="Address"
-          value={address()}
-          placeholder="ci.example.com"
-          onChange={setAddress}
-        />
-      </Sheet>
+      <oores.Rows />
+      <oores.Sheet />
     </Page>
   )
 }
