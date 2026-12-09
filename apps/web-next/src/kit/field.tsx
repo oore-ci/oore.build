@@ -41,6 +41,8 @@ interface NumberField extends Common {
   kind: 'number'
   value: number
   unit?: string
+  /** What the box says at 0 when 0 means unset, such as "No limit". */
+  none?: string
   onChange: (value: number) => void
 }
 
@@ -161,7 +163,10 @@ function NumberBox(props: { field: NumberField }) {
         inputmode="numeric"
         aria-label={label()}
         aria-invalid={invalid(props.field)}
-        value={props.field.value}
+        placeholder={props.field.none}
+        value={
+          props.field.none && props.field.value === 0 ? '' : props.field.value
+        }
         onInput={(event) =>
           props.field.onChange(Number(event.currentTarget.value) || 0)
         }
@@ -302,9 +307,17 @@ function control(field: FieldProps): JSX.Element {
   }
 }
 
+/** Checks wrap beside their label; a long list stacks under it and scrolls. */
+const LONG = 6
+
+function rowClass(field: FieldProps): string {
+  if (field.kind !== 'checks') return 'row set'
+  return field.options.length > LONG ? 'row set cks long' : 'row set cks'
+}
+
 export function Field(props: FieldProps) {
   return (
-    <div class="row set">
+    <div class={rowClass(props)}>
       <div class="cell">{props.label}</div>
       <div class="r">{control(props)}</div>
       <Show when={props.error}>

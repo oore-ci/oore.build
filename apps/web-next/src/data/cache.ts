@@ -83,3 +83,31 @@ export function scoped<TData, TKey extends QueryKey>(
       }),
   }
 }
+
+/**
+ * For a source a page can do without. A failure answers `null` instead of
+ * rejecting: a rejected read takes the whole page down when it lands while
+ * the page is still opening. The key differs from the plain query's, so a
+ * page that needs the same answer never reads a spared `null`.
+ */
+export function spared<TData>(
+  options: ScopedOptions<TData>,
+): ScopedOptions<TData | null> {
+  const { queryFn } = options
+  const queryKey: QueryKey = [...options.queryKey, 'spared']
+  if (queryFn === undefined || queryFn === skipToken) {
+    return { enabled: options.enabled, queryFn, queryKey }
+  }
+  return {
+    enabled: options.enabled,
+    queryKey,
+    queryFn: async (context: QueryFunctionContext<QueryKey>) => {
+      try {
+        return await queryFn(context)
+      } catch (cause) {
+        reportApiError(cause)
+        return null
+      }
+    },
+  }
+}

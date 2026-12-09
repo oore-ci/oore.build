@@ -24,5 +24,11 @@ export default defineConfig({
       },
     },
   },
-  build: { target: 'es2022', manifest: true, cssCodeSplit: false },
+  build: {
+    target: 'es2022',
+    manifest: true,
+    cssCodeSplit: false,
+    // Every browser the es2022 target reaches preloads modules itself.
+    modulePreload: { polyfill: false },
+  },
 })

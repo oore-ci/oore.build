@@ -27,6 +27,13 @@ const demoSecrets: Array<SecretSummary> = [
     updated_at: ago(12 * 86_400),
   },
   {
+    // The shared Google Play service account, shown under store keys.
+    name: 'PLAY_SERVICE_ACCOUNT',
+    scope: 'instance',
+    created_at: ago(40 * 86_400),
+    updated_at: ago(40 * 86_400),
+  },
+  {
     name: 'PLAY_SERVICE_ACCOUNT',
     scope: 'project',
     project_id: PROJECT_IDS.flutterShop,

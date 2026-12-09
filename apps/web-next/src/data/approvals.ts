@@ -3,9 +3,9 @@
 import type {
   ApprovalRequest,
   ApprovalRequestStatus,
-  TokenAbility,
 } from '@oore/client/models'
 import { ago, span } from './time'
+import { abilityTitle } from './tokens'
 
 const STATUS = {
   pending: 'Waiting',
@@ -16,14 +16,6 @@ const STATUS = {
   expired: 'Expired',
 } satisfies Record<ApprovalRequestStatus, string>
 
-const ABILITY = {
-  read: 'Read',
-  build: 'Build',
-  release_operate: 'Pause and halt releases',
-  release_manage: 'Manage releases',
-  manage: 'Manage settings',
-} satisfies Record<TokenAbility, string>
-
 export function statusLabel(request: Pick<ApprovalRequest, 'status'>): string {
   return STATUS[request.status]
 }
@@ -31,7 +23,7 @@ export function statusLabel(request: Pick<ApprovalRequest, 'status'>): string {
 export function abilityLabel(
   request: Pick<ApprovalRequest, 'ability'>,
 ): string {
-  return ABILITY[request.ability]
+  return abilityTitle(request.ability)
 }
 
 /** Whether the call it held ran and answered with success. */

@@ -296,6 +296,55 @@ export const integrationHandlers = [
     return HttpResponse.json({ authorize_url: '#demo-gitlab-auth' })
   }),
 
+  // GitLab access tokens: checking one, replacing one, and the webhook
+  // secret a repository needs when Oore signs in with a token.
+  demoApi.checkGitlabPersonalToken(async ({ params }) => {
+    await delay(200)
+    const integration = demoState.integrations.find(
+      (candidate) => candidate.id === params.id,
+    )
+    return HttpResponse.json({
+      status: integration?.status === 'error' ? 'rejected' : 'valid',
+      checked_at: ago(0),
+      expires_at: ago(-60 * 86_400),
+    })
+  }),
+
+  demoApi.replaceGitlabPersonalToken(async ({ params, request }) => {
+    await delay(300)
+    const forbidden = requireDemoInstancePermission(
+      request,
+      'integrations:write',
+    )
+    if (forbidden) return forbidden
+    const integration = demoState.integrations.find(
+      (candidate) => candidate.id === params.id,
+    )
+    if (integration) {
+      integration.status = 'active'
+      integration.status_reason = undefined
+    }
+    return HttpResponse.json({
+      status: 'valid',
+      checked_at: ago(0),
+      expires_at: ago(-365 * 86_400),
+    })
+  }),
+
+  demoApi.rotateGitlabRepositoryWebhookSecret(async ({ params, request }) => {
+    await delay(200)
+    const forbidden = requireDemoInstancePermission(
+      request,
+      'integrations:write',
+    )
+    if (forbidden) return forbidden
+    return HttpResponse.json({
+      repository_id: String(params.id),
+      rotated_at: ago(0),
+      webhook_secret: `glwh_demo_${crypto.randomUUID().replaceAll('-', '')}`,
+    })
+  }),
+
   demoApi.listLocalGitIntegrations(async () => {
     await delay(120)
     return HttpResponse.json({

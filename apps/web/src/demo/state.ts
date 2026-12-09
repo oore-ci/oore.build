@@ -851,7 +851,7 @@ export function createDemoState(
       id: 'delivery-demo-pending-006',
       channel_id: notificationChannels[0].id,
       build_id: EXTRA_BUILD_IDS.scheduled,
-      event_type: 'scheduled',
+      event_type: 'timed_out',
       status: 'pending' as const,
       attempt_count: 0,
       created_at: ago(120),

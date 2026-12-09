@@ -5,6 +5,18 @@ import { cache } from '../data/cache'
 import { OverlayRoot } from '../kit/overlays'
 import { Shell } from './shell'
 
+// Sources used to live at /settings/integrations, and the daemon still sends
+// people back there after GitHub or GitLab says yes. The address is put
+// right before the router reads it.
+const MOVED = '/settings/integrations'
+if (location.pathname === MOVED || location.pathname.startsWith(`${MOVED}/`)) {
+  history.replaceState(
+    null,
+    '',
+    `/settings/sources${location.pathname.slice(MOVED.length)}${location.search}`,
+  )
+}
+
 const Router = createRouter({
   routes: [
     { path: '/', component: lazy(() => import('../screens/home')) },
@@ -21,6 +33,58 @@ const Router = createRouter({
     {
       path: '/builds/:buildId',
       component: lazy(() => import('../screens/build')),
+    },
+    {
+      path: '/settings/runners',
+      component: lazy(() => import('../screens/runners')),
+    },
+    {
+      path: '/settings/runners/:runnerId',
+      component: lazy(() => import('../screens/runner')),
+    },
+    {
+      path: '/settings/artifacts',
+      component: lazy(() => import('../screens/storage')),
+    },
+    {
+      path: '/settings/api-tokens',
+      component: lazy(() => import('../screens/api-tokens')),
+    },
+    {
+      path: '/settings/secrets',
+      component: lazy(() => import('../screens/store-keys')),
+    },
+    {
+      path: '/settings/testers',
+      component: lazy(() => import('../screens/tester-groups')),
+    },
+    {
+      path: '/settings/notifications',
+      component: lazy(() => import('../screens/channels')),
+    },
+    {
+      path: '/settings/notifications/:channelId',
+      component: lazy(() => import('../screens/channel')),
+    },
+    {
+      path: '/settings/sources',
+      component: lazy(() => import('../screens/sources')),
+    },
+    {
+      path: '/settings/sources/:integrationId',
+      component: lazy(() => import('../screens/source')),
+    },
+    {
+      path: '/settings/general',
+      component: lazy(() => import('../screens/general')),
+    },
+    {
+      path: '/settings/audit-log',
+      component: lazy(() => import('../screens/audit-log')),
+    },
+    {
+      path: '/settings/users',
+      component: lazy(() => import('../screens/users')),
     },
     {
       path: '/insights',

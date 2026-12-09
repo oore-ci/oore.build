@@ -4,7 +4,7 @@ import { useSearchParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
 import { answer } from '../data/answer'
 import { workload } from '../data/builds'
-import { scoped } from '../data/cache'
+import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
 import { Page, Tabs } from '../kit'
 import { BuildList, type BuildFilter } from './build-list'
@@ -25,7 +25,11 @@ function isShow(value: string | undefined): value is Show {
 export default function Builds() {
   const [search, setSearch] = useSearchParams()
   const insights = useQuery(() =>
-    scoped(getBuildInsightsOptions({ client: client(), query: { days: 90 } })),
+    spared(
+      scoped(
+        getBuildInsightsOptions({ client: client(), query: { days: 90 } }),
+      ),
+    ),
   )
   const show = (): Show => {
     const asked = Array.isArray(search.show) ? search.show[0] : search.show

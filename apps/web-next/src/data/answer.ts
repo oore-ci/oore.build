@@ -9,5 +9,5 @@ interface Asked<Answer> {
  * source failing must not hide what the others found.
  */
 export function answer<Answer>(source: Asked<Answer>, asked = true) {
-  return asked && !source.isError ? source.data : undefined
+  return asked && !source.isError ? (source.data ?? undefined) : undefined
 }

@@ -13,7 +13,7 @@ import { createMemo, createSignal, For, Show } from 'solid-js'
 import { downloadAddress, useBuildActions } from '../data/build-actions'
 import { useBuildLog } from '../data/build-log'
 import { inWords, isGoing, verdict } from '../data/builds'
-import { scoped } from '../data/cache'
+import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
 import { copyText, fileSize, saveText } from '../data/files'
 import { links } from '../data/links'
@@ -132,11 +132,13 @@ function Files(props: { files: Array<Artifact> }) {
 
 function Released(props: { buildId: string }) {
   const listed = useQuery(() =>
-    scoped(
-      listReleasesOptions({
-        client: client(),
-        query: { build_id: props.buildId },
-      }),
+    spared(
+      scoped(
+        listReleasesOptions({
+          client: client(),
+          query: { build_id: props.buildId },
+        }),
+      ),
     ),
   )
   const releases = () => answer(listed)?.releases ?? []
@@ -162,11 +164,11 @@ function BuildPage(props: { detail: BuildDetailResponse }) {
     build().status === 'failed' || build().status === 'timed_out'
 
   const files = useQuery(() =>
-    scoped(listArtifactsOptions({ client: client(), path: path() })),
+    spared(scoped(listArtifactsOptions({ client: client(), path: path() }))),
   )
   const hint = useQuery(() => {
-    const options = scoped(
-      getBuildFailureHintOptions({ client: client(), path: path() }),
+    const options = spared(
+      scoped(getBuildFailureHintOptions({ client: client(), path: path() })),
     )
     return { ...options, enabled: options.enabled && stopped() }
   })

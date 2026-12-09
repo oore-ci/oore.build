@@ -14,7 +14,7 @@ import {
 import { useQuery } from '@tanstack/solid-query'
 import { createSignal, Match, Show, Switch } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped } from '../data/cache'
+import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
 import { usePipelineActions } from '../data/pipeline-actions'
 import {
@@ -85,55 +85,74 @@ export function PipelineSetup(props: {
 
   const ios = useQuery(() =>
     part(
-      scoped(getPipelineIosSigningOptions({ client: client(), path: path() })),
+      spared(
+        scoped(
+          getPipelineIosSigningOptions({ client: client(), path: path() }),
+        ),
+      ),
       builds('ios'),
     ),
   )
   const android = useQuery(() =>
     part(
-      scoped(
-        getPipelineAndroidSigningOptions({ client: client(), path: path() }),
+      spared(
+        scoped(
+          getPipelineAndroidSigningOptions({ client: client(), path: path() }),
+        ),
       ),
       builds('android'),
     ),
   )
   const appStore = useQuery(() =>
     part(
-      scoped(
-        getPipelineAppStorePublishOptions({ client: client(), path: path() }),
+      spared(
+        scoped(
+          getPipelineAppStorePublishOptions({ client: client(), path: path() }),
+        ),
       ),
       builds('ios'),
     ),
   )
   const play = useQuery(() =>
     part(
-      scoped(
-        getPipelineGooglePlayPublishOptions({ client: client(), path: path() }),
+      spared(
+        scoped(
+          getPipelineGooglePlayPublishOptions({
+            client: client(),
+            path: path(),
+          }),
+        ),
       ),
       builds('android'),
     ),
   )
   const secrets = useQuery(() =>
-    scoped(listPipelineSecretsOptions({ client: client(), path: path() })),
+    spared(
+      scoped(listPipelineSecretsOptions({ client: client(), path: path() })),
+    ),
   )
   const library = useQuery(() =>
     part(
-      scoped(
-        listSigningIdentitiesOptions({
-          client: client(),
-          path: { project_id: props.project.id },
-        }),
+      spared(
+        scoped(
+          listSigningIdentitiesOptions({
+            client: client(),
+            path: { project_id: props.project.id },
+          }),
+        ),
       ),
       props.edits,
     ),
   )
   const stores = useQuery(() =>
     part(
-      scoped(
-        getProjectStoresOptions({
-          client: client(),
-          path: { project_id: props.project.id },
-        }),
+      spared(
+        scoped(
+          getProjectStoresOptions({
+            client: client(),
+            path: { project_id: props.project.id },
+          }),
+        ),
       ),
       props.edits && builds('android'),
     ),

@@ -2,17 +2,17 @@
 // Notice for a state that blocks the whole app.
 import { isOoreApiError } from '@oore/client/client'
 import { getMeOptions } from '@oore/client/solid-query'
+import { useIsRouting } from '@solidjs/router'
 import type { JSX } from '@solidjs/web'
 import { useQuery } from '@tanstack/solid-query'
 import { createEffect, Errored, For, lazy, Loading, Show } from 'solid-js'
 import { scoped } from '../data/cache'
 import { client } from '../data/client'
-import { followLiveEvents } from '../data/live'
 import { session } from '../data/session'
 import { Notice, type Blocker } from '../kit/notice'
 import { Pending } from '../kit/pending'
 import { Failed } from './failed'
-import { places } from './places'
+import { places, settingsFor } from './places'
 import { Search } from './search'
 import { Wordmark } from './wordmark'
 
@@ -30,11 +30,26 @@ function isUnreachable(cause: unknown): boolean {
 
 export function Shell(props: { children: JSX.Element }) {
   const me = useQuery(() => scoped(getMeOptions({ client: client() })))
+  // The page on screen stays until the next one has its answer; this says
+  // the click was heard.
+  const routing = useIsRouting()
 
   // The demo answers every request in the browser and has no event stream.
+  // The stream's code arrives after the first paint; it is not needed for it.
   createEffect(
     () => session().token,
-    (token) => (token && !demo ? followLiveEvents() : undefined),
+    (token) => {
+      if (!token || demo) return undefined
+      let stop: (() => void) | undefined
+      let left = false
+      void import('../data/live').then((live) => {
+        if (!left) stop = live.followLiveEvents()
+      })
+      return () => {
+        left = true
+        stop?.()
+      }
+    },
   )
 
   const blocker = (): Blocker | undefined => {
@@ -82,7 +97,28 @@ export function Shell(props: { children: JSX.Element }) {
               </a>
             )}
           </For>
+          <Show when={settingsFor(session().role)[0]}>
+            {(first) => (
+              <a class="po" href={first().href}>
+                <span>Settings</span>
+              </a>
+            )}
+          </Show>
         </nav>
+        <Show when={settingsFor(session().role).length > 0}>
+          <nav class="nav s" aria-labelledby="nav-settings">
+            <div class="navh" id="nav-settings">
+              Settings
+            </div>
+            <For each={settingsFor(session().role)}>
+              {(place) => (
+                <a href={place.href}>
+                  <span>{place.title}</span>
+                </a>
+              )}
+            </For>
+          </nav>
+        </Show>
         <Errored fallback={() => undefined}>
           <Loading>
             <Show when={me.data?.user}>
@@ -94,6 +130,11 @@ export function Shell(props: { children: JSX.Element }) {
         </Errored>
       </aside>
       <main class="main">
+        <Loading>
+          <Show when={routing()}>
+            <div class="going" role="progressbar" aria-label="Loading" />
+          </Show>
+        </Loading>
         <Show when={blocker()}>{(now) => <Notice blocker={now()} />}</Show>
         <Errored
           fallback={(cause, reset) => (

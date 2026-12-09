@@ -142,6 +142,9 @@
   .nav a[data-active] {
     font-weight: 500;
   }
+  .nav a.po {
+    display: none;
+  }
   .nav .n {
     font-weight: 400;
     color: var(--muted);
@@ -186,6 +189,27 @@
     flex: 999 1 560px;
     min-width: 0;
     padding: 36px 56px 72px;
+  }
+  .going {
+    position: fixed;
+    inset: 0 0 auto;
+    height: 2px;
+    background: var(--ink);
+    transform-origin: left;
+    animation: going 1.2s ease-out both;
+    animation-delay: 0.15s;
+    opacity: 0;
+    z-index: 5;
+  }
+  @keyframes going {
+    from {
+      opacity: 1;
+      transform: scaleX(0);
+    }
+    to {
+      opacity: 1;
+      transform: scaleX(0.9);
+    }
   }
   .page {
     max-width: 920px;
@@ -1126,6 +1150,36 @@
   }
 
   /* Field errors and the empty line */
+  .row.set.cks {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+  }
+  .row.set.cks > .cell {
+    line-height: 30px;
+  }
+  .row.set.cks > .r {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 4px 16px;
+    min-height: 30px;
+  }
+  .row.set.cks.long {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .row.set.cks.long > .r {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 16px;
+    max-height: 168px;
+    overflow-y: auto;
+    padding: 2px 0 6px;
+  }
+  .row.set.cks.long .ck {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .row.set .err {
     grid-column: 1 / -1;
     font-size: 13px;
@@ -1153,6 +1207,11 @@
   .copy .mono {
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: min(56ch, 52vw);
+  }
+  .sheet .copy .mono {
+    max-width: 24ch;
   }
   .sheet .err {
     padding: 10px 20px 0;
@@ -1176,8 +1235,11 @@
     }
     .who,
     .navh,
-    .nav.s {
+    .nav.s:not(:has(a[data-active])) {
       display: none;
+    }
+    .nav a.po {
+      display: flex;
     }
     .nav {
       flex-direction: row;
@@ -1207,15 +1269,27 @@
       margin-left: 0;
     }
     /* What a row says on its right goes under the title. A button stays. */
-    .row:not(:has(> .r .btn)) {
+    .row:not(.set):not(:has(> .r .btn)),
+    .row:has(> .r > [data-slot='menu-trigger']) {
       grid-template-columns: 16px minmax(0, 1fr);
       row-gap: 2px;
     }
-    .row:not(:has(> .r .btn)) > .r {
+    .row:not(.set):not(:has(> .r .btn)) > .r,
+    .row:has(> .r > [data-slot='menu-trigger']) > .r {
       grid-column: 2;
       flex-wrap: wrap;
       gap: 2px 8px;
       white-space: normal;
+    }
+    /* A row's menu keeps its corner. */
+    .row:has(> .r > [data-slot='menu-trigger']) {
+      position: relative;
+      padding-right: 40px;
+    }
+    .row > .r > [data-slot='menu-trigger'] {
+      position: absolute;
+      top: 6px;
+      right: 0;
     }
     .row > .r:empty {
       display: none;
