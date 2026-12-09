@@ -1,4 +1,4 @@
-# Oore CI documentation
+# Oore documentation
 
 The public documentation is an Astro 7 static site using Fumadocs through its
 official Astro provider and React-island integration.

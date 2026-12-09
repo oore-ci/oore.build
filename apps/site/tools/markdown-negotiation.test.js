@@ -6,8 +6,8 @@ const env = {
   ASSETS: {
     fetch(request) {
       const path = new URL(request.url).pathname
-      if (path === '/index.md') return new Response('# Oore CI\n')
-      return new Response('<h1>Oore CI</h1>', {
+      if (path === '/index.md') return new Response('# Oore\n')
+      return new Response('<h1>Oore</h1>', {
         headers: { 'content-type': 'text/html; charset=utf-8' },
       })
     },
@@ -27,7 +27,7 @@ describe('Markdown content negotiation', () => {
     )
     expect(response.headers.get('vary')).toContain('Accept')
     expect(response.headers.get('x-markdown-tokens')).toBeTruthy()
-    expect(await response.text()).toBe('# Oore CI\n')
+    expect(await response.text()).toBe('# Oore\n')
   })
 
   test('keeps HTML as the browser default', async () => {
@@ -63,7 +63,7 @@ describe('Markdown content negotiation', () => {
     expect(response.headers.get('content-type')).toBe(
       'text/plain; charset=utf-8',
     )
-    expect(await response.text()).toContain('Oore CI')
+    expect(await response.text()).toContain('Oore')
   })
 
   test('keeps Markdown HEAD responses empty', async () => {

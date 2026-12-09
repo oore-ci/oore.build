@@ -13,7 +13,7 @@ const demoRelease = {
   channel: 'alpha',
   github_repo: 'oore-ci/oore.build',
   update_available: false,
-  release_name: 'Oore CI 0.1.0 Alpha 24',
+  release_name: 'Oore 0.1.0 Alpha 24',
   release_notes: 'Role-aware demo data and mobile release workflows.',
   release_url: 'https://github.com/oore-ci/oore.build/releases',
   changelog_url: 'https://github.com/oore-ci/oore.build/releases',
