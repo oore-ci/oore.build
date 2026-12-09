@@ -49,13 +49,23 @@ pub fn limit_reached_response(
         .into_response()
 }
 
+/// Standard failure response type for HTTP handlers.
+pub type ApiFailure = (StatusCode, Json<ApiError>);
+
 /// Convenience error constructor for API error responses.
-pub fn api_err(
-    status: StatusCode,
-    code: &str,
-    message: impl Into<String>,
-) -> (StatusCode, Json<ApiError>) {
+pub fn api_err(status: StatusCode, code: &str, message: impl Into<String>) -> ApiFailure {
     (status, Json(ApiError::new(code, message)))
+}
+
+/// Logs a storage error and returns a 500 `store_error` API failure.
+pub fn store_error(context: &str, error: impl std::fmt::Display) -> ApiFailure {
+    tracing::error!(error = %error, "{context}");
+    api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", context)
+}
+
+/// Closure form of [`store_error`] for `.map_err(map_store_error("..."))`.
+pub fn map_store_error(message: &'static str) -> impl FnOnce(sqlx::Error) -> ApiFailure {
+    move |error| store_error(message, error)
 }
 
 /// Whether a write failed on a UNIQUE constraint, as when a concurrent request

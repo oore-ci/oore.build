@@ -1486,12 +1486,7 @@ mod tests {
     }
 
     async fn seeded_pool(provider: &str, host_url: &str) -> SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::store::test_db::pool().await;
         let auth_mode = if provider == "github" {
             "github_app"
         } else {

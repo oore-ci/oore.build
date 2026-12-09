@@ -47,10 +47,7 @@ const MAX_P12_BYTES: usize = 256 * 1024;
 const MAX_PROFILE_BYTES: usize = 256 * 1024;
 const MAX_PROFILES: usize = 32;
 
-fn store_error(context: &'static str, e: impl std::fmt::Display) -> ApiFailure {
-    error!(error = %e, "{context}");
-    api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", context)
-}
+use crate::util::store_error;
 
 fn invalid(message: impl Into<String>) -> ApiFailure {
     api_err(StatusCode::BAD_REQUEST, "invalid_input", message)
@@ -1571,12 +1568,7 @@ mod tests {
     }
 
     async fn pool() -> SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::store::test_db::pool().await;
         for statement in [
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u1', 'lead@example.com', 'sub', 'owner', 0, 0)",

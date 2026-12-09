@@ -7,7 +7,7 @@
     "build": "bash ../../tools/sync-install-scripts.sh && astro build",
     "preview": "bash ../../tools/sync-install-scripts.sh && astro preview --port 3002",
     "test": "bun test tools/markdown-negotiation.test.js",
-    "lint": "oxlint --type-aware ."
+    "lint": "astro sync && oxlint --type-aware ."
   },
   "dependencies": {
     "@fontsource-variable/dm-sans": "^5.3.0",

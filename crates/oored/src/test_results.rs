@@ -11,7 +11,6 @@ use oore_contract::{
     OkResponse, RunnerTestReport, TestRunOutcome,
 };
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
-use tracing::error;
 
 use crate::AppState;
 use crate::extractors::AuthUser;
@@ -30,10 +29,7 @@ const MAX_MESSAGE_BYTES: usize = 4096;
 const MAX_STACK_TRACE_BYTES: usize = 8192;
 const MAX_DEVICE_BYTES: usize = 200;
 
-fn store_error(message: &'static str, error: sqlx::Error) -> (StatusCode, Json<ApiError>) {
-    error!(error = %error, "{message}");
-    api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
-}
+use crate::util::store_error;
 
 fn truncate(value: &str, max_bytes: usize) -> String {
     if value.len() <= max_bytes {

@@ -10,6 +10,7 @@ import { canonicalUrl } from '@/lib/shared'
 import {
   isAuthoredPage,
   openAPIOperationDetails,
+  serializedPageTree,
   source,
 } from '@/lib/source'
 
@@ -45,7 +46,7 @@ const documentTitle =
 const canonical = canonicalUrl(page.slugs)
 const markdownHref = page.slugs.length === 0 ? '/index.md' : `${page.url}.md`
 const socialImage = canonicalUrl(['og-image.png'])
-const pageTree = await source.serializePageTree(source.getPageTree())
+const pageTree = serializedPageTree
 
 let Content
 let authoredDescription: string | undefined
