@@ -3,6 +3,7 @@ import {
   addAppRefusal,
   addsFromFolder,
   appRequest,
+  askedToAdd,
   folderName,
 } from './add-app'
 
@@ -47,4 +48,13 @@ test("a refused path reads as the form's field", () => {
   }
   expect(addAppRefusal(cause)).toBe('The path must be an absolute path')
   expect(addAppRefusal(new Error('offline'))).toBe('Could not add the app')
+})
+
+test('the address setup opens asks to add the app’s folder', () => {
+  expect(askedToAdd({ openCreate: '1', repo: '/Users/you/code/my_app' })).toBe(
+    '/Users/you/code/my_app',
+  )
+  expect(askedToAdd({ openCreate: '1' })).toBe('')
+  expect(askedToAdd({ repo: '/Users/you/code/my_app' })).toBeUndefined()
+  expect(askedToAdd({})).toBeUndefined()
 })

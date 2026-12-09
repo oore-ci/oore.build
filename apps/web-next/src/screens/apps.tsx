@@ -1,8 +1,9 @@
 // Every app, the one built last first.
-import { useNavigate } from '@solidjs/router'
-import { createSignal, Show } from 'solid-js'
+import { useNavigate, useSearchParams } from '@solidjs/router'
+import { createSignal, Show, untrack } from 'solid-js'
 import { answer } from '../data/answer'
 import { appLines } from '../data/apps'
+import { askedToAdd } from '../data/add-app'
 import { links } from '../data/links'
 import { can } from '../data/permissions'
 import { refusal } from '../data/refusal'
@@ -21,7 +22,16 @@ export default function Apps() {
       answer(insights)?.projects ?? [],
       answer(builds)?.builds ?? [],
     )
-  const [adding, setAdding] = createSignal(false)
+  // `oore setup` ends on this page with the app's folder ready to add.
+  const [search, setSearch] = useSearchParams()
+  const asked = untrack(() => askedToAdd(search))
+  const [adding, setAdding] = createSignal(asked !== undefined)
+  const close = () => {
+    setAdding(false)
+    if (asked !== undefined) {
+      setSearch({ openCreate: undefined, repo: undefined }, { replace: true })
+    }
+  }
   const navigate = useNavigate()
   const overlays = useOverlays()
   const folder = useAddsFromFolder()
@@ -47,11 +57,7 @@ export default function Apps() {
       <Show when={apps().length > 0} fallback={<Empty title="No apps yet" />}>
         <AppTable apps={apps()} />
       </Show>
-      <AddApp
-        open={adding()}
-        folder={folder()}
-        onClose={() => setAdding(false)}
-      />
+      <AddApp open={adding()} folder={folder()} path={asked} onClose={close} />
     </Page>
   )
 }

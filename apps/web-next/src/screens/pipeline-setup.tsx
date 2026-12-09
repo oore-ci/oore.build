@@ -28,6 +28,7 @@ import { ownBuild, sendsEvents, triggers } from '../data/pipelines'
 import { nowSeconds } from '../data/time'
 import { refusal } from '../data/refusal'
 import { Button, Field, Mono, Row, Section, Sheet, useOverlays } from '../kit'
+import { PipelineBuilds } from './pipeline-builds'
 
 type Part = 'android' | 'appStore' | 'ios' | 'play'
 
@@ -318,7 +319,13 @@ export function PipelineSetup(props: {
         when={ownBuild(props.pipeline)}
         fallback={<Row title="File" meta={<Mono>{file()}</Mono>} />}
       >
-        {(builds) => <Row title="Builds" meta={builds()} />}
+        {(builds) => (
+          <PipelineBuilds
+            pipeline={props.pipeline}
+            line={builds()}
+            edits={props.edits}
+          />
+        )}
       </Show>
       <Row
         title="Starts on"

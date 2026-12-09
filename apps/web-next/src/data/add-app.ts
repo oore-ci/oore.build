@@ -40,3 +40,17 @@ export function addAppRefusal(cause: unknown): string {
     'The path',
   )
 }
+
+/**
+ * The folder `oore setup` asked to add, from the address it opens
+ * (`?openCreate=1&repo=…`). Empty when it only asked for the sheet, and
+ * nothing when it asked for neither.
+ */
+export function askedToAdd(
+  search: Record<string, string | Array<string> | undefined>,
+): string | undefined {
+  const one = (value: string | Array<string> | undefined) =>
+    Array.isArray(value) ? value[0] : value
+  if (one(search.openCreate) !== '1') return undefined
+  return one(search.repo) ?? ''
+}

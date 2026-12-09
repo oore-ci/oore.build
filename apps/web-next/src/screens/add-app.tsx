@@ -3,7 +3,7 @@
 import type { SourceRepository } from '@oore/client/models'
 import { listSourceRepositories } from '@oore/client/operations'
 import { useNavigate } from '@solidjs/router'
-import { createSignal, Show } from 'solid-js'
+import { createSignal, Show, untrack } from 'solid-js'
 import { addAppRefusal, appRequest, folderName } from '../data/add-app'
 import { client } from '../data/client'
 import { links } from '../data/links'
@@ -16,12 +16,14 @@ export function AddApp(props: {
   open: boolean
   /** Apps come from a folder on this Mac, not from a connected repository. */
   folder: boolean
+  /** The folder `oore setup` was told the app is in. */
+  path?: string
   onClose: () => void
 }) {
   const navigate = useNavigate()
   const seen = new Map<string, SourceRepository>()
   const [repositoryId, setRepositoryId] = createSignal('')
-  const [path, setPath] = createSignal('')
+  const [path, setPath] = createSignal(untrack(() => props.path ?? ''))
   const [typedName, setTypedName] = createSignal<string>()
   const [typedBranch, setTypedBranch] = createSignal<string>()
 
