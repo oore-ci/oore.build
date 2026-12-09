@@ -7,7 +7,7 @@ import {
 import { useQuery } from '@tanstack/solid-query'
 import { createSignal, For } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped } from '../data/cache'
+import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
 import { refusal } from '../data/refusal'
 import { useTesterActions } from '../data/tester-actions'
@@ -38,7 +38,9 @@ export default function TesterGroups() {
     scoped(listTesterGroupsOptions({ client: client() })),
   )
   const people = useQuery(() =>
-    scoped(listUsersOptions({ client: client(), query: { limit: 200 } })),
+    spared(
+      scoped(listUsersOptions({ client: client(), query: { limit: 200 } })),
+    ),
   )
   const groups = () => listed.data?.groups ?? []
   const [edit, setEdit] = createSignal<GroupEdit>()

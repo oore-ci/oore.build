@@ -7,7 +7,7 @@ import {
 import { useQuery } from '@tanstack/solid-query'
 import { createSignal, For, Show } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped } from '../data/cache'
+import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
 import { refusal } from '../data/refusal'
 import { useStoreKeyActions } from '../data/store-key-actions'
@@ -32,7 +32,7 @@ export default function StoreKeys() {
     scoped(listAppStoreConnectKeysOptions({ client: client() })),
   )
   const secrets = useQuery(() =>
-    scoped(listInstanceSecretsOptions({ client: client() })),
+    spared(scoped(listInstanceSecretsOptions({ client: client() }))),
   )
   const play = () =>
     answer(secrets)?.secrets.find((secret) => secret.name === PLAY_SECRET)

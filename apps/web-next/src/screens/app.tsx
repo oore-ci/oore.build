@@ -9,7 +9,7 @@ import { useNavigate, useParams, useSearchParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
 import { createSignal, For, Show } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped } from '../data/cache'
+import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
 import { links } from '../data/links'
 import { useAppActions } from '../data/app-actions'
@@ -69,11 +69,13 @@ function Overview(props: {
   const needs = () =>
     everyNeed().filter((need) => need.projectId === project().id)
   const recent = useQuery(() =>
-    scoped(
-      listBuildsOptions({
-        client: client(),
-        query: { project_id: project().id, limit: RECENT },
-      }),
+    spared(
+      scoped(
+        listBuildsOptions({
+          client: client(),
+          query: { project_id: project().id, limit: RECENT },
+        }),
+      ),
     ),
   )
   const builds = () => answer(recent)?.builds ?? []
@@ -135,11 +137,13 @@ function AppPage(props: { detail: ProjectDetailResponse }) {
   const [search, setSearch] = useSearchParams()
   const project = () => props.detail.project
   const asked = useQuery(() =>
-    scoped(
-      listPipelinesOptions({
-        client: client(),
-        path: { project_id: project().id },
-      }),
+    spared(
+      scoped(
+        listPipelinesOptions({
+          client: client(),
+          path: { project_id: project().id },
+        }),
+      ),
     ),
   )
   const pipelines = () => answer(asked)?.pipelines ?? []

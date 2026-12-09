@@ -23,7 +23,7 @@ import {
   rolesFor,
   useAppActions,
 } from '../data/app-actions'
-import { scoped } from '../data/cache'
+import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
 import { seesEveryApp } from '../data/permissions'
 import { session } from '../data/session'
@@ -58,21 +58,27 @@ function Stores(props: { project: Project; actions: Actions }) {
   const overlays = useOverlays()
   const path = () => ({ project_id: props.project.id })
   const asked = useQuery(() =>
-    scoped(getProjectStoresOptions({ client: client(), path: path() })),
+    spared(scoped(getProjectStoresOptions({ client: client(), path: path() }))),
   )
   // App Store keys belong to the instance; only its admins can list them.
   const keys = useQuery(() => {
-    const options = scoped(listAppStoreConnectKeysOptions({ client: client() }))
+    const options = spared(
+      scoped(listAppStoreConnectKeysOptions({ client: client() })),
+    )
     return {
       ...options,
       enabled: options.enabled && seesEveryApp(session().role),
     }
   })
   const secrets = useQuery(() =>
-    scoped(listProjectSecretsOptions({ client: client(), path: path() })),
+    spared(
+      scoped(listProjectSecretsOptions({ client: client(), path: path() })),
+    ),
   )
   const library = useQuery(() =>
-    scoped(listSigningIdentitiesOptions({ client: client(), path: path() })),
+    spared(
+      scoped(listSigningIdentitiesOptions({ client: client(), path: path() })),
+    ),
   )
   const identities = () => answer(library)?.identities ?? []
   const signing = useSigningActions(() => props.project.id)

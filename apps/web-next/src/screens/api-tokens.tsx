@@ -9,7 +9,7 @@ import {
 import { useQuery } from '@tanstack/solid-query'
 import { createMemo, createSignal, For, Show } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped } from '../data/cache'
+import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
 import { seesEveryApp } from '../data/permissions'
 import { refusal } from '../data/refusal'
@@ -53,11 +53,15 @@ export default function ApiTokens() {
     scoped(listApiTokensOptions({ client: client(), query: { limit: MOST } })),
   )
   const apps = useQuery(() =>
-    scoped(listProjectsOptions({ client: client(), query: { limit: 100 } })),
+    spared(
+      scoped(listProjectsOptions({ client: client(), query: { limit: 100 } })),
+    ),
   )
   // Only admins may list accounts, so only they offer a service account.
   const accounts = useQuery(() => ({
-    ...scoped(listUsersOptions({ client: client(), query: { limit: 200 } })),
+    ...spared(
+      scoped(listUsersOptions({ client: client(), query: { limit: 200 } })),
+    ),
     enabled: admin(),
   }))
   const services = createMemo(() =>

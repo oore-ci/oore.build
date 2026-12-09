@@ -6,7 +6,7 @@ import {
 import { useQuery } from '@tanstack/solid-query'
 import { For } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped } from '../data/cache'
+import { scoped, spared } from '../data/cache'
 import { channelLine, newChannel } from '../data/channels'
 import { client } from '../data/client'
 import { links } from '../data/links'
@@ -24,7 +24,9 @@ export default function Channels() {
     ),
   )
   const apps = useQuery(() =>
-    scoped(listProjectsOptions({ client: client(), query: { limit: 100 } })),
+    spared(
+      scoped(listProjectsOptions({ client: client(), query: { limit: 100 } })),
+    ),
   )
   const appName = (id: string | null | undefined) =>
     answer(apps)?.projects.find((app) => app.id === id)?.name

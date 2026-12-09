@@ -15,7 +15,7 @@ import { useNavigate, useParams, useSearchParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
 import { createSignal, For, Show } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped } from '../data/cache'
+import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
 import { links } from '../data/links'
 import { buildsIn, can } from '../data/permissions'
@@ -57,14 +57,18 @@ function Overview(props: {
 }) {
   const path = () => ({ pipeline_id: props.pipeline.id })
   const listed = useQuery(() =>
-    scoped(listPipelineWorkflowsOptions({ client: client(), path: path() })),
+    spared(
+      scoped(listPipelineWorkflowsOptions({ client: client(), path: path() })),
+    ),
   )
   const recent = useQuery(() =>
-    scoped(
-      listBuildsOptions({
-        client: client(),
-        query: { pipeline_id: props.pipeline.id, limit: RECENT },
-      }),
+    spared(
+      scoped(
+        listBuildsOptions({
+          client: client(),
+          query: { pipeline_id: props.pipeline.id, limit: RECENT },
+        }),
+      ),
     ),
   )
   // One workflow, or the one the pipeline is pinned to, is not a list.

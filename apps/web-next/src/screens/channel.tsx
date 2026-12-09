@@ -10,7 +10,7 @@ import { useNavigate, useParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
 import { For, Show } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped } from '../data/cache'
+import { scoped, spared } from '../data/cache'
 import { useChannelActions } from '../data/channel-actions'
 import {
   deliveryLine,
@@ -43,14 +43,18 @@ function ChannelPage(props: { channel: NotificationChannel }) {
   const sheet = useChannelSheet()
   const channel = () => props.channel
   const apps = useQuery(() =>
-    scoped(listProjectsOptions({ client: client(), query: { limit: 100 } })),
+    spared(
+      scoped(listProjectsOptions({ client: client(), query: { limit: 100 } })),
+    ),
   )
   const sent = useQuery(() =>
-    scoped(
-      listNotificationDeliveriesOptions({
-        client: client(),
-        path: { id: props.channel.id },
-      }),
+    spared(
+      scoped(
+        listNotificationDeliveriesOptions({
+          client: client(),
+          path: { id: props.channel.id },
+        }),
+      ),
     ),
   )
   const deliveries = () => answer(sent)?.deliveries ?? []

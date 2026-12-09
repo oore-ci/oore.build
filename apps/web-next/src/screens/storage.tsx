@@ -11,7 +11,7 @@ import {
 import { useQuery } from '@tanstack/solid-query'
 import { createSignal, Show } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped } from '../data/cache'
+import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
 import { refusal } from '../data/refusal'
 import {
@@ -36,7 +36,7 @@ function StoragePage(props: {
   const overlays = useOverlays()
   const save = useSaveStorage()
   const cleaned = useQuery(() =>
-    scoped(getRetentionLastCleanupOptions({ client: client() })),
+    spared(scoped(getRetentionLastCleanupOptions({ client: client() }))),
   )
   const before = () => storageEdit(props.settings, props.policy)
   const [typed, setTyped] = createSignal<StorageEdit>()

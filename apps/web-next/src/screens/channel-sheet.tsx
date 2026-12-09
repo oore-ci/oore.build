@@ -5,7 +5,7 @@ import { listProjectsOptions } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
 import { createSignal, Show } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped } from '../data/cache'
+import { scoped, spared } from '../data/cache'
 import { useChannelActions } from '../data/channel-actions'
 import {
   channelError,
@@ -41,7 +41,9 @@ export function ChannelSheet(props: {
   const overlays = useOverlays()
   const actions = useChannelActions()
   const apps = useQuery(() =>
-    scoped(listProjectsOptions({ client: client(), query: { limit: 100 } })),
+    spared(
+      scoped(listProjectsOptions({ client: client(), query: { limit: 100 } })),
+    ),
   )
   const edit = () => props.sheet.edit()
   const [missing, setMissing] = createSignal<string>()
