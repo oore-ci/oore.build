@@ -24,6 +24,7 @@ const SETTINGS: Array<Place & { for: Audience }> = [
   { title: 'API tokens', href: '/settings/api-tokens', for: 'operators' },
   { title: 'Secrets and keys', href: '/settings/secrets', for: 'admins' },
   { title: 'Storage', href: '/settings/artifacts', for: 'admins' },
+  { title: 'Tester groups', href: '/settings/testers', for: 'admins' },
   { title: 'Users', href: '/settings/users', for: 'admins' },
 ]
 

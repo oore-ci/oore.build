@@ -43,6 +43,10 @@ const Router = createRouter({
       component: lazy(() => import('../screens/store-keys')),
     },
     {
+      path: '/settings/testers',
+      component: lazy(() => import('../screens/tester-groups')),
+    },
+    {
       path: '/settings/users',
       component: lazy(() => import('../screens/users')),
     },
