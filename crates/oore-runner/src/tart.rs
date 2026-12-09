@@ -197,6 +197,75 @@ yes | "$sdkmanager" --licenses > /dev/null || true
 "$sdkmanager" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0'
 "#;
 
+/// A private OCI registry repository prefix, such as `ghcr.io/acme/oore`,
+/// where runners share the VM images they build.
+pub(crate) const REGISTRY_ENV: &str = "OORE_TART_REGISTRY";
+
+/// The registry this runner shares VM images through, when one is set.
+pub(crate) fn image_registry() -> Option<String> {
+    std::env::var(REGISTRY_ENV)
+        .ok()
+        .map(|value| value.trim().trim_end_matches('/').to_ascii_lowercase())
+        .filter(|value| is_registry_reference(value))
+}
+
+/// Where `plan`'s image lives in `registry`. The name is the local image's;
+/// the tag hashes the base and the provision script, so a runner that would
+/// build the image differently (another base, or a newer Oore that changed
+/// the script) never pulls an image it would not have built itself.
+pub(crate) fn registry_reference(registry: &str, plan: &ImagePlan) -> String {
+    let mut hasher = <sha2::Sha256 as sha2::Digest>::new();
+    for part in [plan.base.as_str(), provision_script(plan).as_str()] {
+        sha2::Digest::update(&mut hasher, part.as_bytes());
+        sha2::Digest::update(&mut hasher, [0]);
+    }
+    let digest = hex::encode(sha2::Digest::finalize(hasher));
+    let name = plan
+        .name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>();
+    format!("{registry}/{name}:{}", &digest[..16])
+}
+
+/// Starts `tart push` of a local image to a registry, with progress lines
+/// for the build log like [`spawn_pull`].
+pub(crate) fn spawn_push(
+    tart: &Path,
+    image: &str,
+    reference: &str,
+) -> anyhow::Result<tokio::process::Child> {
+    tokio::process::Command::new(tart)
+        .args(["push", image, reference])
+        .env("CI", "true")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .context("failed to start tart push")
+}
+
+/// Makes the pulled registry image a local image named `image`, then drops
+/// Tart's cached copy of it, which would otherwise hold tens of GB twice.
+pub(crate) async fn adopt_registry_image(
+    tart: &Path,
+    reference: &str,
+    image: &str,
+) -> anyhow::Result<()> {
+    run_tart(tart, &["clone", reference, image], TART_CLONE_TIMEOUT).await?;
+    if let Err(error) = run_tart(tart, &["delete", reference], TART_QUERY_TIMEOUT).await {
+        eprintln!("Warning: could not drop the cached copy of {reference}: {error:#}");
+    }
+    Ok(())
+}
+
 /// Script that turns a base image into one for `plan.flutter_version`.
 pub(crate) fn provision_script(plan: &ImagePlan) -> String {
     let version = shell_quote(&plan.flutter_version);
@@ -1578,6 +1647,31 @@ impl Drop for TartVm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_images_are_tagged_by_how_they_are_built() {
+        let plan = |base: &str, flutter: &str| {
+            plan_image(DEFAULT_IMAGE_TEMPLATE, base, flutter, true, "p1", None).unwrap()
+        };
+        let reference =
+            registry_reference("ghcr.io/acme/oore", &plan(ANDROID_BASE_IMAGE, "3.47.7"));
+        let (name, tag) = reference.rsplit_once(':').unwrap();
+        assert_eq!(name, "ghcr.io/acme/oore/oore-flutter-3.47.7-android");
+        assert_eq!(tag.len(), 16);
+        assert_eq!(
+            reference,
+            registry_reference("ghcr.io/acme/oore", &plan(ANDROID_BASE_IMAGE, "3.47.7"))
+        );
+        // Another base or Flutter version is another image.
+        assert_ne!(
+            reference,
+            registry_reference("ghcr.io/acme/oore", &plan(DEFAULT_BASE_IMAGE, "3.47.7"))
+        );
+        assert_ne!(
+            reference,
+            registry_reference("ghcr.io/acme/oore", &plan(ANDROID_BASE_IMAGE, "3.47.8"))
+        );
+    }
 
     #[test]
     fn resolves_image_from_flutter_version() {

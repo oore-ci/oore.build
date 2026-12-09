@@ -107,6 +107,32 @@ The next build creates a new image for that app. Each edit to the file
 creates another one, and the runner deletes images that no build used for
 30 days.
 
+## 5. Share images between runners
+
+With more than one Runner Mac, each one builds every image itself, an hour or
+more each. Give the runners a private OCI registry instead, such as GitHub
+Container Registry: the first runner to build an image pushes it there, and
+the others pull it.
+
+On each Runner Mac, as the runner account, sign in to the registry and set the
+repository prefix the images go under:
+
+```bash
+tart login ghcr.io
+oore runner config set OORE_TART_REGISTRY ghcr.io/acme/oore-images
+sudo launchctl kickstart -k system/build.oore.oore-runner
+```
+
+The token needs read and write access to packages. Keep the registry private:
+the images hold no secrets, but they are your build environment.
+
+Each image is 30 to 80 GB, so the registry needs room for one per Flutter
+version and `oore.image.yaml` you build with, and the first runner's build
+takes longer while it uploads. An image's tag is a hash of its base image and
+of how Oore sets it up, so runners on another Oore version or base build and
+share their own image instead of pulling one that differs. If the registry is
+unreachable, the runner builds the image itself and the build goes on.
+
 ## Verify the result
 
 - The build log has a `vm-start` step. It records how long the VM took to
@@ -114,6 +140,9 @@ creates another one, and the runner deletes images that no build used for
 - `tart list` on the Runner Mac shows the local image, such as
   `oore-flutter-3.47.7`, and no leftover VM after the build ends.
 - A second build of the same pipeline skips the image build.
+- With a registry, the first build's log ends `vm-start` with
+  `Shared VM image`, and the first build on another runner says the image
+  came from the shared registry.
 
 ## Troubleshooting
 
