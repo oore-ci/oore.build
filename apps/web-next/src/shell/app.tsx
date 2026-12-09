@@ -35,6 +35,10 @@ const Router = createRouter({
       component: lazy(() => import('../screens/storage')),
     },
     {
+      path: '/settings/api-tokens',
+      component: lazy(() => import('../screens/api-tokens')),
+    },
+    {
       path: '/settings/users',
       component: lazy(() => import('../screens/users')),
     },

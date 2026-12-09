@@ -1126,6 +1126,36 @@
   }
 
   /* Field errors and the empty line */
+  .row.set.cks {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+  }
+  .row.set.cks > .cell {
+    line-height: 30px;
+  }
+  .row.set.cks > .r {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 4px 16px;
+    min-height: 30px;
+  }
+  .row.set.cks.long {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .row.set.cks.long > .r {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 16px;
+    max-height: 168px;
+    overflow-y: auto;
+    padding: 2px 0 6px;
+  }
+  .row.set.cks.long .ck {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .row.set .err {
     grid-column: 1 / -1;
     font-size: 13px;

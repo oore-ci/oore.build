@@ -307,9 +307,17 @@ function control(field: FieldProps): JSX.Element {
   }
 }
 
+/** Checks wrap beside their label; a long list stacks under it and scrolls. */
+const LONG = 6
+
+function rowClass(field: FieldProps): string {
+  if (field.kind !== 'checks') return 'row set'
+  return field.options.length > LONG ? 'row set cks long' : 'row set cks'
+}
+
 export function Field(props: FieldProps) {
   return (
-    <div class="row set">
+    <div class={rowClass(props)}>
       <div class="cell">{props.label}</div>
       <div class="r">{control(props)}</div>
       <Show when={props.error}>

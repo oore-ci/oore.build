@@ -63,10 +63,7 @@ export function otherRoles(user: Pick<User, 'role' | 'status'>) {
     : GIVEN_ROLES.filter((role) => role.id !== user.role)
 }
 
-export function split(users: ReadonlyArray<User>): {
-  people: Array<User>
-  services: Array<User>
-} {
+export function split(users: ReadonlyArray<User>) {
   return {
     people: users.filter((user) => !isService(user)),
     services: users.filter(isService),
