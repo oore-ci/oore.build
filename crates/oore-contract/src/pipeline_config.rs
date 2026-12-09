@@ -28,7 +28,8 @@ pub const MAX_STEP_NAME_LENGTH: usize = 100;
 
 /// Where a step sits relative to the platform builds. Android signing and the
 /// iOS export seam apply to `build` steps only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum StepPhase {
     PreBuild,
@@ -1218,7 +1219,8 @@ fn default_app_store_destination() -> AppStoreDestination {
 }
 
 /// `signing`: names of identities in the project's credential library.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SigningSpec {
     /// An Android keystore. It signs release builds.
@@ -1296,7 +1298,8 @@ pub struct InlineStep {
 pub const MAX_STEP_DEVICES: usize = 8;
 
 /// The kind of device a step runs on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum DevicePlatform {
     /// An iOS simulator.
@@ -1323,7 +1326,8 @@ impl DevicePlatform {
 
 /// A simulator or emulator a step runs on. `model` and `os` default to the
 /// newest the runner has installed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DeviceSpec {
     pub platform: DevicePlatform,
