@@ -353,13 +353,56 @@ pub async fn dispatch_build_approval_needed(
         return Ok(());
     };
     let deliveries = enqueue(pool, &notification).await?;
-    {
-        let mut conn = pool.acquire().await?;
-        if let Err(error) = queue_personal(&mut conn, &notification).await {
-            warn!(%error, build_id, "personal approval email not queued");
-        }
+    if let Err(error) = queue_approval_emails(pool, build_id, &notification).await {
+        warn!(%error, build_id, "personal approval email not queued");
     }
     deliver(pool.clone(), encryption_key.into(), deliveries).await;
+    Ok(())
+}
+
+/// Email the people who may decide the build: a track's approvers when the
+/// build publishes to a track with an approval rule, otherwise everyone who
+/// may approve builds in the app.
+async fn queue_approval_emails(
+    pool: &SqlitePool,
+    build_id: &str,
+    notification: &Notification,
+) -> anyhow::Result<()> {
+    let environments = crate::signing_identities::job_approval_environments(pool, build_id).await?;
+    let (Some(project_id), false) = (notification.project_id.as_deref(), environments.is_empty())
+    else {
+        let mut conn = pool.acquire().await?;
+        return queue_personal(&mut conn, notification).await;
+    };
+    let people: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, role FROM users WHERE status = 'active' AND kind = 'person'")
+            .fetch_all(pool)
+            .await?;
+    let mut approvers = Vec::new();
+    for (user_id, role) in people {
+        if crate::builds::person_may_approve_for_environments(
+            pool,
+            project_id,
+            &user_id,
+            &role,
+            &environments,
+        )
+        .await?
+        {
+            approvers.push(user_id);
+        }
+    }
+    let (subject, html) = build_email_html(&notification.payload);
+    let mut conn = pool.acquire().await?;
+    crate::personal::queue_for_audience(
+        &mut conn,
+        crate::personal::Audience::BuildApprovers {
+            user_ids: &approvers,
+        },
+        &subject,
+        &html,
+    )
+    .await?;
     Ok(())
 }
 

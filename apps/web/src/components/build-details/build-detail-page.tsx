@@ -433,8 +433,11 @@ export function BuildDetailPage({
   // Worked out before the loading states return, so the shortcuts and
   // Quick open actions below register on every render.
   const loadedBuild = data?.build
+  // The daemon says who may decide: a build that publishes to a track with
+  // an approval rule waits for that track's approvers.
   const canDecideApproval =
-    loadedBuild?.approval?.state === 'pending' && canApproveBuild
+    loadedBuild?.approval?.state === 'pending' &&
+    (loadedBuild.approval.can_decide ?? canApproveBuild)
   const canRerun = !!loadedBuild && isTerminal && canTriggerBuild
   // A maintainer rejects rather than cancels a build waiting for approval.
   const canCancel =
