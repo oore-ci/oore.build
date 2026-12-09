@@ -6,7 +6,8 @@ import { useQuery } from '@tanstack/solid-query'
 import { createSignal, For, lazy, onSettled, Show } from 'solid-js'
 import { scoped, spared, unsigned } from '../data/cache'
 import { client } from '../data/client'
-import { chooseInstance, savedInstances, session } from '../data/session'
+import { session } from '../data/session'
+import { chooseInstance, savedInstances } from '../data/session-edit'
 import {
   addressOf,
   ELSEWHERE,

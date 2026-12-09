@@ -6,7 +6,7 @@ import type {
   SetupSummaryResponse,
 } from '@oore/client/models'
 import { refusal, refusalCode } from './refusal'
-import { isLoopback } from './sign-in'
+import { isLoopback } from './opening'
 
 export type Access = 'local' | 'oidc' | 'trusted_proxy'
 

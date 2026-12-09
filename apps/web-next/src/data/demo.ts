@@ -12,7 +12,7 @@ import { readDemoScenario, resetDemoState } from 'web-src/demo/state'
 import { isDemoMutationBlocked, READ_ONLY_REASON } from 'web-src/lib/demo-mode'
 import { client, guardRequests } from './client'
 import { restoreSession, session } from './session'
-import { standsAlone } from './sign-in'
+import { standsAlone } from './opening'
 
 function seedInstance(): void {
   const instance = {

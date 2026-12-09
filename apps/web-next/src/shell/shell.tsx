@@ -6,12 +6,11 @@ import { useIsRouting, useLocation } from '@solidjs/router'
 import type { JSX } from '@solidjs/web'
 import { useQuery } from '@tanstack/solid-query'
 import { createEffect, Errored, For, lazy, Loading, Show } from 'solid-js'
-import { personName } from '../data/account'
 import { scoped } from '../data/cache'
 import { client } from '../data/client'
 import { isTester } from '../data/permissions'
 import { session } from '../data/session'
-import { signInHref, standsAlone } from '../data/sign-in'
+import { signInHref, standsAlone } from '../data/opening'
 import { Notice, type Blocker } from '../kit/notice'
 import { Pending } from '../kit/pending'
 import { Failed } from './failed'
@@ -173,7 +172,7 @@ function Sidebar() {
           <Show when={me.data?.user}>
             {(user) => (
               <a class="who" href="/account">
-                {personName(user())}
+                {user().display_name?.trim() || user().email}
               </a>
             )}
           </Show>

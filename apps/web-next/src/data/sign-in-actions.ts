@@ -10,7 +10,8 @@ import {
 import { cache } from './cache'
 import { client } from './client'
 import { queryHasTag } from './live-events'
-import { leaveSession, session, startSession, type SignedIn } from './session'
+import { session } from './session'
+import { leaveSession, startSession, type SignedIn } from './session-edit'
 import { callbackCheck, safeRedirect, type Way } from './sign-in'
 
 // The React app keeps the round trip under the same names.

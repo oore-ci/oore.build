@@ -4,7 +4,7 @@ import '@ui-sdk/core/layer.css'
 import './kit/kit.css'
 import { render } from '@solidjs/web'
 import { session } from './data/session'
-import { openingAddress } from './data/sign-in'
+import { openingAddress } from './data/opening'
 import { App } from './shell/app'
 
 async function boot(): Promise<void> {

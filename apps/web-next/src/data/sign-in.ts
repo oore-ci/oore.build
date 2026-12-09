@@ -1,19 +1,19 @@
 // How someone signs in to the Oore in use. Pure rules; the requests are in
 // `sign-in-actions.ts`.
 import type { SetupStatus } from '@oore/client/models'
+import { isLoopback } from './opening'
 import { refusal, refusalCode } from './refusal'
+
+export {
+  isLoopback,
+  openingAddress,
+  safeRedirect,
+  signInHref,
+  standsAlone,
+} from './opening'
 
 /** `elsewhere`: a local-only Oore opened from another machine. */
 export type Way = 'oidc' | 'local' | 'recovery' | 'trusted_proxy' | 'elsewhere'
-
-export function isLoopback(hostname: string): boolean {
-  return (
-    hostname === 'localhost' ||
-    hostname === '127.0.0.1' ||
-    hostname === '::1' ||
-    hostname === '[::1]'
-  )
-}
 
 /**
  * A local-only Oore signs people in only on its own Mac. Anywhere else, a
@@ -40,61 +40,6 @@ export const ELSEWHERE = 'Local only. Sign in on the Mac that runs Oore.'
 export function recoveryFrom(hash: string): string | undefined {
   const value = new URLSearchParams(hash.replace(/^#/, '')).get('recovery')
   return value && /^oore_recovery_[0-9a-f]{64}$/.test(value) ? value : undefined
-}
-
-/**
- * Signing in and first setup. These pages stand alone, without the
- * sidebar, and are never where a sign-in leads.
- */
-const SIGN_IN_PATHS = ['/login', '/auth', '/setup']
-
-export function standsAlone(pathname: string): boolean {
-  return SIGN_IN_PATHS.some(
-    (path) => pathname === path || pathname.startsWith(`${path}/`),
-  )
-}
-
-/**
- * Where the app should open instead of the address it was given: the
- * sign-in page for someone signed out, and away from it for someone signed
- * in. Nothing when the address is fine.
- */
-export function openingAddress(
-  url: Pick<URL, 'pathname' | 'search' | 'hash' | 'origin'>,
-  signedIn: boolean,
-): string | undefined {
-  if (!signedIn) {
-    return standsAlone(url.pathname)
-      ? undefined
-      : signInHref(`${url.pathname}${url.search}${url.hash}`, url.origin)
-  }
-  if (url.pathname !== '/login') return undefined
-  const back = new URLSearchParams(url.search).get('redirect')
-  return safeRedirect(back, url.origin) ?? '/'
-}
-
-/**
- * `value` as a path of this app that is safe to open after sign-in. Another
- * site, a protocol-relative address and the sign-in pages are refused.
- */
-export function safeRedirect(
-  value: string | null | undefined,
-  origin: string,
-): string | undefined {
-  if (!value?.startsWith('/')) return undefined
-  if (value.startsWith('//') || value.startsWith('/\\')) return undefined
-  if (!URL.canParse(value, origin)) return undefined
-  const url = new URL(value, origin)
-  if (url.origin !== new URL(origin).origin) return undefined
-  if (standsAlone(url.pathname)) return undefined
-  const path = `${url.pathname}${url.search}${url.hash}`
-  return path === '/' ? undefined : path
-}
-
-/** The sign-in page's address that comes back to `path` afterwards. */
-export function signInHref(path: string, origin: string): string {
-  const back = safeRedirect(path, origin)
-  return back ? `/login?redirect=${encodeURIComponent(back)}` : '/login'
 }
 
 const RECOVERY_SPENT =

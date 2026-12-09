@@ -1,7 +1,7 @@
 // The people of the demo dataset. Only a demo build loads this module.
 import { DEMO_PERSONAS, getDemoSession } from 'web-src/demo/personas'
 import { cache } from './cache'
-import { startSession } from './session'
+import { startSession } from './session-edit'
 
 export const demoPeople = DEMO_PERSONAS.map((person) => ({
   id: person.userId,

@@ -1,6 +1,7 @@
 // The link `oore setup` opens carries a token after the `#`. It leaves the
 // address bar before anything renders.
-import { chooseInstance, savedInstances, session } from './session'
+import { session } from './session'
+import { chooseInstance, savedInstances } from './session-edit'
 import { setupLink, type SetupLink } from './setup'
 import { rereadSetupSession } from './setup-session'
 
