@@ -103,6 +103,8 @@ const Router = createRouter({
       component: lazy(() => import('../screens/release')),
     },
     { path: '/account', component: lazy(() => import('../screens/account')) },
+    { path: '/device', component: lazy(() => import('../screens/device')) },
+    { path: '/connect', component: lazy(() => import('../screens/connect')) },
     { path: '/login', component: lazy(() => import('../screens/sign-in')) },
     {
       path: '/auth/callback',

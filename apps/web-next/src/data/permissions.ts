@@ -3,6 +3,7 @@
 import type { ProjectRole, UserRole } from '@oore/client/models'
 
 export type Permission =
+  | 'api_tokens:write'
   | 'builds:read'
   | 'builds:write'
   | 'integrations:write'
@@ -11,6 +12,7 @@ export type Permission =
   | 'runners:write'
 
 const DEVELOPER: ReadonlySet<Permission> = new Set([
+  'api_tokens:write',
   'builds:read',
   'builds:write',
   'runners:read',
