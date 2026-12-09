@@ -263,14 +263,14 @@ clean-rust-debug:
 
 # OpenAPI
 gen-openapi:
-	cargo run -p oore-contract --bin openapi-export --locked > apps/docs/public/openapi.json
+	cargo run -p oore-contract --features openapi --bin openapi-export --locked > apps/docs/public/openapi.json
 	@echo "OpenAPI spec generated → apps/docs/public/openapi.json"
 
 check-openapi:
 	@set -eu; \
 		openapi_tmp="$$(mktemp)"; \
 		trap 'rm -f "$$openapi_tmp"' EXIT; \
-		cargo run -p oore-contract --bin openapi-export --locked > "$$openapi_tmp"; \
+		cargo run -p oore-contract --features openapi --bin openapi-export --locked > "$$openapi_tmp"; \
 		if ! cmp -s apps/docs/public/openapi.json "$$openapi_tmp"; then \
 			echo "apps/docs/public/openapi.json is stale; run make gen-openapi"; \
 			exit 1; \
