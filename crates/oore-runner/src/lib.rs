@@ -40,6 +40,7 @@ mod analyzer;
 mod app_store_preflight;
 mod app_store_upload;
 mod caches;
+mod devices;
 mod metrics;
 mod publish;
 mod repository_notes;
@@ -248,8 +249,27 @@ fn create_project_workspace_in(
     }
 }
 
+/// Where build workspaces live. macOS keeps them in the per-user temp
+/// folder. Linux often mounts /tmp as tmpfs, where Gradle would fill memory,
+/// so they go under the user's cache folder (`$XDG_CACHE_HOME/oore` or
+/// `~/.cache/oore`) instead.
+fn runner_workspace_parent() -> anyhow::Result<PathBuf> {
+    if cfg!(target_os = "macos") {
+        return Ok(std::env::temp_dir());
+    }
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .context("HOME is not set, so the runner cannot place its workspaces")?;
+    let parent = base.join("oore");
+    fs::create_dir_all(&parent)
+        .with_context(|| format!("failed to create {}", parent.display()))?;
+    Ok(parent)
+}
+
 fn prepare_runner_workspace_root() -> anyhow::Result<PathBuf> {
-    let path = std::env::temp_dir().join(RUNNER_WORKSPACE_ROOT_NAME);
+    let path = runner_workspace_parent()?.join(RUNNER_WORKSPACE_ROOT_NAME);
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -350,13 +370,54 @@ pub fn runner_version_for_executable(executable: &Path) -> String {
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
 }
 
+/// The Linux distribution from `/etc/os-release`: its id (such as `ubuntu`),
+/// version (such as `24.04`) and the name people know it by.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct LinuxRelease {
+    id: String,
+    version: String,
+    pretty_name: String,
+}
+
+fn parse_os_release(text: &str) -> LinuxRelease {
+    let mut release = LinuxRelease::default();
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .to_string();
+        match key.trim() {
+            "ID" => release.id = value,
+            "VERSION_ID" => release.version = value,
+            "PRETTY_NAME" => release.pretty_name = value,
+            _ => {}
+        }
+    }
+    release
+}
+
+fn linux_release() -> LinuxRelease {
+    ["/etc/os-release", "/usr/lib/os-release"]
+        .into_iter()
+        .find_map(|path| fs::read_to_string(path).ok())
+        .map(|text| parse_os_release(&text))
+        .unwrap_or_default()
+}
+
 pub async fn detect_capabilities() -> serde_json::Value {
-    let os_version = std::process::Command::new("sw_vers")
-        .arg("-productVersion")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map_or_default(|s| s.trim().to_string());
+    let linux = (std::env::consts::OS == "linux").then(linux_release);
+    let os_version = match &linux {
+        Some(release) => release.version.clone(),
+        None => std::process::Command::new("sw_vers")
+            .arg("-productVersion")
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map_or_default(|s| s.trim().to_string()),
+    };
 
     let xcode_version = std::process::Command::new("xcodebuild")
         .arg("-version")
@@ -376,7 +437,7 @@ pub async fn detect_capabilities() -> serde_json::Value {
         .unwrap_or_default();
     let toolchain = toolchain::refresh().await;
 
-    serde_json::json!({
+    let mut capabilities = serde_json::json!({
         "os": std::env::consts::OS,
         "os_version": os_version,
         "arch": arch,
@@ -385,7 +446,12 @@ pub async fn detect_capabilities() -> serde_json::Value {
         "version": version,
         "protocol_version": RUNNER_PROTOCOL_VERSION,
         "toolchain": toolchain,
-    })
+    });
+    if let Some(release) = linux.filter(|release| !release.id.is_empty()) {
+        capabilities["distro"] = release.id.into();
+        capabilities["os_name"] = release.pretty_name.into();
+    }
+    capabilities
 }
 
 pub fn get_hostname() -> String {
@@ -979,6 +1045,9 @@ fn find_apksigner() -> PathBuf {
     let roots = roots.chain(
         std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Android/sdk")),
     );
+    #[cfg(not(target_os = "macos"))]
+    let roots =
+        roots.chain(std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Android/Sdk")));
 
     for root in roots {
         let build_tools = root.join("build-tools");
@@ -1039,6 +1108,15 @@ fn find_android_signing_java() -> Option<ResolvedAndroidJava> {
                 return Some(java);
             }
         }
+    }
+
+    // Elsewhere, the JDK the `java` on the PATH belongs to, as the runner's
+    // tool check finds it (SDKMAN, asdf, /usr/bin/java and so on).
+    #[cfg(not(target_os = "macos"))]
+    if let Some(home) = toolchain::java_home_from_path()
+        && let Some(java) = resolve_android_signing_java(&home)
+    {
+        return Some(java);
     }
 
     None
@@ -4752,6 +4830,36 @@ fn require_runner_labels(
     Ok(())
 }
 
+/// Runners on Linux build Android on the host. Stop before any command runs
+/// when the plan needs a Mac, which the scheduler prevents unless a
+/// repository file asks for more than the pipeline does.
+fn require_host_can_build(
+    os: &str,
+    platforms: &[BuildPlatform],
+    isolation: BuildIsolation,
+) -> anyhow::Result<()> {
+    if os == "macos" || !oore_contract::needs_macos_host(platforms, isolation) {
+        return Ok(());
+    }
+    if isolation == BuildIsolation::Vm {
+        anyhow::bail!(
+            "This runner runs {os}, and isolation: vm needs a Mac with Tart. Use isolation: host, or run the pipeline on a macOS runner"
+        );
+    }
+    let apple = platforms
+        .iter()
+        .filter_map(|platform| match platform {
+            BuildPlatform::Ios => Some("iOS"),
+            BuildPlatform::Macos => Some("macOS"),
+            BuildPlatform::Android => None,
+        })
+        .collect::<Vec<_>>();
+    anyhow::bail!(
+        "This runner runs {os}, and {} builds need a Mac. Build only Android on this runner, or add `macos` to the pipeline's runner labels",
+        apple.join(" and ")
+    )
+}
+
 fn resolve_execution_plan(
     workspace: &Path,
     snapshot: &serde_json::Value,
@@ -5819,6 +5927,10 @@ async fn execute_build_steps(
     .await
     .is_ok_and(|plan| plan.google_play.is_some());
     let execution_plan = match resolve_execution_plan(&workspace, snapshot, build_play_bundle)
+        .and_then(|plan| {
+            require_host_can_build(std::env::consts::OS, &plan.platforms, plan.isolation)?;
+            Ok(plan)
+        })
         .and_then(|plan| apply_secret_references(plan, &secrets))
     {
         Ok(plan) => plan,
@@ -6240,6 +6352,8 @@ async fn execute_build_steps(
         test_reports::TEST_REPORTS_DIR_ENV.to_string(),
         step_test_reports_dir.display().to_string(),
     ));
+    // Where steps run: the host workspace, or the guest's in a VM.
+    let step_workspace = guest_workspace.clone().unwrap_or_else(|| workspace.clone());
     let mut report_path_prefixes = vec![workspace.clone()];
     report_path_prefixes.extend(guest_workspace);
 
@@ -6277,11 +6391,24 @@ async fn execute_build_steps(
                 Err(e) => return (steps, Err(e)),
             };
             ios_signing_command_applied |= command_applied;
+            let step_stem = report_file_stem(&step_name);
+            let normalized_command = match &plan_step.device {
+                Some(_) => devices::with_device_flag(&normalized_command),
+                None => normalized_command,
+            };
             let normalized_command = test_reports::with_test_file_reporter(
                 &normalized_command,
-                &step_test_reports_dir.join(format!("{}.json", report_file_stem(&step_name))),
+                &step_test_reports_dir.join(format!("{step_stem}.json")),
             );
             let command_preview = render_command_preview(&normalized_command, &step_env);
+            // A device step runs its command inside the device wrapper; the
+            // log shows the command itself.
+            let run_command = match &plan_step.device {
+                Some(device) => {
+                    devices::wrap(&normalized_command, device, &step_workspace, &step_stem)
+                }
+                None => normalized_command.clone(),
+            };
 
             let _ = append_runner_log_line(
                 client,
@@ -6354,10 +6481,26 @@ async fn execute_build_steps(
                 .await;
             }
 
+            if let Some(device) = &plan_step.device {
+                let _ = append_runner_log_line(
+                    client,
+                    daemon_url,
+                    config,
+                    &job.build_id,
+                    log_seq,
+                    "stdout",
+                    &format!(
+                        "[oore-device] This step runs on {}, created for it and removed after",
+                        devices::describe(device)
+                    ),
+                )
+                .await;
+            }
+
             let spawned = match &vm {
-                Some(vm) => vm.vm.spawn_step(&normalized_command, &step_env).await,
+                Some(vm) => vm.vm.spawn_step(&run_command, &step_env).await,
                 None => {
-                    let mut step_cmd = repository_shell_command(&normalized_command, &workspace);
+                    let mut step_cmd = repository_shell_command(&run_command, &workspace);
                     step_cmd
                         .stdout(std::process::Stdio::piped())
                         .stderr(std::process::Stdio::piped())
@@ -6391,6 +6534,11 @@ async fn execute_build_steps(
                 && let Err(error) = restore_vm_gradle_signing(&vm.vm, dir).await
             {
                 return (steps, Err(error));
+            }
+            // A canceled host step can leave its device behind; a VM's goes
+            // with the VM.
+            if plan_step.device.is_some() && vm.is_none() {
+                remove_leftover_device(&workspace, &step_stem).await;
             }
 
             let finished = now_unix();
@@ -6474,8 +6622,23 @@ async fn execute_build_steps(
                         &test_reports_dir,
                         &report_path_prefixes,
                         &step_name,
+                        plan_step.device.as_ref().map(|device| {
+                            devices::take_device_name(&workspace, &step_stem, device)
+                        }),
                     )
                     .await;
+                    if plan_step.device.is_some() && exit_code != 0 {
+                        upload_device_capture(
+                            client,
+                            daemon_url,
+                            config,
+                            &job.build_id,
+                            log_seq,
+                            &workspace,
+                            &step_stem,
+                        )
+                        .await;
+                    }
                     // The host removed the reports it read; remove the guest's
                     // too, or the next step's copy back reports them again.
                     if let Some(vm) = vm
@@ -8363,6 +8526,15 @@ async fn ensure_vm_image(
     if tart::local_image_exists(tart_bin, &plan.name).await? {
         return Ok(());
     }
+    let shared = tart::image_registry().map(|registry| tart::registry_reference(&registry, plan));
+    if let Some(reference) = &shared
+        && pull_shared_image(
+            job, client, daemon_url, config, log_seq, authority, tart_bin, reference, plan,
+        )
+        .await?
+    {
+        return Ok(());
+    }
 
     let _ = append_runner_log_line(
         client,
@@ -8453,6 +8625,148 @@ async fn ensure_vm_image(
         log_seq,
         "stdout",
         &format!("VM image {} is ready and cached on this runner", plan.name),
+    )
+    .await;
+    if let Some(reference) = &shared {
+        push_shared_image(
+            job, client, daemon_url, config, log_seq, authority, tart_bin, reference, plan,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Takes `plan`'s image from the shared registry instead of building it.
+/// `Ok(false)` when the registry does not have it or cannot be reached: the
+/// runner then builds the image itself, as it would without a registry.
+#[allow(clippy::too_many_arguments)]
+async fn pull_shared_image(
+    job: &ClaimedJob,
+    client: &reqwest::Client,
+    daemon_url: &str,
+    config: &RunnerConfig,
+    log_seq: &mut BuildLogCursor,
+    authority: &Arc<BuildAuthorityState>,
+    tart_bin: &Path,
+    reference: &str,
+    plan: &tart::ImagePlan,
+) -> anyhow::Result<bool> {
+    let _ = append_runner_log_line(
+        client,
+        daemon_url,
+        config,
+        &job.build_id,
+        log_seq,
+        "stdout",
+        &format!(
+            "This runner has no VM image {}; looking for it in the shared registry as {reference}",
+            plan.name
+        ),
+    )
+    .await;
+    let child = tart::spawn_pull(tart_bin, reference)?;
+    let status = run_and_stream(
+        child,
+        client,
+        daemon_url,
+        config,
+        &job.build_id,
+        log_seq,
+        poll_cancellation(client, daemon_url, config, &job.build_id, authority.clone()),
+    )
+    .await;
+    let note = match status {
+        None => return Err(authority.terminated()),
+        Some(status) if status.success() => {
+            match tart::adopt_registry_image(tart_bin, reference, &plan.name).await {
+                Ok(()) => {
+                    let _ = append_runner_log_line(
+                        client,
+                        daemon_url,
+                        config,
+                        &job.build_id,
+                        log_seq,
+                        "stdout",
+                        &format!(
+                            "VM image {} came from the shared registry and is cached on this runner",
+                            plan.name
+                        ),
+                    )
+                    .await;
+                    return Ok(true);
+                }
+                Err(error) => format!("Using {reference} failed ({error:#})"),
+            }
+        }
+        Some(_) => format!("The shared registry has no {reference}, or Tart could not reach it"),
+    };
+    let _ = append_runner_log_line(
+        client,
+        daemon_url,
+        config,
+        &job.build_id,
+        log_seq,
+        "stdout",
+        &format!("{note}; building the image on this runner instead"),
+    )
+    .await;
+    Ok(false)
+}
+
+/// Shares a freshly built image, so other runners pull it instead of
+/// building it again. A failed push only costs those runners a build of
+/// their own, so it never fails this build.
+#[allow(clippy::too_many_arguments)]
+async fn push_shared_image(
+    job: &ClaimedJob,
+    client: &reqwest::Client,
+    daemon_url: &str,
+    config: &RunnerConfig,
+    log_seq: &mut BuildLogCursor,
+    authority: &Arc<BuildAuthorityState>,
+    tart_bin: &Path,
+    reference: &str,
+    plan: &tart::ImagePlan,
+) -> anyhow::Result<()> {
+    let _ = append_runner_log_line(
+        client,
+        daemon_url,
+        config,
+        &job.build_id,
+        log_seq,
+        "stdout",
+        &format!(
+            "Sharing VM image {} with other runners as {reference}; Tart reports its progress below",
+            plan.name
+        ),
+    )
+    .await;
+    let child = tart::spawn_push(tart_bin, &plan.name, reference)?;
+    let status = run_and_stream(
+        child,
+        client,
+        daemon_url,
+        config,
+        &job.build_id,
+        log_seq,
+        poll_cancellation(client, daemon_url, config, &job.build_id, authority.clone()),
+    )
+    .await;
+    let line = match status {
+        None => return Err(authority.terminated()),
+        Some(status) if status.success() => format!("Shared VM image {reference}"),
+        Some(status) => format!(
+            "Sharing VM image {reference} failed with {status}; the build goes on, and other runners build the image themselves. Check `tart login` for the registry on this runner"
+        ),
+    };
+    let _ = append_runner_log_line(
+        client,
+        daemon_url,
+        config,
+        &job.build_id,
+        log_seq,
+        "stdout",
+        &line,
     )
     .await;
     Ok(())
@@ -8633,6 +8947,61 @@ fn report_file_stem(step_name: &str) -> String {
 
 /// Copy the report a v2 step declares in `reports.tests` into the reports
 /// directory the runner reads after every step.
+/// Removes a device a host step left behind when it was canceled before its
+/// wrapper could.
+async fn remove_leftover_device(workspace: &Path, step_stem: &str) {
+    let state = devices::state_file(workspace, step_stem);
+    if !state.exists() {
+        return;
+    }
+    let mut command = repository_shell_command(&devices::cleanup_command(&state), workspace);
+    command
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    scrub_managed_runner_env(&mut command);
+    let _ = tokio::time::timeout(Duration::from_secs(60), command.status()).await;
+}
+
+/// Uploads the screenshot a failed device step saved, as a build artifact,
+/// since the build stops before the artifacts step.
+async fn upload_device_capture(
+    client: &reqwest::Client,
+    daemon_url: &str,
+    config: &RunnerConfig,
+    build_id: &str,
+    log_seq: &mut BuildLogCursor,
+    workspace: &Path,
+    step_stem: &str,
+) {
+    let file_name = format!("{step_stem}.png");
+    let path = workspace.join(devices::CAPTURES_SUBDIR).join(&file_name);
+    if !path.is_file() {
+        return;
+    }
+    let name = format!("device-failure-{file_name}");
+    let line = match upload_artifact_file(
+        client,
+        daemon_url,
+        config,
+        build_id,
+        &path,
+        "generic",
+        &name,
+        serde_json::json!({ "device_capture": true }),
+    )
+    .await
+    {
+        Ok(()) => format!("[oore-device] Uploaded the failure screenshot as the artifact {name}"),
+        Err(error) => format!("[oore-device] Could not upload the failure screenshot: {error:#}"),
+    };
+    let _ = fs::remove_file(&path);
+    let _ = append_runner_log_line(
+        client, daemon_url, config, build_id, log_seq, "stdout", &line,
+    )
+    .await;
+}
+
 fn copy_declared_test_report(
     workspace: &Path,
     report: &str,
@@ -8692,15 +9061,17 @@ async fn report_step_tests(
     reports_dir: &Path,
     workspaces: &[PathBuf],
     step_name: &str,
+    device: Option<String>,
 ) {
     let masker = &log_seq.masker;
-    let Some(report) =
+    let Some(mut report) =
         test_reports::collect_test_reports(reports_dir, workspaces, step_name, |text| {
             masker.mask(text)
         })
     else {
         return;
     };
+    report.device = device;
     let _ = append_runner_log_line(
         client,
         daemon_url,
@@ -9376,87 +9747,112 @@ async fn scan_and_upload_artifacts(
     println!("Found {} artifact(s) to upload", artifacts.len());
 
     for (path, artifact_type, name) in &artifacts {
-        let file_size = i64::try_from(tokio::fs::metadata(path).await?.len())
-            .context("artifact size exceeds the supported range")?;
-        let checksum = Some(compute_file_sha256(path).await?);
-
-        let metadata = match ios_metadata {
-            Some(value) if artifact_type == "ipa" => value.clone(),
-            _ => serde_json::json!({}),
-        };
-
-        let body = serde_json::json!({
-            "name": name,
-            "artifact_type": artifact_type,
-            "file_size": Some(file_size),
-            "checksum": checksum,
-            "metadata": metadata,
-        });
-
-        let resp = reserve_artifact(client, daemon_url, config, build_id, name, body).await?;
-
-        let create_resp: oore_contract::CreateArtifactResponse = resp.json().await?;
-        let artifact_id = create_resp.artifact.id;
-        let upload_url = runner_artifact_upload_url(daemon_url, &create_resp.upload_url);
-
-        if upload_url.is_empty() {
-            abort_artifact(
-                client,
-                daemon_url,
-                config,
-                build_id,
-                &artifact_id,
-                "artifact storage is not configured",
-            )
-            .await;
-            anyhow::bail!("artifact storage is not configured for {name}");
-        }
-
-        let upload = async {
-            let file = tokio::fs::File::open(path)
-                .await
-                .with_context(|| format!("failed to open artifact {name}"))?;
-            let response = client
-                .put(&upload_url)
-                .header(reqwest::header::CONTENT_LENGTH, file_size.to_string())
-                .body(artifact_upload_body(file))
-                .send()
-                .await?;
-            if !response.status().is_success() {
-                anyhow::bail!("upload returned HTTP {}", response.status());
-            }
-            let response = client
-                .post(format!(
-                    "{}/v1/runners/{}/jobs/{}/artifacts/{}/complete",
-                    daemon_url, config.runner_id, build_id, artifact_id
-                ))
-                .bearer_auth(&config.runner_token)
-                .json(&CompleteArtifactRequest {
-                    error_message: None,
-                })
-                .send()
-                .await?;
-            if !response.status().is_success() {
-                anyhow::bail!("completion returned HTTP {}", response.status());
-            }
-            let _: CompleteArtifactResponse = response.json().await?;
-            Ok::<_, anyhow::Error>(())
-        }
-        .await;
-        if let Err(error) = upload {
-            abort_artifact(
-                client,
-                daemon_url,
-                config,
-                build_id,
-                &artifact_id,
-                &error.to_string(),
-            )
-            .await;
-            return Err(error.context(format!("failed to finalize artifact {name}")));
-        }
+        upload_artifact_file(
+            client,
+            daemon_url,
+            config,
+            build_id,
+            path,
+            artifact_type,
+            name,
+            match ios_metadata {
+                Some(value) if artifact_type == "ipa" => value.clone(),
+                _ => serde_json::json!({}),
+            },
+        )
+        .await?;
         println!("  Uploaded artifact {}", name);
     }
+    Ok(())
+}
+
+/// Reserves, uploads and completes one build artifact.
+#[allow(clippy::too_many_arguments)]
+async fn upload_artifact_file(
+    client: &reqwest::Client,
+    daemon_url: &str,
+    config: &RunnerConfig,
+    build_id: &str,
+    path: &Path,
+    artifact_type: &str,
+    name: &str,
+    metadata: serde_json::Value,
+) -> anyhow::Result<()> {
+    let file_size = i64::try_from(tokio::fs::metadata(path).await?.len())
+        .context("artifact size exceeds the supported range")?;
+    let checksum = Some(compute_file_sha256(path).await?);
+
+    let body = serde_json::json!({
+        "name": name,
+        "artifact_type": artifact_type,
+        "file_size": Some(file_size),
+        "checksum": checksum,
+        "metadata": metadata,
+    });
+
+    let resp = reserve_artifact(client, daemon_url, config, build_id, name, body).await?;
+
+    let create_resp: oore_contract::CreateArtifactResponse = resp.json().await?;
+    let artifact_id = create_resp.artifact.id;
+    let upload_url = runner_artifact_upload_url(daemon_url, &create_resp.upload_url);
+
+    if upload_url.is_empty() {
+        abort_artifact(
+            client,
+            daemon_url,
+            config,
+            build_id,
+            &artifact_id,
+            "artifact storage is not configured",
+        )
+        .await;
+        anyhow::bail!("artifact storage is not configured for {name}");
+    }
+
+    let upload = async {
+        let file = tokio::fs::File::open(path)
+            .await
+            .with_context(|| format!("failed to open artifact {name}"))?;
+        let response = client
+            .put(&upload_url)
+            .header(reqwest::header::CONTENT_LENGTH, file_size.to_string())
+            .body(artifact_upload_body(file))
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            anyhow::bail!("upload returned HTTP {}", response.status());
+        }
+        let response = client
+            .post(format!(
+                "{}/v1/runners/{}/jobs/{}/artifacts/{}/complete",
+                daemon_url, config.runner_id, build_id, artifact_id
+            ))
+            .bearer_auth(&config.runner_token)
+            .json(&CompleteArtifactRequest {
+                error_message: None,
+            })
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            anyhow::bail!("completion returned HTTP {}", response.status());
+        }
+        let _: CompleteArtifactResponse = response.json().await?;
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    if let Err(error) = upload {
+        abort_artifact(
+            client,
+            daemon_url,
+            config,
+            build_id,
+            &artifact_id,
+            &error.to_string(),
+        )
+        .await;
+        return Err(error.context(format!("failed to finalize artifact {name}")));
+    }
+    println!("  Uploaded artifact {}", name);
     Ok(())
 }
 
@@ -9963,10 +10359,11 @@ mod step_retry_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        choose_ios_export_method, load_ui_execution_config, pubspec_version_name,
-        require_runner_labels, resolve_execution_plan,
+        LinuxRelease, choose_ios_export_method, load_ui_execution_config, parse_os_release,
+        pubspec_version_name, require_host_can_build, require_runner_labels,
+        resolve_execution_plan,
     };
-    use oore_contract::{BuildIsolation, IosExportMethod, StepPhase};
+    use oore_contract::{BuildIsolation, BuildPlatform, IosExportMethod, StepPhase};
     use serde_json::json;
 
     struct TempDir(std::path::PathBuf);
@@ -10233,6 +10630,40 @@ mod tests {
     }
 
     #[test]
+    fn linux_runners_refuse_builds_that_need_a_mac() {
+        let android = [BuildPlatform::Android];
+        assert!(require_host_can_build("linux", &android, BuildIsolation::Host).is_ok());
+        assert!(require_host_can_build("macos", &[BuildPlatform::Ios], BuildIsolation::Vm).is_ok());
+        let error = require_host_can_build(
+            "linux",
+            &[BuildPlatform::Android, BuildPlatform::Ios],
+            BuildIsolation::Host,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("iOS builds need a Mac"), "{error}");
+        let error = require_host_can_build("linux", &android, BuildIsolation::Vm)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("isolation: vm"), "{error}");
+    }
+
+    #[test]
+    fn os_release_names_the_distribution() {
+        let release = parse_os_release(
+            "PRETTY_NAME=\"Ubuntu 24.04.5 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nID=ubuntu\nID_LIKE=debian\n",
+        );
+        assert_eq!(
+            release,
+            LinuxRelease {
+                id: "ubuntu".into(),
+                version: "24.04".into(),
+                pretty_name: "Ubuntu 24.04.5 LTS".into(),
+            }
+        );
+    }
+
+    #[test]
     fn repository_runs_on_must_match_the_claiming_runner() {
         let snapshot = serde_json::json!({ "runner_labels": ["arm64", "macos", "xcode-16"] });
         assert!(require_runner_labels(&["macos".into()], &snapshot, ".oore.yaml").is_ok());
@@ -10466,6 +10897,7 @@ mod secret_tests {
                     platform: None,
                     flavor: None,
                     test_report: None,
+                    device: None,
                 })
                 .collect(),
             artifact_patterns: vec![],

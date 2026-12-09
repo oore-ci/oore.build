@@ -47,6 +47,7 @@ mod init_command;
 mod install_lock;
 mod install_manifest;
 mod installer;
+mod linux_runner_service;
 mod managed_services;
 mod mcp_bridge;
 mod notes_commands;
@@ -159,7 +160,7 @@ enum Commands {
     Recovery(RecoveryArgs),
     /// Show public setup status and authenticated runtime details
     Status(StatusArgs),
-    /// Register, start, install, or remove a Direct macOS runner
+    /// Register, start, install, or remove a build runner (macOS or Linux)
     Runner(RunnerArgs),
     /// Read or write persistent CLI defaults
     Config(ConfigArgs),
@@ -674,9 +675,15 @@ async fn handle_install(args: InstallArgs, terminal: Terminal) -> anyhow::Result
             "no interactive terminal was detected; choose a device role with --profile\nRun 'oore install --help' to see the available roles."
         ),
     };
+    if !cfg!(target_os = "macos") && profile == InstallProfile::Runner {
+        anyhow::bail!(
+            "the runner profile is the managed macOS runner. On {os}, keep the CLI-only install and add a {os} runner with `oore runner register`, then `oore runner install-service` (see https://docs.oore.build/operate/runners/linux)",
+            os = std::env::consts::OS
+        );
+    }
     if !cfg!(target_os = "macos") && profile != InstallProfile::CliOnly {
         anyhow::bail!(
-            "the {} profile needs macOS. On {}, Oore installs the CLI only: run `oore install --profile cli-only`, or run the control plane, runners and web node on a Mac",
+            "the {} profile needs macOS. On {}, Oore installs the CLI only: run `oore install --profile cli-only`, or run the control plane and web node on a Mac",
             installed_profile_name(manifest_profile(profile)),
             std::env::consts::OS
         );
@@ -1225,6 +1232,9 @@ fn render_pipeline_plan(plan: &oore_contract::PipelinePlan) -> String {
         if let Some(report) = &step.test_report {
             tags.push(format!("tests: {report}"));
         }
+        if let Some(device) = &step.device {
+            tags.push(format!("device: {}", device.label()));
+        }
         out.push_str(&format!(
             "    {}. {} [{}]\n",
             index + 1,
@@ -1575,11 +1585,12 @@ enum RunnerSubcommand {
     Register(RunnerRegisterArgs),
     /// Start the runner daemon (poll for jobs, execute builds)
     Start(RunnerStartArgs),
-    /// Install and start the runner as a boot-time macOS service
+    /// Install and start the runner as a boot-time service (launchd on
+    /// macOS, systemd on Linux)
     InstallService(RunnerServiceArgs),
     /// Rotate this device's managed local runner token
     RotateToken(JsonFlag),
-    /// Stop and remove the managed macOS runner service
+    /// Stop and remove the runner service
     UninstallService(JsonFlag),
     /// Show or change runner settings such as the cache size and VM image
     Config(RunnerConfigArgs),
@@ -5011,9 +5022,16 @@ fn handle_runner_config(args: RunnerConfigArgs) -> anyhow::Result<()> {
             println!("Removed {key}");
         }
     }
-    println!(
-        "Restart the runner to apply it: sudo launchctl kickstart -k system/{RUNNER_SERVICE_LABEL}"
-    );
+    if cfg!(target_os = "linux") {
+        println!(
+            "Restart the runner to apply it: {}",
+            linux_runner_service::restart_hint()
+        );
+    } else {
+        println!(
+            "Restart the runner to apply it: sudo launchctl kickstart -k system/{RUNNER_SERVICE_LABEL}"
+        );
+    }
     Ok(())
 }
 
@@ -9069,7 +9087,7 @@ fn current_user_launchd_domain() -> anyhow::Result<(String, String)> {
 fn current_user_name() -> anyhow::Result<String> {
     if current_effective_uid() == 0 {
         anyhow::bail!(
-            "run `oore runner install-service` as the runner account, without sudo; Oore will request administrator access only for launchd setup"
+            "run `oore runner install-service` as the runner account, without sudo; Oore asks for administrator access only to install the service"
         );
     }
     let mut command = std::process::Command::new("/usr/bin/id");
@@ -9631,8 +9649,30 @@ fn refuse_profile_runner_service_command(install_root: &Path, command: &str) -> 
 async fn handle_runner_install_service_direct(args: RunnerServiceArgs) -> anyhow::Result<()> {
     let install_root = resolve_install_root()?;
     let _lifecycle_lock = install_lock::InstallLock::acquire(&install_root)?;
+    if cfg!(target_os = "linux") {
+        return install_linux_runner_service(&install_root, args);
+    }
     refuse_profile_runner_service_command(&install_root, "install-service")?;
     handle_runner_install_service(args, false).await
+}
+
+/// Linux has no managed install profiles: the CLI runs the runner it
+/// registered as a systemd service.
+fn install_linux_runner_service(
+    install_root: &Path,
+    args: RunnerServiceArgs,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !args.managed_local,
+        "--managed-local is for the runner a macOS Complete installation manages"
+    );
+    let user = current_user_name()?;
+    let home = dirs::home_dir().context("could not determine home directory")?;
+    let executable = fs::canonicalize(install_root.join("bin/oore"))
+        .or_else(|_| std::env::current_exe().and_then(fs::canonicalize))
+        .context("failed to resolve the oore executable")?;
+    let config = runner_config_path(args.config)?;
+    linux_runner_service::install(&user, &home, &executable, &config)
 }
 
 async fn handle_runner_rotate_token() -> anyhow::Result<()> {
@@ -10126,6 +10166,9 @@ fn handle_runner_uninstall_service() -> anyhow::Result<()> {
 fn handle_runner_uninstall_service_direct() -> anyhow::Result<()> {
     let install_root = resolve_install_root()?;
     let _lifecycle_lock = install_lock::InstallLock::acquire(&install_root)?;
+    if cfg!(target_os = "linux") {
+        return linux_runner_service::uninstall();
+    }
     refuse_profile_runner_service_command(&install_root, "uninstall-service")?;
     handle_runner_uninstall_service()
 }
@@ -12436,6 +12479,12 @@ async fn update_cli_only(
         "the Oore installer could not update the CLI ({status}); the previous CLI is still installed"
     );
     println!("Updated the Oore CLI to {latest}.");
+    if cfg!(target_os = "linux") && linux_runner_service::unit_path().is_file() {
+        println!(
+            "Restart the runner so it runs {latest}: {}",
+            linux_runner_service::restart_hint()
+        );
+    }
     Ok(())
 }
 

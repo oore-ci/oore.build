@@ -11,7 +11,6 @@ use oore_contract::{
     BuildAnalysisResponse, OkResponse, RunnerAnalyzerReport,
 };
 use sqlx::{Row, SqlitePool};
-use tracing::error;
 
 use crate::AppState;
 use crate::artifact_sizes::{BaselineData, find_baseline};
@@ -28,10 +27,7 @@ const MAX_MESSAGE_BYTES: usize = 1024;
 const MAX_FILE_BYTES: usize = 512;
 const MAX_CODE_BYTES: usize = 128;
 
-fn store_error(message: &'static str, error: sqlx::Error) -> (StatusCode, Json<ApiError>) {
-    error!(error = %error, "{message}");
-    api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
-}
+use crate::util::store_error;
 
 fn truncate(value: &str, max_bytes: usize) -> String {
     if value.len() <= max_bytes {
@@ -196,12 +192,7 @@ mod tests {
     use oore_contract::AnalyzerSeverity;
 
     async fn pool() -> SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::store::test_db::pool().await;
         for statement in [
             "INSERT INTO users (id, email, oidc_subject, created_at, updated_at) \
              VALUES ('u1', 'dev@example.com', 'sub', 0, 0)",

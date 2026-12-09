@@ -177,17 +177,19 @@ test-deployment-headers:
 	bun test tools/check-deployment-headers.test.ts
 
 # Rust
-# Static checks do not need incremental compiler state. This prevents repeated checks from growing target/debug/incremental.
-check-rust test-rust lint-rust lint-rust-full gen-error-codes:
-	OORE_UPDATE_ERROR_CODES=1 cargo test -p oored --locked --lib error_catalog::tests::docs_error_code_table_is_current
+# Static checks do not need incremental compiler state. This prevents repeated checks from growing target/debug/incremental
+# and avoids invalidating Cargo fingerprints between Clippy, OpenAPI export, and tests.
+check-rust test-rust lint-rust lint-rust-full check-openapi gen-error-codes smoke-install: export CARGO_INCREMENTAL = 0
 
-check-openapi: export CARGO_INCREMENTAL = 0
+gen-error-codes:
+	OORE_UPDATE_ERROR_CODES=1 cargo test -p oored --locked --lib error_catalog::tests::docs_error_code_table_is_current
 
 check-rust:
 	cargo check --workspace --locked
 
+# The workspace has no executable doc-tests; skip rustdoc invocation across all crates.
 test-rust:
-	cargo test --workspace --locked
+	cargo test --workspace --locked --lib --bins --tests
 
 run-daemon:
 	OORED_DATA_DIR=$(OORED_DEV_DATA_DIR) OORE_SETUP_STATE_FILE=$(OORE_DEV_SETUP_STATE_FILE) RUST_LOG=$(OORED_LOG_LEVEL) cargo run -p oored --bin oored -- run --listen $(OORED_DEV_LISTEN_ADDR)

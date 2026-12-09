@@ -1,10 +1,4 @@
-import {
-  useMutation,
-  useQuery,
-  useQueryClient,
-  type Query,
-} from '@tanstack/react-query'
-import * as z from 'zod'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import type {
   ProjectStoresResponse,
@@ -25,6 +19,7 @@ import {
 } from '@oore/client/react-query'
 import { useApiContext } from '@/hooks/use-api-context'
 import {
+  matchesOperationIds,
   scopeOoreQueryKey,
   scopeOoreQueryOptions,
 } from '@/lib/api-client/client'
@@ -60,14 +55,7 @@ const STORE_DEPENDENT_OPERATIONS = new Set([
   'listAppStoreConnectKeys',
 ])
 
-const generatedQueryKeySchema = z.object({ _id: z.string() })
-
-function isStoreDependentQuery(query: Query) {
-  return query.queryKey.some((part) => {
-    const operation = generatedQueryKeySchema.safeParse(part).data?._id
-    return !!operation && STORE_DEPENDENT_OPERATIONS.has(operation)
-  })
-}
+const isStoreDependentQuery = matchesOperationIds(STORE_DEPENDENT_OPERATIONS)
 
 type OoreClient = ReturnType<typeof useApiContext>['client']
 

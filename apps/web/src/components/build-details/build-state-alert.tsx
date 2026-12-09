@@ -12,7 +12,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 
 /** Plain text with `code` spans, as failure hints write commands. */
-function WithCode({ text }: { text: string }) {
+export function WithCode({ text }: { text: string }) {
   return text.split('`').map((part, index) =>
     index % 2 ? (
       <code key={index} className="font-mono text-xs text-foreground">

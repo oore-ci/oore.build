@@ -79,7 +79,9 @@ The schema rejects unknown fields.
 `runs_on` takes one label or a list, such as `runs_on: linux` or
 `runs_on: [macos, xcode-16]`. The build fails before its commands run when the
 runner that claimed it lacks any of these labels. The scheduler routes builds by
-the pipeline's own `runs_on`, so set the same value there. See
+the pipeline's own `runs_on`, which Oore copies from the file on the default
+branch. `linux` builds Android only: a file that also builds iOS or macOS, or
+sets `isolation: vm`, is invalid with it. See
 [Route builds with runner labels](/operate/runners/labels).
 
 ## Commands

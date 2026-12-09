@@ -1,10 +1,4 @@
-import {
-  useMutation,
-  useQuery,
-  useQueryClient,
-  type Query,
-} from '@tanstack/react-query'
-import * as z from 'zod'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import type {
   AppStoreConnectKeySummary,
@@ -18,7 +12,10 @@ import {
 } from '@oore/client/operations'
 import { listAppStoreConnectKeysOptions } from '@oore/client/react-query'
 import { useApiContext } from '@/hooks/use-api-context'
-import { scopeOoreQueryOptions } from '@/lib/api-client/client'
+import {
+  matchesOperationIds,
+  scopeOoreQueryOptions,
+} from '@/lib/api-client/client'
 
 export type { AppStoreConnectKeySummary } from '@oore/client/models'
 
@@ -29,14 +26,7 @@ const KEY_DEPENDENT_OPERATIONS = new Set([
   'getPipelineAppStorePublish',
 ])
 
-const generatedQueryKeySchema = z.object({ _id: z.string() })
-
-function isKeyDependentQuery(query: Query) {
-  return query.queryKey.some((part) => {
-    const operation = generatedQueryKeySchema.safeParse(part).data?._id
-    return !!operation && KEY_DEPENDENT_OPERATIONS.has(operation)
-  })
-}
+const isKeyDependentQuery = matchesOperationIds(KEY_DEPENDENT_OPERATIONS)
 
 function selectKeys(response: { keys: Array<AppStoreConnectKeySummary> }) {
   return response.keys

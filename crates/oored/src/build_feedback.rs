@@ -37,10 +37,7 @@ pub const MAX_FEEDBACK_REQUEST_BYTES: usize =
 const RATE_LIMIT: i64 = 10;
 const RATE_WINDOW_SECS: i64 = 10 * 60;
 
-fn store_error(message: &'static str, error: sqlx::Error) -> ApiFailure {
-    error!(error = %error, "{message}");
-    api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
-}
+use crate::util::store_error;
 
 fn invalid(message: impl Into<String>) -> ApiFailure {
     api_err(StatusCode::BAD_REQUEST, "invalid_input", message)
@@ -675,20 +672,7 @@ mod tests {
         let qa = sessions.create_session("qa", 3600).await.unwrap();
         let dev = sessions.create_session("dev", 3600).await.unwrap();
 
-        let metrics = crate::observability::metrics_builder()
-            .build_recorder()
-            .handle();
-        let router = crate::build_router(store, key, metrics).await.unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-        tokio::spawn(async move {
-            axum::serve(
-                listener,
-                router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-            )
-            .await
-            .unwrap()
-        });
+        let base = crate::store::test_db::spawn_router(store, key).await;
         (base, qa, dev, received, pool, dir)
     }
 

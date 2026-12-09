@@ -64,6 +64,9 @@ pub struct PlanStep {
     /// Workspace-relative test report (`.json` or JUnit `.xml`) the step writes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub test_report: Option<String>,
+    /// Simulator or emulator the runner boots for this step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<DeviceSpec>,
 }
 
 /// What a build runs, resolved from a v1 or v2 configuration.
@@ -161,17 +164,58 @@ pub struct PlanPublish {
     pub testflight: Option<PlannedPublish<TestflightPublishSpec>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_store: Option<PlannedPublish<AppStorePublishSpec>>,
+    /// `publish.environment` per platform: the daemon resolves each key to
+    /// the environment's store, track and policy when the build is created.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub environments: Vec<PlannedPublish<EnvironmentPublishSpec>>,
+}
+
+/// `publish.environment`: upload to an environment of the app, with the
+/// environment's store, track, rollout policy and approval rule.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EnvironmentPublishSpec {
+    /// The environment's key, such as `beta`.
+    pub environment: String,
+    pub platform: BuildPlatform,
+}
+
+/// Longest environment key, as the environments API allows.
+pub const MAX_ENVIRONMENT_KEY_LENGTH: usize = 32;
+
+/// Lowercase letters, digits and dashes, starting with a letter.
+pub fn is_valid_environment_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_ENVIRONMENT_KEY_LENGTH
+        && key.starts_with(|c: char| c.is_ascii_lowercase())
+        && key
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 impl PlanPublish {
     pub fn is_empty(&self) -> bool {
-        self.play.is_none() && self.testflight.is_none() && self.app_store.is_none()
+        self.play.is_none()
+            && self.testflight.is_none()
+            && self.app_store.is_none()
+            && self.environments.is_empty()
     }
 
     /// Whether this plan uploads to App Store Connect, so its iOS build must
     /// be exported for the App Store.
     pub fn needs_app_store_export(&self) -> bool {
-        self.testflight.is_some() || self.app_store.is_some()
+        self.testflight.is_some()
+            || self.app_store.is_some()
+            || self.environment(BuildPlatform::Ios).is_some()
+    }
+
+    /// The `publish.environment` of `platform`'s target, if it names one.
+    pub fn environment(
+        &self,
+        platform: BuildPlatform,
+    ) -> Option<&PlannedPublish<EnvironmentPublishSpec>> {
+        self.environments
+            .iter()
+            .find(|planned| planned.spec.platform == platform)
     }
 
     /// One line per upload, for plan output.
@@ -255,6 +299,19 @@ impl PlanPublish {
                         ),
                     }
                 }
+            });
+        }
+        for environment in &self.environments {
+            let platform = platform_key(&environment.spec.platform);
+            lines.push(match &environment.error {
+                Some(error) => format!(
+                    "{platform} publishes to a track of the app ({}), but its publish step will fail: {error}",
+                    environment.source
+                ),
+                None => format!(
+                    "{platform} publishes to the app's {} track ({})",
+                    environment.spec.environment, environment.source
+                ),
             });
         }
         lines
@@ -346,7 +403,45 @@ impl PlanPublish {
             };
         }
         let mut notes = Vec::new();
-        let google_play = match &self.play {
+        // An environment upload takes the settings the daemon resolved from
+        // the environment as they are.
+        let from_environment = |platform: BuildPlatform, store: &str, resolved: bool| {
+            self.environment(platform).map(|environment| match &environment.error {
+                Some(error) => Err(error.clone()),
+                None if resolved => Ok(()),
+                None => Err(format!(
+                    "{} publishes to the {} environment, but Oore sent no {store} settings for it; check that the environment exists, that the app's {store} connection is set up and, for App Store Connect, that iOS signs with App Store profiles",
+                    environment.source, environment.spec.environment
+                )),
+            })
+        };
+        let google_play =
+            match from_environment(BuildPlatform::Android, "Google Play", google_play.is_some()) {
+                Some(Ok(())) => Ok(google_play),
+                Some(Err(error)) => Err(error),
+                None => self.apply_play(google_play, &mut notes),
+            };
+        let app_store =
+            match from_environment(BuildPlatform::Ios, "App Store Connect", app_store.is_some()) {
+                Some(Ok(())) => Ok(app_store),
+                Some(Err(error)) => Err(error),
+                None => self.apply_app_store(app_store),
+            };
+        EffectivePublish {
+            changelog,
+            google_play,
+            app_store,
+            notes,
+            rehearsal: is_rehearsal,
+        }
+    }
+
+    fn apply_play(
+        &self,
+        google_play: Option<GooglePlayPublishConfig>,
+        notes: &mut Vec<String>,
+    ) -> Result<Option<GooglePlayPublishConfig>, String> {
+        match &self.play {
             None => Ok(google_play),
             Some(PlannedPublish {
                 error: Some(error), ..
@@ -406,7 +501,13 @@ impl PlanPublish {
                     },
                 }
             }
-        };
+        }
+    }
+
+    fn apply_app_store(
+        &self,
+        app_store: Option<RunnerAppStorePublishPlan>,
+    ) -> Result<Option<RunnerAppStorePublishPlan>, String> {
         // Validation allows only one of `testflight` and `app_store`; the
         // older `testflight` is `app_store` with destination testflight.
         let app_store_spec = self
@@ -428,7 +529,7 @@ impl PlanPublish {
                 error: testflight.error.clone(),
             })
             .or_else(|| self.app_store.clone());
-        let app_store = match app_store_spec {
+        match app_store_spec {
             None => Ok(app_store),
             Some(PlannedPublish {
                 error: Some(error), ..
@@ -483,17 +584,10 @@ impl PlanPublish {
                     }
                 }
                 None => Err(format!(
-                    "{} publishes with the pipeline's App Store Connect settings, which are not set up. In the pipeline's Publish settings, turn on App Store Connect, and in its iOS signing settings export App Store IPAs with an App Store Connect API key; the file's settings replace the settings' destination, groups and review options",
+                    "{} uploads to App Store Connect, but this build has no App Store Connect API key or is not signed with App Store profiles. Connect App Store Connect in the app's Stores, and sign iOS with an App Store identity from the signing library (`signing.ios`) or set the pipeline's iOS export method to App Store",
                     planned.source
                 )),
             },
-        };
-        EffectivePublish {
-            changelog,
-            google_play,
-            app_store,
-            notes,
-            rehearsal: is_rehearsal,
         }
     }
 }
@@ -835,6 +929,7 @@ pub fn plan_execution_config(
                 platform,
                 flavor: None,
                 test_report: None,
+                device: None,
             });
         }
     }
@@ -1075,6 +1170,10 @@ pub struct PublishSpec {
     pub testflight: Option<TestflightPublishSpec>,
     #[serde(default)]
     pub app_store: Option<AppStorePublishSpec>,
+    /// Key of an environment of the app: the upload goes to its store and
+    /// track with its rollout policy and approval rule.
+    #[serde(default)]
+    pub environment: Option<String>,
 }
 
 /// `publish.app_store`: an App Store Connect upload. `testflight: { group }`
@@ -1188,6 +1287,168 @@ pub struct InlineStep {
     pub run: String,
     #[serde(default)]
     pub reports: Option<StepReports>,
+    /// Devices to run the step on, one step per device.
+    #[serde(default, deserialize_with = "deserialize_devices")]
+    pub device: Vec<DeviceSpec>,
+}
+
+/// Most devices one step may list.
+pub const MAX_STEP_DEVICES: usize = 8;
+
+/// The kind of device a step runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DevicePlatform {
+    /// An iOS simulator.
+    Ios,
+    /// An Android emulator.
+    Android,
+}
+
+impl DevicePlatform {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DevicePlatform::Ios => "ios",
+            DevicePlatform::Android => "android",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            DevicePlatform::Ios => "iOS",
+            DevicePlatform::Android => "Android",
+        }
+    }
+}
+
+/// A simulator or emulator a step runs on. `model` and `os` default to the
+/// newest the runner has installed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceSpec {
+    pub platform: DevicePlatform,
+    /// iOS: a simulator device type such as `iPhone 16`. Android: an
+    /// `avdmanager` device profile such as `pixel_7`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// iOS: a runtime version such as `18.2` or `18`. Android: an API level
+    /// such as `34`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+}
+
+impl DeviceSpec {
+    /// Short label for step names, such as `iOS` or `Android pixel_7 34`.
+    pub fn label(&self) -> String {
+        let mut label = self.platform.title().to_string();
+        for part in [&self.model, &self.os].into_iter().flatten() {
+            label.push(' ');
+            label.push_str(part.trim());
+        }
+        label
+    }
+
+    fn check(&self, path: &str, errors: &mut Vec<String>) {
+        for (key, value) in [("model", &self.model), ("os", &self.os)] {
+            let Some(value) = value else { continue };
+            let value = value.trim();
+            if value.is_empty() {
+                errors.push(format!("{path}.{key} must not be empty"));
+            } else if value.len() > 64
+                || !value.chars().all(|c| {
+                    c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-' | '(' | ')')
+                })
+            {
+                errors.push(format!(
+                    "{path}.{key} must be at most 64 letters, digits, spaces, dots, dashes, underscores or parentheses"
+                ));
+            }
+        }
+        if self.platform == DevicePlatform::Android
+            && let Some(os) = &self.os
+            && !os.trim().is_empty()
+            && !is_android_api_level(os.trim())
+        {
+            errors.push(format!(
+                "{path}.os must be an Android API level such as `34` or `36.1`"
+            ));
+        }
+    }
+}
+
+/// `34`, or a minor level such as `36.1`.
+fn is_android_api_level(value: &str) -> bool {
+    let mut parts = value.split('.');
+    let valid = |part: Option<&str>| {
+        part.is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+    };
+    let major = parts.next();
+    match (parts.next(), parts.next()) {
+        (None, _) => valid(major),
+        (minor @ Some(_), None) => valid(major) && valid(minor),
+        _ => false,
+    }
+}
+
+fn deserialize_devices<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<DeviceSpec>, D::Error> {
+    struct DeviceEntry(DeviceSpec);
+
+    impl<'de> Deserialize<'de> for DeviceEntry {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct EntryVisitor;
+            impl<'de> Visitor<'de> for EntryVisitor {
+                type Value = DeviceEntry;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("`ios`, `android`, or a device with `platform`, `model` and `os`")
+                }
+                fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                    let platform = match value.trim() {
+                        "ios" => DevicePlatform::Ios,
+                        "android" => DevicePlatform::Android,
+                        other => {
+                            return Err(E::custom(format!(
+                                "unknown device `{other}`, expected `ios` or `android`"
+                            )));
+                        }
+                    };
+                    Ok(DeviceEntry(DeviceSpec {
+                        platform,
+                        model: None,
+                        os: None,
+                    }))
+                }
+                fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                    DeviceSpec::deserialize(de::value::MapAccessDeserializer::new(map))
+                        .map(DeviceEntry)
+                }
+            }
+            deserializer.deserialize_any(EntryVisitor)
+        }
+    }
+
+    struct DevicesVisitor;
+    impl<'de> Visitor<'de> for DevicesVisitor {
+        type Value = Vec<DeviceSpec>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a device or a list of devices")
+        }
+        fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+            DeviceEntry::deserialize(de::value::StrDeserializer::new(value)).map(|e| vec![e.0])
+        }
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            DeviceEntry::deserialize(de::value::MapAccessDeserializer::new(map)).map(|e| vec![e.0])
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut devices = Vec::new();
+            while let Some(entry) = seq.next_element::<DeviceEntry>()? {
+                devices.push(entry.0);
+            }
+            Ok(devices)
+        }
+    }
+    deserializer.deserialize_any(DevicesVisitor)
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -1941,7 +2202,7 @@ impl ConfigV2 {
             });
         if declares_publish {
             notices.push(
-                "`publish` replaces the pipeline's Publish settings for the stores it names: the file sets the Google Play track, rollout, draft and service account, and the App Store Connect destination and groups; a Google Play upload without `service_account`, and every App Store Connect upload, still needs the store turned on in the pipeline's Publish settings, or the publish step fails"
+                "`publish` replaces the pipeline's Publish settings for the stores it names: the file sets the Google Play track, rollout, draft and service account, and the App Store Connect destination and groups; a Google Play upload without `service_account` still needs Google Play turned on in the pipeline's Publish settings, and an App Store Connect upload needs the app's App Store Connect connection and iOS signing with App Store profiles, or the publish step fails"
                     .to_string(),
             );
             notices.extend(self.publish_notices());
@@ -2236,6 +2497,17 @@ impl ConfigV2 {
         }
         if let Err(error) = normalize_runner_labels(&self.runs_on) {
             errors.push(format!("runs_on {error}"));
+        } else {
+            let platforms = self
+                .targets
+                .iter()
+                .map(|(platform, _)| platform.clone())
+                .collect::<Vec<_>>();
+            if let Some(conflict) =
+                crate::runs_on_host_conflict(&self.runs_on, &platforms, self.isolation)
+            {
+                errors.push(format!("runs_on {conflict}"));
+            }
         }
         errors
     }
@@ -2574,6 +2846,27 @@ impl ConfigV2 {
                     error,
                 });
             }
+            if let Some(environment) = &spec.environment {
+                let key = resolve(environment, "environment");
+                let error = match &key {
+                    Err(error) => Some(error.clone()),
+                    Ok(key) if !is_valid_environment_key(key) => Some(format!(
+                        "{path}.environment '{key}' must be an environment key: lowercase letters, digits or dashes, starting with a letter, at most {MAX_ENVIRONMENT_KEY_LENGTH} characters"
+                    )),
+                    Ok(_) => flavor_error,
+                };
+                if error.as_deref().is_some_and(is_limit_error) {
+                    return Err(vec![error.unwrap_or_default()]);
+                }
+                publish.environments.push(PlannedPublish {
+                    spec: EnvironmentPublishSpec {
+                        environment: key.unwrap_or_else(|_| environment.trim().to_string()),
+                        platform: target.platform.clone(),
+                    },
+                    source: format!("{path}.environment"),
+                    error,
+                });
+            }
         }
 
         // Target builds, one per platform and flavor.
@@ -2595,6 +2888,7 @@ impl ConfigV2 {
                         platform: Some(target.platform.clone()),
                         flavor: flavor.map(str::to_string),
                         test_report: None,
+                        device: None,
                     }),
                     Err(error) => {
                         if is_limit_error(&error) {
@@ -2644,22 +2938,54 @@ impl ConfigV2 {
                     (step, format!("steps[{shared_index}]"))
                 }
             };
-            let name = step.name.trim().to_string();
-            if !names.insert(name.clone()) {
-                let reason = if build_names.contains(&name) {
-                    "is the name of a target build step"
-                } else {
-                    "is used by another step"
-                };
+            let base = step.name.trim().to_string();
+            // A step with several devices runs once per device.
+            let variants: Vec<(String, Option<DeviceSpec>)> = match step.device.as_slice() {
+                [] => vec![(base, None)],
+                [device] => vec![(base, Some(device.clone()))],
+                devices => devices
+                    .iter()
+                    .map(|device| (format!("{base} ({})", device.label()), Some(device.clone())))
+                    .collect(),
+            };
+            if self.isolation == BuildIsolation::Vm
+                && step
+                    .device
+                    .iter()
+                    .any(|device| device.platform == DevicePlatform::Android)
+            {
                 push_unique(
                     &mut errors,
-                    format!("{entries_path}[{index}] name '{name}' {reason}"),
+                    format!(
+                        "{source}.device: Android emulators cannot run inside a macOS VM; set `isolation: host` to run this step"
+                    ),
                 );
-                continue;
             }
             let run_path = format!("{source}.run");
-            match resolver.resolve(&step.run, FlavorScope::Outside, &run_path) {
-                Ok(run) => steps.push(PlanStep {
+            let run = match resolver.resolve(&step.run, FlavorScope::Outside, &run_path) {
+                Ok(run) => run,
+                Err(error) => {
+                    if is_limit_error(&error) {
+                        return Err(vec![error]);
+                    }
+                    push_unique(&mut errors, error);
+                    continue;
+                }
+            };
+            for (name, device) in variants {
+                if !names.insert(name.clone()) {
+                    let reason = if build_names.contains(&name) {
+                        "is the name of a target build step"
+                    } else {
+                        "is used by another step"
+                    };
+                    push_unique(
+                        &mut errors,
+                        format!("{entries_path}[{index}] name '{name}' {reason}"),
+                    );
+                    continue;
+                }
+                steps.push(PlanStep {
                     name,
                     phase: if build_placed {
                         StepPhase::PostBuild
@@ -2667,20 +2993,15 @@ impl ConfigV2 {
                         StepPhase::PreBuild
                     },
                     run: run.trim().to_string(),
-                    source: run_path,
+                    source: run_path.clone(),
                     platform: None,
                     flavor: None,
                     test_report: step
                         .reports
                         .as_ref()
                         .map(|reports| reports.tests.trim().to_string()),
-                }),
-                Err(error) => {
-                    if is_limit_error(&error) {
-                        return Err(vec![error]);
-                    }
-                    push_unique(&mut errors, error)
-                }
+                    device,
+                });
             }
         }
         if !build_placed {
@@ -2962,9 +3283,28 @@ fn check_target(
             ));
         }
     }
-    if publish.play.is_none() && publish.testflight.is_none() && publish.app_store.is_none() {
+    if let Some(environment) = &publish.environment {
+        if !matches!(platform, BuildPlatform::Android | BuildPlatform::Ios) {
+            errors.push(format!(
+                "{path}.publish.environment is only available for android and ios"
+            ));
+        }
+        if environment.trim().is_empty() {
+            errors.push(format!("{path}.publish.environment must not be empty"));
+        }
+        if publish.play.is_some() || publish.testflight.is_some() || publish.app_store.is_some() {
+            errors.push(format!(
+                "{path}.publish sets environment with play, testflight or app_store; the environment already names the store and track, so use one or the other"
+            ));
+        }
+    }
+    if publish.play.is_none()
+        && publish.testflight.is_none()
+        && publish.app_store.is_none()
+        && publish.environment.is_none()
+    {
         errors.push(format!(
-            "{path}.publish must set play, testflight or app_store"
+            "{path}.publish must set play, testflight, app_store or environment"
         ));
     }
 }
@@ -3019,6 +3359,27 @@ fn check_steps(
                 }
                 if step.run.trim().is_empty() {
                     errors.push(format!("{entry_path}.run must not be empty"));
+                }
+                if step.device.len() > MAX_STEP_DEVICES {
+                    errors.push(format!(
+                        "{entry_path}.device lists {} devices (max {MAX_STEP_DEVICES})",
+                        step.device.len()
+                    ));
+                }
+                let mut labels = HashSet::new();
+                for (device_index, device) in step.device.iter().enumerate() {
+                    let device_path = if step.device.len() == 1 {
+                        format!("{entry_path}.device")
+                    } else {
+                        format!("{entry_path}.device[{device_index}]")
+                    };
+                    device.check(&device_path, errors);
+                    if !labels.insert(device.label()) {
+                        errors.push(format!(
+                            "{device_path} repeats the device {}",
+                            device.label()
+                        ));
+                    }
                 }
                 if let Some(reports) = &step.reports {
                     let tests = reports.tests.trim();
@@ -3117,6 +3478,92 @@ mod tests {
         let error = errors("version: 2\nplatforms: [android]\n");
         assert!(error.contains("unknown field `platforms`"), "{error}");
         assert!(error.contains("line 2 column 1"), "{error}");
+    }
+
+    #[test]
+    fn device_steps_expand_per_device() {
+        let one = plan(
+            &format!(
+                "{BASE}steps:\n  - name: UI tests\n    device: ios\n    run: flutter test integration_test\n"
+            ),
+            None,
+        );
+        let step = one.steps.iter().find(|s| s.name == "UI tests").unwrap();
+        assert_eq!(
+            step.device,
+            Some(DeviceSpec {
+                platform: DevicePlatform::Ios,
+                model: None,
+                os: None
+            })
+        );
+
+        let many = plan(
+            &format!(
+                "{BASE}steps:\n  - name: Smoke\n    device: [ios, {{ platform: android, model: pixel_7, os: '34' }}]\n    run: flutter test integration_test\n  - build\n"
+            ),
+            None,
+        );
+        let names: Vec<&str> = many.steps.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Smoke (iOS)", "Smoke (Android pixel_7 34)", "Build Android"]
+        );
+        assert_eq!(
+            many.steps[1].device.as_ref().unwrap().model.as_deref(),
+            Some("pixel_7")
+        );
+        assert_eq!(many.steps[0].phase, StepPhase::PreBuild);
+
+        // Workflows refer to the step by its own name.
+        let workflow = plan(
+            &format!(
+                "{BASE}steps:\n  - name: Smoke\n    device: [ios, android]\n    run: x\nworkflows:\n  ci:\n    steps: [Smoke, build]\n"
+            ),
+            Some("ci"),
+        );
+        assert_eq!(workflow.steps.len(), 3);
+    }
+
+    #[test]
+    fn device_steps_are_checked() {
+        let error = errors(&format!(
+            "{BASE}steps:\n  - name: T\n    device: windows\n    run: x\n"
+        ));
+        assert!(error.contains("unknown device `windows`"), "{error}");
+        let error = errors(&format!(
+            "{BASE}steps:\n  - name: T\n    device: {{ platform: android, os: tiramisu }}\n    run: x\n"
+        ));
+        assert!(
+            error.contains("steps[0].device.os must be an Android API level"),
+            "{error}"
+        );
+        let error = errors(&format!(
+            "{BASE}steps:\n  - name: T\n    device: {{ platform: ios, model: 'a;b' }}\n    run: x\n"
+        ));
+        assert!(error.contains("steps[0].device.model must be"), "{error}");
+        let error = errors(&format!(
+            "{BASE}steps:\n  - name: T\n    device: [ios, ios]\n    run: x\n"
+        ));
+        assert!(
+            error.contains("steps[0].device[1] repeats the device iOS"),
+            "{error}"
+        );
+
+        let vm =
+            format!("{BASE}isolation: vm\nsteps:\n  - name: T\n    device: android\n    run: x\n");
+        let error = parse_repository_config(&vm)
+            .and_then(|config| config.plan(PlanRequest::default()))
+            .unwrap_err();
+        assert!(
+            error.contains("Android emulators cannot run inside a macOS VM"),
+            "{error}"
+        );
+        // iOS simulators run in a VM.
+        plan(
+            &format!("{BASE}isolation: vm\nsteps:\n  - name: T\n    device: ios\n    run: x\n"),
+            None,
+        );
     }
 
     const BUDGETED: &str = "version: 2\ntargets:\n  android:\n    build: flutter build appbundle --release\n    budgets:\n      mode: fail\n      rules:\n        - { kind: aab, max_increase_bytes: 524288 }\n        - { kind: apk, max_bytes: 60000000, max_increase_percent: 2.5 }\n  ios:\n    build: flutter build ipa --release\n";
@@ -4291,6 +4738,85 @@ mod tests {
     }
 
     #[test]
+    fn publish_environment_names_an_environment_per_target() {
+        let yaml = "version: 2\ntargets:\n  android:\n    build: flutter build appbundle\n  ios:\n    build: flutter build ipa\nworkflows:\n  beta:\n    targets:\n      android:\n        build: flutter build appbundle\n        publish: { environment: beta }\n      ios:\n        build: flutter build ipa\n        publish: { environment: beta-ios }\n  adhoc: {}\n";
+        let beta = publish_of(yaml, Some("beta"));
+        assert!(beta.play.is_none() && beta.app_store.is_none());
+        let android = beta.environment(BuildPlatform::Android).unwrap();
+        assert_eq!(android.spec.environment, "beta");
+        assert_eq!(
+            android.source,
+            "workflows.beta.targets.android.publish.environment"
+        );
+        assert_eq!(
+            beta.environment(BuildPlatform::Ios)
+                .unwrap()
+                .spec
+                .environment,
+            "beta-ios"
+        );
+        assert!(beta.needs_app_store_export());
+        assert_eq!(
+            beta.describe()[0],
+            "android publishes to the app's beta track (workflows.beta.targets.android.publish.environment)"
+        );
+        assert!(publish_of(yaml, Some("adhoc")).is_empty());
+
+        // The environment names the store, so it stands alone.
+        assert!(
+            errors("version: 2\ntargets:\n  android:\n    build: flutter build appbundle\n    publish: { environment: beta, play: { track: internal } }\n")
+                .contains("targets.android.publish sets environment with play, testflight or app_store")
+        );
+        assert!(
+            errors("version: 2\ntargets:\n  macos:\n    build: flutter build macos\n    publish: { environment: beta }\n")
+                .contains("publish.environment is only available for android and ios")
+        );
+        // A key the environments API would refuse fails only the publish step.
+        let bad = publish_of(
+            "version: 2\ntargets:\n  android:\n    build: flutter build appbundle\n    publish: { environment: Beta }\n",
+            None,
+        );
+        assert!(
+            bad.environments[0]
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("'Beta' must be an environment key")
+        );
+    }
+
+    #[test]
+    fn environment_uploads_take_the_daemon_settings_as_they_are() {
+        let yaml = "version: 2\ntargets:\n  android:\n    build: flutter build appbundle\n    publish: { environment: beta }\n  ios:\n    build: flutter build ipa\n    publish: { environment: store }\n";
+        let publish = publish_of(yaml, None);
+        let settings = |google_play, app_store| RunnerPublishPlan {
+            changelog: None,
+            google_play,
+            app_store,
+            disabled: false,
+            frozen: None,
+            rehearsal: None,
+        };
+        let mut beta = play_settings();
+        beta.track = "beta".into();
+        let effective = publish.apply(settings(Some(beta.clone()), Some(app_store_settings())));
+        assert_eq!(effective.google_play.unwrap(), Some(beta));
+        assert_eq!(
+            effective.app_store.unwrap().unwrap().config,
+            app_store_settings().config
+        );
+        // Nothing resolved for an environment fails its publish step.
+        let effective = publish.apply(settings(None, None));
+        assert!(
+            effective
+                .google_play
+                .unwrap_err()
+                .starts_with("targets.android.publish.environment publishes to the beta environment, but Oore sent no Google Play settings")
+        );
+        assert!(effective.app_store.is_err());
+    }
+
+    #[test]
     fn rehearsal_checks_its_own_plan_and_old_runners_upload_nothing() {
         // The file names its own service account, so it needs no settings.
         let yaml = "version: 2\ntargets:\n  android:\n    build: flutter build appbundle\n    publish:\n      play: { track: production, service_account: PLAY_JSON }\n";
@@ -4484,8 +5010,8 @@ mod tests {
         assert!(play.contains("\"Upload after each build\""), "{play}");
         let app_store = effective.app_store.unwrap_err();
         assert!(
-            app_store.contains("turn on App Store Connect")
-                && app_store.contains("App Store Connect API key"),
+            app_store.contains("Connect App Store Connect in the app's Stores")
+                && app_store.contains("`signing.ios`"),
             "{app_store}"
         );
         // Without a file publish, missing settings just mean no upload.

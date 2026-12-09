@@ -1,0 +1,178 @@
+---
+title: 'Explain failed builds with AI'
+status: preview
+description: 'Turn on AI explanations, then ask a language model why a build failed and how to fix it, from the build page or with oore build why --explain.'
+---
+
+Oore already reads a failed build's log and shows the likely cause when it
+recognises the error. For failures it does not recognise, you can ask a
+language model. It reads the failed step's log and answers with what broke,
+why, and the steps to fix it.
+
+AI explanations are off by default. Nothing leaves your instance until the
+instance owner turns them on and adds a provider.
+
+## What you need
+
+- Instance owner access, to turn explanations on.
+- An API key for [Anthropic](https://console.anthropic.com), or the address
+  of an OpenAI-compatible endpoint such as OpenAI, OpenRouter, or a local
+  Ollama.
+- App developer, maintainer, instance admin, or instance owner access in the
+  app, to ask for an explanation.
+- A build that is `failed` or `timed_out`.
+
+## 1. Turn on AI explanations
+
+1. Open **Settings > General**.
+2. Under AI explanations, choose a provider:
+   - **Anthropic** calls the Claude API. The default model is
+     `claude-opus-5-5`. You can also pick `claude-sonnet-5-5` or
+     `claude-haiku-5-5`, which are faster and cost less.
+   - **OpenAI-compatible** calls any `/chat/completions` endpoint. Enter its
+     address with the version path, such as `https://api.openai.com/v1`,
+     `https://openrouter.ai/api/v1`, or `http://localhost:11434/v1` for
+     Ollama, and the model name.
+3. Enter the API key. A local server such as Ollama may not need one.
+4. Turn the setting on and save.
+5. Select **Test**. Oore makes one short call and shows the model that
+   answered, or the provider's error.
+
+Oore stores the key encrypted and never returns it. The settings show only its
+last four characters. If you change the provider or the address, Oore drops
+the stored key, so a key never goes to an address it was not entered for.
+Enter the key again.
+
+Plain `http` addresses are allowed only for this machine or the local
+network. Use `https` for anything else.
+
+Only the instance owner can change these settings or run the test. The audit
+log records each change.
+
+## 2. Explain a build
+
+Open a failed or timed-out build and select **Explain**. The model usually
+answers within a minute. The explanation shows:
+
+- A one-sentence summary of what broke.
+- The cause, in a few sentences.
+- Up to five steps to fix it, in order.
+- A category: `code`, `dependencies`, `config`, `signing`, `infrastructure`,
+  `flaky`, or `unknown`.
+- How confident the model is: `high`, `medium`, or `low`.
+- Up to five log lines it based the answer on, copied from the log.
+
+Oore stores the explanation with the build. Everyone who can read the build
+sees it, and nobody needs to ask again.
+
+From a terminal, add `--explain` to [`oore build why`](/reference/cli/oore-build-why):
+
+```bash
+oore build why bld_9c1e --explain
+```
+
+It prints the usual diagnosis, then the explanation. It waits up to five
+minutes for the model. Add `--refresh` to write a new explanation in place of
+the stored one. A refresh within five minutes of the last answer returns that
+answer instead.
+
+An explanation is written by AI. It can be wrong. Check it against the log
+before you act on it.
+
+## Explain failures automatically
+
+Turn on **Explain failures automatically** in the same settings to explain
+each new failure as it happens, without anyone asking. It starts from the
+moment you turn it on and does not go back to earlier failures. It explains at
+most 20 builds per hour. If the provider rejects the key or is busy, it waits
+10 minutes before it tries again.
+
+## What is sent, and to whom
+
+Oore sends the build data only to the provider the owner chose, and only when
+someone asks for an explanation or automatic explanations are on. It sends:
+
+- The app and pipeline names, the build number and status, the branch, and the
+  commit's short SHA and title.
+- The failed step's name and exit code.
+- The last 200 lines of the failed step's log, and up to 60 error lines with
+  context from earlier in that step.
+- The failed tests and their messages.
+- Oore's own failure hint, when it found one.
+
+Oore masks [secrets](/build/pipelines/secrets) as `***` when it stores the
+log, before anything is sent. Masking matches exact text only, so a step that
+prints a transformed secret, such as a base64 form, can still leak it. Long
+lines are cut to 400 characters.
+
+The provider's own terms decide what it does with the data. With a local
+server such as Ollama, nothing leaves your network.
+
+## Limits
+
+- The whole instance makes at most 200 model calls in 24 hours. That counts
+  explanations people ask for, automatic ones, and tests.
+  **Settings > General** shows how many calls were made today.
+- Automatic explanations stop at 20 per hour.
+- Only `failed` and `timed_out` builds can be explained. A build that stopped
+  before any step ran has no log to explain.
+
+## Use the API
+
+| Request                                  | What it does                                 |
+| ---------------------------------------- | -------------------------------------------- |
+| `GET /v1/settings/ai`                    | Read the settings. The key is never returned |
+| `PUT /v1/settings/ai`                    | Change the settings. Owner only              |
+| `POST /v1/settings/ai/test`              | Make one short test call. Owner only         |
+| `POST /v1/builds/{build_id}/explanation` | Ask for an explanation                       |
+| `GET /v1/builds/{build_id}/explanation`  | Read the stored explanation                  |
+
+A new explanation answers `202` with `status: "pending"`. Poll the `GET` until
+`status` is `ready` or `failed`. Send `{"refresh": true}` to write a new one.
+
+```bash
+curl -fsS -X POST "$OORE_URL/v1/builds/$build_id/explanation" \
+  -H "Authorization: Bearer $OORE_TOKEN"
+curl -fsS "$OORE_URL/v1/builds/$build_id/explanation" \
+  -H "Authorization: Bearer $OORE_TOKEN"
+```
+
+When explanations are on, `GET /v1/meta` lists `ai_explain` in `features`.
+The full contract is in [Explain a build](/openapi/operations/explain_build)
+and [Update AI settings](/openapi/operations/update_ai_settings).
+
+## Troubleshooting
+
+**Explain is missing on the build page**
+
+AI explanations are off, or you cannot run builds in this app. Ask the owner
+to turn them on, or ask an app maintainer for developer access.
+
+**Oore says AI explanations are off (`ai_not_enabled`)**
+
+The owner has not turned them on, or the provider has no key or address. Ask
+the owner to check **Settings > General**.
+
+**The explanation failed with `ai_auth_failed`**
+
+The provider rejected the API key. The owner enters a new key and selects
+**Test**.
+
+**The explanation failed with `ai_rate_limited` or `ai_timeout`**
+
+The provider was busy or slow. Try again in a minute.
+
+**Oore says the daily limit is reached (`ai_limit_reached`)**
+
+Wait until older calls fall out of the 24-hour window, then try again.
+
+**Saving fails with "base_url must use https"**
+
+The address uses plain `http` and is not on this machine or the local
+network. Use the provider's `https` address.
+
+## Next step
+
+Read [`oore build why`](/reference/cli/oore-build-why) for the rest of the
+diagnosis, or [connect your agent](/build/automate/mcp) to read failures from
+your editor.

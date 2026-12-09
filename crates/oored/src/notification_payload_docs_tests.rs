@@ -52,12 +52,7 @@ fn key_differences(docs: &Value, code: &Value, at: &str, out: &mut Vec<String>) 
 }
 
 async fn build_payload(event_type: &str, to_status: &str) -> Value {
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    let pool = crate::store::test_db::pool().await;
     sqlx::query(
         "INSERT INTO users (id, email, oidc_subject, created_at, updated_at) \
          VALUES ('u1', 'dev@example.com', 'sub', 0, 0)",

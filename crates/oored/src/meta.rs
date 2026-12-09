@@ -78,6 +78,16 @@ pub async fn get_meta(
         features.push("mcp".to_string());
         features.push("mcp_oauth".to_string());
     }
+    // A bad AI settings row must not take the whole meta endpoint down.
+    if crate::ai_explain::load_enabled(&state.db)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not read AI settings");
+            false
+        })
+    {
+        features.push("ai_explain".to_string());
+    }
 
     let (mut parts, _) = request.into_parts();
     let signed_in = parts.headers.contains_key(header::AUTHORIZATION)

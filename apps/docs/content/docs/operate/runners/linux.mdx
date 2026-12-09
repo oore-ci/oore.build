@@ -1,0 +1,155 @@
+---
+title: 'Add a Linux runner'
+status: implemented
+description: 'Build Android apps on a Linux machine, so Android builds stop queueing behind iOS builds on your Macs.'
+---
+
+A Linux runner builds Android apps, signed and ready for Google Play, on a
+Linux machine you own. Add one when Android builds wait behind iOS builds on
+your Macs, or when a spare Linux box or cloud VM is cheaper than another Mac.
+
+Linux runners build Android only. iOS and macOS builds, and builds with
+`isolation: vm`, still need a [macOS runner](/operate/runners/direct). Oore
+keeps those builds off Linux runners for you.
+
+A Linux runner is a Direct runner: repository commands run with the runner
+account's permissions. It is not a hostile-code sandbox. See
+[the runner trust boundary](/concepts/runner-trust).
+
+## What you need
+
+- A 64-bit Linux machine (x86_64 or arm64) with systemd, such as Ubuntu 22.04
+  or later. 8 GB of memory and 50 GB of free disk is a workable minimum.
+- A control plane that the Linux machine can reach over a protected path.
+- An Owner or Admin Oore API token from **Settings > API tokens**.
+- A user account on the machine for builds. Don't use root.
+
+## 1. Install the build tools
+
+Sign in as the build account and install Git, a JDK, Flutter and the Android
+SDK. On Ubuntu:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y git curl unzip xz-utils openjdk-17-jdk-headless
+```
+
+Install Flutter from the
+[Flutter Linux install guide](https://docs.flutter.dev/get-started/install/linux),
+and the Android SDK command-line tools from
+[Android Studio's downloads](https://developer.android.com/studio#command-line-tools-only).
+Then install the SDK packages your apps need:
+
+```bash
+sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+```
+
+Put `flutter` on the `PATH` and set `ANDROID_HOME`, for example in
+`~/.profile`:
+
+```bash
+export ANDROID_HOME="$HOME/Android/Sdk"
+export PATH="$HOME/flutter/bin:$ANDROID_HOME/platform-tools:$PATH"
+```
+
+Oore also finds the SDK in `~/Android/Sdk` without `ANDROID_HOME`, and the
+JDK behind the `java` on the `PATH` without `JAVA_HOME`.
+
+## 2. Install the Oore CLI
+
+```bash
+curl -fsSL https://oore.build/install | bash
+```
+
+On Linux the installer adds the `oore` CLI only. The runner is part of it.
+
+## 3. Register the runner
+
+```bash
+~/.oore/bin/oore runner register \
+  --daemon-url https://oore.example.com \
+  --token <owner-or-admin-token>
+```
+
+The runner name defaults to the host name. Pass `--name` to choose another,
+and `--label` for [custom labels](/operate/runners/labels).
+
+## 4. Start it as a service
+
+Run this as the build account, in a shell where `flutter` and `ANDROID_HOME`
+are set:
+
+```bash
+~/.oore/bin/oore runner install-service
+```
+
+Oore writes `/etc/systemd/system/oore-runner.service`, asks for `sudo` to
+install it, and starts the runner. The service runs as your account and keeps
+the `PATH`, `ANDROID_HOME`, `JAVA_HOME` and Gradle and pub cache settings of
+the shell you ran it from. Run the command again after you move a tool.
+
+```bash
+systemctl status oore-runner.service
+journalctl -u oore-runner.service -f
+```
+
+Without systemd, for example in a container, keep `oore runner start` running
+under your own process supervisor instead.
+
+## 5. Send Android builds to it
+
+Open **Settings > Runners**. The runner shows its distribution, such as
+**Ubuntu 24.04 LTS · x86_64**, and its labels: `linux`, `ubuntu`,
+`ubuntu-24` and `x86_64`. Under **Can build**, Android shows a check mark once
+its tools are found.
+
+Pipelines without runner labels still go to macOS runners. To build an
+Android pipeline on Linux, give it the `linux` label:
+
+- In `.oore.yaml`, set `runs_on: linux` and push it to the default branch.
+  Pipelines that build from the file take the label from it.
+- For a pipeline without a file, open its **Build** row and enter `linux` under
+  **Runner labels (optional)**.
+
+Oore rejects `runs_on: linux` for a pipeline that also builds iOS or macOS,
+or that uses `isolation: vm`. Split those into an Android pipeline and an iOS
+pipeline.
+
+## Verify the result
+
+Start a build of the pipeline. It runs on the Linux runner, and its signed
+APK or AAB shows on the build page. Signing and Google Play uploads work as
+they do on a Mac.
+
+## Update the runner
+
+```bash
+~/.oore/bin/oore update
+sudo systemctl restart oore-runner.service
+```
+
+The **Update** action in the web UI updates macOS installations only.
+
+## Troubleshooting
+
+### Android shows **needs Android SDK** or **needs Java**
+
+The service did not find the tool. Fix the shell's `PATH`, `ANDROID_HOME` or
+`JAVA_HOME`, then run `oore runner install-service` again. The runner checks
+its tools every 15 minutes and at start.
+
+### The build stays queued
+
+The pipeline has no `linux` label, so it waits for a Mac. Add the label as in
+step 5.
+
+### The build fails with "builds need a Mac"
+
+The repository's `.oore.yaml` builds iOS or macOS, or sets `isolation: vm`,
+while the pipeline sends it to a Linux runner. Remove `linux` from the
+pipeline's labels, or build only Android in that pipeline.
+
+## Next step
+
+[Route builds with runner labels](/operate/runners/labels), or keep caches in
+check with [runner caches](/operate/runners/caches).

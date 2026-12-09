@@ -20,7 +20,7 @@ use oore_contract::{
 };
 use serde_json::Value;
 use sqlx::{FromRow, Row, SqlitePool};
-use tracing::{error, info};
+use tracing::info;
 
 use crate::AppState;
 use crate::extractors::AuthUser;
@@ -51,10 +51,7 @@ const MAPPING_FILE_NAME: &str = "mapping.txt";
 /// Long enough to download a large IPA on a slow link.
 const RETRY_DOWNLOAD_URL_TTL_SECS: u64 = 60 * 60;
 
-fn store_error(context: &str, e: impl std::fmt::Display) -> ApiFailure {
-    error!(error = %e, "{context}");
-    api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", context)
-}
+use crate::util::store_error;
 
 /// The steps a retry build runs, kept in its config snapshot.
 pub(crate) fn retry_steps_from_snapshot(snapshot: &Value) -> Option<Vec<String>> {
@@ -277,9 +274,24 @@ pub(crate) async fn retryable_steps(
         }
         let ready = match step {
             PUBLISH_PLAY_STEP => {
-                let enabled = crate::pipeline_publish::load_google_play(pool, &build.pipeline_id)
-                    .await?
-                    .is_some_and(|(config, _)| config.enabled);
+                let enabled =
+                    match crate::pipeline_publish::job_environment(pool, &build.id, "android")
+                        .await?
+                    {
+                        Some(Some(environment)) => {
+                            crate::pipeline_publish::environment_google_play(
+                                pool,
+                                &build.pipeline_id,
+                                &environment,
+                            )
+                            .await?
+                            .is_some()
+                        }
+                        Some(None) => false,
+                        None => crate::pipeline_publish::load_google_play(pool, &build.pipeline_id)
+                            .await?
+                            .is_some_and(|(config, _)| config.enabled),
+                    };
                 if !enabled {
                     false
                 } else {
@@ -290,7 +302,8 @@ pub(crate) async fn retryable_steps(
                 }
             }
             PUBLISH_APP_STORE_STEP => {
-                crate::app_store_publish::publishing_enabled(pool, &build.pipeline_id).await?
+                crate::app_store_publish::publishing_enabled(pool, &build.pipeline_id, &build.id)
+                    .await?
                     && crate::app_store_publish::uploaded_ipa_artifact_id(pool, &build.id)
                         .await?
                         .is_some()
@@ -539,12 +552,7 @@ mod tests {
     }
 
     async fn pool_with_failed_publish(step_results: &str) -> SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::store::test_db::pool().await;
         for statement in [
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u1', 'lead@example.com', 'sub', 'owner', 0, 0)",

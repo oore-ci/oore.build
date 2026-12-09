@@ -29,6 +29,8 @@ import { Stack } from '@/components/layout/stack'
 import {
   PLATFORM_GROUPS,
   checksFor,
+  isMacRunner,
+  needsMac,
   runnerPlatformState,
 } from '@/lib/runner-toolchain'
 import { cn } from '@/lib/utils'
@@ -127,6 +129,13 @@ export function RunnerToolchainCell({ runner }: { runner: Runner }) {
   return (
     <Stack gap={1} className="items-start">
       {PLATFORM_GROUPS.map(({ label, platform }) => {
+        if (needsMac(platform) && !isMacRunner(runner)) {
+          return (
+            <span key={platform} className="text-xs text-muted-foreground">
+              {label}: Macs only
+            </span>
+          )
+        }
         const state = runnerPlatformState(runner, platform)
         if (state === 'ready') {
           return (
@@ -163,8 +172,8 @@ export function RunnerToolchainCell({ runner }: { runner: Runner }) {
                   {runner.name} cannot build {label} yet
                 </PopoverTitle>
                 <PopoverDescription>
-                  Run these on the runner&apos;s Mac, as the account the runner
-                  runs as. The runner checks again every 15 minutes.
+                  Run these on the runner&apos;s machine, as the account the
+                  runner runs as. The runner checks again every 15 minutes.
                 </PopoverDescription>
               </PopoverHeader>
               <ToolchainChecks checks={problems} />

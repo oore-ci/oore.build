@@ -654,12 +654,7 @@ mod tests {
     const DAY: i64 = SECONDS_PER_DAY;
 
     async fn pool() -> SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::store::test_db::pool().await;
         for statement in [
             "INSERT INTO users (id, email, oidc_subject, display_name, role, created_at, updated_at) \
              VALUES ('u1', 'alex@example.com', 's1', 'Alex Chen', 'owner', 0, 0), \

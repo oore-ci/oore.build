@@ -89,6 +89,39 @@ function HighlightedText({
   return parts.length > 0 ? parts : content
 }
 
+const ANSI_THEME = normalizeTheme(
+  createCssVariablesTheme({
+    name: 'oore-ansi',
+    variableDefaults: {
+      foreground: 'var(--foreground)',
+      background: 'var(--background)',
+      'ansi-black': 'var(--muted-foreground)',
+      'ansi-red': 'var(--destructive)',
+      'ansi-green': 'var(--success)',
+      'ansi-yellow': 'var(--warning)',
+      'ansi-blue': 'var(--info)',
+      'ansi-magenta':
+        'color-mix(in oklch, var(--info) 55%, var(--destructive))',
+      'ansi-cyan': 'var(--info)',
+      'ansi-white': 'var(--foreground)',
+      'ansi-bright-black': 'var(--muted-foreground)',
+      'ansi-bright-red':
+        'color-mix(in oklch, var(--destructive) 75%, var(--foreground))',
+      'ansi-bright-green':
+        'color-mix(in oklch, var(--success) 75%, var(--foreground))',
+      'ansi-bright-yellow':
+        'color-mix(in oklch, var(--warning) 75%, var(--foreground))',
+      'ansi-bright-blue':
+        'color-mix(in oklch, var(--info) 75%, var(--foreground))',
+      'ansi-bright-magenta':
+        'color-mix(in oklch, var(--info) 45%, var(--destructive))',
+      'ansi-bright-cyan':
+        'color-mix(in oklch, var(--info) 70%, var(--foreground))',
+      'ansi-bright-white': 'var(--foreground)',
+    },
+  }),
+)
+
 export function AnsiLine({
   content,
   searchQuery,
@@ -96,43 +129,9 @@ export function AnsiLine({
   content: string
   searchQuery: string
 }) {
-  // const [lines, setLines] = useState(() => plainTokens(content))
-  const ansiTheme = normalizeTheme(
-    createCssVariablesTheme({
-      name: 'oore-ansi',
-      variableDefaults: {
-        foreground: 'var(--foreground)',
-        background: 'var(--background)',
-        'ansi-black': 'var(--muted-foreground)',
-        'ansi-red': 'var(--destructive)',
-        'ansi-green': 'var(--success)',
-        'ansi-yellow': 'var(--warning)',
-        'ansi-blue': 'var(--info)',
-        'ansi-magenta':
-          'color-mix(in oklch, var(--info) 55%, var(--destructive))',
-        'ansi-cyan': 'var(--info)',
-        'ansi-white': 'var(--foreground)',
-        'ansi-bright-black': 'var(--muted-foreground)',
-        'ansi-bright-red':
-          'color-mix(in oklch, var(--destructive) 75%, var(--foreground))',
-        'ansi-bright-green':
-          'color-mix(in oklch, var(--success) 75%, var(--foreground))',
-        'ansi-bright-yellow':
-          'color-mix(in oklch, var(--warning) 75%, var(--foreground))',
-        'ansi-bright-blue':
-          'color-mix(in oklch, var(--info) 75%, var(--foreground))',
-        'ansi-bright-magenta':
-          'color-mix(in oklch, var(--info) 45%, var(--destructive))',
-        'ansi-bright-cyan':
-          'color-mix(in oklch, var(--info) 70%, var(--foreground))',
-        'ansi-bright-white': 'var(--foreground)',
-      },
-    }),
-  )
-
   const lines = !content.includes(`${ANSI_ESCAPE}[`)
     ? plainTokens(content)
-    : tokenizeAnsiWithTheme(ansiTheme, content)
+    : tokenizeAnsiWithTheme(ANSI_THEME, content)
 
   return lines.map((line, lineIndex) => (
     <span key={lineIndex}>

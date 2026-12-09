@@ -370,7 +370,7 @@ export const demoBuilds: Array<Build> = [
     commit_sha: 'c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2',
     branch: 'develop',
     config_snapshot: {},
-    runner_id: RUNNER_IDS.macMini,
+    runner_id: RUNNER_IDS.linuxBuilder,
     step_results: [
       {
         name: 'flutter pub get',
@@ -543,7 +543,7 @@ export const demoBuilds: Array<Build> = [
     commit_sha: 'f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5',
     branch: 'develop',
     config_snapshot: {},
-    runner_id: RUNNER_IDS.macMini,
+    runner_id: RUNNER_IDS.linuxBuilder,
     step_results: [
       {
         name: 'flutter pub get',
@@ -568,6 +568,64 @@ export const demoBuilds: Array<Build> = [
     finished_at: ago(57300),
     created_at: ago(57660),
     updated_at: ago(57300),
+  },
+
+  // ── Failed on a device step ───────────────────────────────────
+  {
+    id: BUILD_IDS.deviceTestsFailed,
+    project_id: PROJECT_IDS.nativePayments,
+    pipeline_id: PIPELINE_IDS.paymentsAll,
+    build_number: 47,
+    status: 'failed',
+    trigger_type: 'webhook',
+    trigger_event: 'pull_request',
+    trigger_actor: 'mina-patel',
+    commit_sha: 'c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3',
+    branch: 'feature/receipt-sharing',
+    commit_title: 'Share receipts from the payment sheet',
+    commit_author: 'Mina Patel',
+    config_snapshot: {},
+    runner_id: RUNNER_IDS.macStudio,
+    step_results: [
+      {
+        name: 'Get packages',
+        status: 'succeeded',
+        exit_code: 0,
+        started_at: ago(5400),
+        finished_at: ago(5370),
+        duration_ms: 30000,
+      },
+      {
+        name: 'Unit tests',
+        status: 'succeeded',
+        exit_code: 0,
+        started_at: ago(5370),
+        finished_at: ago(5358),
+        duration_ms: 12000,
+      },
+      {
+        name: 'UI tests (iOS)',
+        status: 'succeeded',
+        exit_code: 0,
+        started_at: ago(5358),
+        finished_at: ago(5190),
+        duration_ms: 168000,
+      },
+      {
+        name: 'UI tests (Android)',
+        status: 'failed',
+        exit_code: 1,
+        started_at: ago(5190),
+        finished_at: ago(4980),
+        duration_ms: 210000,
+      },
+    ],
+    exit_code: 1,
+    queued_at: ago(5430),
+    started_at: ago(5400),
+    finished_at: ago(4980),
+    created_at: ago(5430),
+    updated_at: ago(4980),
   },
 
   // ── Canceled build ────────────────────────────────────────────
@@ -682,7 +740,7 @@ export const demoBuilds: Array<Build> = [
     commit_sha: 'd0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9',
     branch: 'develop',
     config_snapshot: {},
-    runner_id: RUNNER_IDS.macMini,
+    runner_id: RUNNER_IDS.linuxBuilder,
     exit_code: 0,
     queued_at: ago(115200),
     started_at: ago(115140),

@@ -30,6 +30,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { McpServerPanel } from '@/components/settings/mcp-server-panel'
+import { AiExplanationsPanel } from '@/components/settings/ai-explanations-panel'
 import { SettingsSection } from '@/components/settings/settings-section'
 import type {
   ConfigureExternalAccessOidcRequest,
@@ -518,6 +519,7 @@ function PreferencesPage() {
         </ExternalAccessCard>
       )}
       <McpServerPanel />
+      <AiExplanationsPanel />
       {networkEditorOpen &&
       !networkSettingsQuery.isLoading &&
       !networkSettingsQuery.error ? (

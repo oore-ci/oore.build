@@ -5,7 +5,7 @@ description: 'Explain a failed build: the step, the likely cause and fix, the fa
 ---
 
 ```text
-oore build why <BUILD_ID> [--tail N] [--json]
+oore build why <BUILD_ID> [--tail N] [--explain [--refresh]] [--json]
 ```
 
 ```text
@@ -55,3 +55,10 @@ With `--json`, it prints the shape of `GET /v1/builds/{build_id}/diagnosis`:
 On a daemon without that endpoint, `oore` builds the same answer from the
 build, its failure hint, its test results and its log; `url` is then left
 out. A build that did not fail says so and exits `0`.
+
+With `--explain`, it also asks the instance's language model why the build
+failed and how to fix it, and prints the answer after the diagnosis. It waits
+up to five minutes. `--refresh` writes a new explanation in place of the
+stored one. With `--json`, the answer is in an `explanation` field, the shape
+of `GET /v1/builds/{build_id}/explanation`. It needs AI explanations turned
+on; see [Explain failed builds with AI](/build/run/explain-failure).

@@ -60,12 +60,14 @@ export const BUILD_IDS = {
   succeeded8: 'build-demo-017',
   rehearsalFailed: 'build-demo-018',
   rehearsalPassed: 'build-demo-019',
+  deviceTestsFailed: 'build-demo-030',
 } as const
 
 // ── Runner IDs ────────────────────────────────────────────────────
 export const RUNNER_IDS = {
   macStudio: 'runner-demo-001',
   macMini: 'runner-demo-002',
+  linuxBuilder: 'runner-demo-003',
 } as const
 
 // ── Integration IDs ───────────────────────────────────────────────
