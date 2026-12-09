@@ -42,6 +42,7 @@
 - Support light, dark, and system appearance.
 - Read `DESIGN.md` before frontend interface work.
 - Never commit PR screenshots to the repository. Attach them to the pull request instead.
+- `apps/web-next` is the Solid 2.0 rebuild of `apps/web` (issue #1097), landing in steps beside it. Read `apps/web-next/README.md` before working there: screens are built only from its closed kit, and the rules above about React, TanStack Router, Zustand, shadcn, Hugeicons and `DESIGN.md` do not apply to it.
 - Keep `apps/docs` as an Astro and Fumadocs static site.
 - Keep `apps/site` as a static Vite site.
 

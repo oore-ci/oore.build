@@ -43,6 +43,7 @@ jobs:
           filters: |
             frontend:
               - 'apps/web/**'
+              - 'apps/web-next/**'
               - 'apps/docs/public/openapi.json'
               - 'shared/brand/**'
               - 'tools/check-client-openapi.ts'
@@ -118,6 +119,9 @@ jobs:
 
       - name: Build and validate standalone server
         run: make validate-web-launcher
+
+      - name: Lint, test and build the new web app against its budget
+        run: make validate-web-next
 
   docs:
     name: Docs

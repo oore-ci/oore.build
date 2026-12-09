@@ -1,0 +1,99 @@
+// The frame every screen sits in: the sidebar, and above the page the one
+// Notice for a state that blocks the whole app.
+import { isOoreApiError } from '@oore/client/client'
+import { getMeOptions } from '@oore/client/solid-query'
+import type { JSX } from '@solidjs/web'
+import { useQuery } from '@tanstack/solid-query'
+import { createEffect, Errored, For, Loading, Show } from 'solid-js'
+import { scoped } from '../data/cache'
+import { client } from '../data/client'
+import { followLiveEvents } from '../data/live'
+import { session } from '../data/session'
+import { Notice, type Blocker } from '../kit/notice'
+import { Pending } from '../kit/pending'
+import { Failed } from './failed'
+import { places } from './places'
+import { Search } from './search'
+import { Wordmark } from './wordmark'
+
+const demo = import.meta.env.VITE_DEMO_MODE === 'true'
+
+/** Answers a proxy gives when the daemon behind it is not there. */
+const GATEWAY_ERRORS = new Set([502, 503, 504])
+
+function isUnreachable(cause: unknown): boolean {
+  if (!isOoreApiError(cause)) return true
+  return GATEWAY_ERRORS.has(cause.status)
+}
+
+export function Shell(props: { children: JSX.Element }) {
+  const me = useQuery(() => scoped(getMeOptions({ client: client() })))
+
+  // The demo answers every request in the browser and has no event stream.
+  createEffect(
+    () => session().token,
+    (token) => (token && !demo ? followLiveEvents() : undefined),
+  )
+
+  const blocker = (): Blocker | undefined => {
+    if (!session().token) {
+      return {
+        is: 'need',
+        title: 'Signed out',
+        action: { verb: 'Sign in', href: '/login' },
+      }
+    }
+    // Any other error status still means the daemon answered.
+    if (me.isError && isUnreachable(me.error)) {
+      return {
+        is: 'bad',
+        title: `Can't reach ${new URL(session().instance.baseUrl).host}`,
+        action: {
+          verb: 'Try now',
+          pending: me.isFetching,
+          onAct: () => void me.refetch(),
+        },
+      }
+    }
+    return undefined
+  }
+
+  return (
+    <div class="app">
+      <aside class="side">
+        <a href="/" aria-label="Oore home">
+          <Wordmark />
+        </a>
+        <Search />
+        <nav class="nav" aria-label="Workspace">
+          <For each={places}>
+            {(place) => (
+              <a href={place.href}>
+                <span>{place.title}</span>
+              </a>
+            )}
+          </For>
+        </nav>
+        <Errored fallback={() => undefined}>
+          <Loading>
+            <Show when={me.data?.user}>
+              {(user) => (
+                <div class="who">{user().display_name ?? user().email}</div>
+              )}
+            </Show>
+          </Loading>
+        </Errored>
+      </aside>
+      <main class="main">
+        <Show when={blocker()}>{(now) => <Notice blocker={now()} />}</Show>
+        <Errored
+          fallback={(cause, reset) => (
+            <Failed cause={cause()} onRetry={reset} />
+          )}
+        >
+          <Loading fallback={<Pending />}>{props.children}</Loading>
+        </Errored>
+      </main>
+    </div>
+  )
+}
