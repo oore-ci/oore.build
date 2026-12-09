@@ -1180,6 +1180,20 @@
     .row > .cell > .t + .m {
       margin-left: 0;
     }
+    /* What a row says on its right goes under the title. A button stays. */
+    .row:not(:has(> .r .btn)) {
+      grid-template-columns: 16px minmax(0, 1fr);
+      row-gap: 2px;
+    }
+    .row:not(:has(> .r .btn)) > .r {
+      grid-column: 2;
+      flex-wrap: wrap;
+      gap: 2px 8px;
+      white-space: normal;
+    }
+    .row > .r:empty {
+      display: none;
+    }
     .hs {
       display: none;
     }
