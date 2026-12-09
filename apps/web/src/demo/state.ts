@@ -1,10 +1,12 @@
 import type {
+  AiSettings,
   ApiTokenSummary,
   ApprovalRequest,
   Artifact,
   ArtifactStorageSettings,
   AuditLogEntry,
   Build,
+  BuildExplanation,
   DeviceLoginRequestSummary,
   McpOAuthRequestSummary,
   BuildEvent,
@@ -31,6 +33,7 @@ import type {
   UserRole,
   VersionReleaseNotes,
 } from '@oore/client/models'
+import { demoAiSettings, demoBuildExplanations } from './data/ai-explanations'
 import type { IntegrationWithStatus } from '@/lib/integration-status'
 import type { NotificationChannel } from '@/lib/notification-channels'
 import type { JsonObject } from '@/lib/types'
@@ -170,6 +173,8 @@ interface DemoState {
   mcpOAuthRequests: Array<DemoMcpOAuthRequest>
   artifactStorage: ArtifactStorageSettings
   preferences: InstancePreferences
+  aiSettings: AiSettings
+  buildExplanations: Partial<Record<string, BuildExplanation>>
   externalAccessNetwork: ExternalAccessNetworkSettings
   trustedProxy: TrustedProxySettingsPublic
   oidc: DemoOidcSettings
@@ -1034,6 +1039,8 @@ export function createDemoState(
     mcpOAuthRequests: makeMcpOAuthRequests(),
     artifactStorage: clone(demoArtifactStorageSettings),
     preferences: clone(demoInstancePreferences),
+    aiSettings: clone(demoAiSettings),
+    buildExplanations: clone(demoBuildExplanations),
     externalAccessNetwork: {
       allowed_origins: [],
       source: 'default',

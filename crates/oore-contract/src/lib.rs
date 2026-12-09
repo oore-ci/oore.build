@@ -2454,6 +2454,194 @@ pub struct BuildDiagnosis {
     pub url: Option<String>,
 }
 
+/// Who explains failed builds. `anthropic` calls the Claude API;
+/// `openai_compatible` calls any `/chat/completions` endpoint, such as
+/// OpenAI, OpenRouter or a local Ollama. New values may be added.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AiProvider {
+    #[default]
+    Anthropic,
+    OpenaiCompatible,
+}
+
+impl AiProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::OpenaiCompatible => "openai_compatible",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "anthropic" => Some(Self::Anthropic),
+            "openai_compatible" => Some(Self::OpenaiCompatible),
+            _ => None,
+        }
+    }
+}
+
+/// `GET /v1/settings/ai`: whether failed builds can be explained by a
+/// language model, and with which one. The API key itself is never returned.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct AiSettings {
+    /// Off until the owner turns it on. While off, nothing is sent anywhere.
+    pub enabled: bool,
+    /// Explain each failed build as soon as it fails, instead of when
+    /// someone asks. Capped per hour.
+    pub auto_explain: bool,
+    pub provider: AiProvider,
+    /// Model ID, such as `claude-opus-5-5`.
+    pub model: String,
+    /// The provider's API address. For `openai_compatible` it is required and
+    /// includes the version path, such as `https://api.openai.com/v1` or
+    /// `http://localhost:11434/v1`. For `anthropic` it is absent, meaning
+    /// `https://api.anthropic.com`, or a gateway's address without `/v1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    pub has_api_key: bool,
+    /// The last four characters of the key, to tell keys apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_last4: Option<String>,
+    /// Model calls in the last 24 hours, against `daily_limit`.
+    pub calls_today: i64,
+    /// Most model calls the instance makes in 24 hours.
+    pub daily_limit: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
+}
+
+/// `PUT /v1/settings/ai`. Absent fields keep their value; an empty string
+/// clears `base_url` or `api_key`. Changing `provider` or `base_url` removes
+/// the stored key unless `api_key` is sent too, so a key never goes to an
+/// address it was not entered for.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct UpdateAiSettingsRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_explain: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<AiProvider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+}
+
+/// `POST /v1/settings/ai/test`: one short call to the configured provider.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct AiSettingsTestResponse {
+    pub ok: bool,
+    /// The model that answered, as the provider named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Why the call failed: `ai_auth_failed`, `ai_rate_limited`,
+    /// `ai_timeout`, `ai_refused` or `ai_provider_error`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The provider's own words, when it gave some.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// `POST /v1/builds/{build_id}/explanation`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct ExplainBuildRequest {
+    /// Write a new explanation even when one exists. Ignored for one written
+    /// in the last 5 minutes.
+    #[serde(default)]
+    pub refresh: bool,
+}
+
+/// Where an explanation is. New values may be added.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExplanationStatus {
+    /// The model is being asked; poll `GET` until it changes.
+    Pending,
+    Ready,
+    Failed,
+}
+
+/// How sure the model is of its explanation. New values may be added.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExplanationConfidence {
+    High,
+    Medium,
+    Low,
+}
+
+/// What kind of failure it is. New values may be added.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureCategory {
+    /// The app's code or tests.
+    Code,
+    /// Packages, plugins, pods or Gradle dependencies.
+    Dependencies,
+    /// Project, pipeline or build settings.
+    Config,
+    /// Certificates, profiles, keystores or store credentials.
+    Signing,
+    /// The runner, VM, network or disk; often fixed by running it again.
+    Infrastructure,
+    /// A flaky test or step; running it again may pass.
+    Flaky,
+    Unknown,
+}
+
+/// Why writing an explanation failed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct ExplanationError {
+    /// `ai_auth_failed`, `ai_rate_limited`, `ai_timeout`, `ai_refused`,
+    /// `ai_provider_error` or `ai_limit_reached`.
+    pub code: String,
+    pub message: String,
+}
+
+/// A language model's explanation of why a build failed and how to fix it,
+/// written from the build's diagnosis (failed step, its log, failed tests).
+/// The text is model-written: check it before acting on it. `cause` and
+/// `fix_steps` may hold `backticks` around commands and paths.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct BuildExplanation {
+    pub build_id: String,
+    pub status: ExplanationStatus,
+    /// One sentence: what broke. Set when `ready`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// Why it broke, in a few sentences. Set when `ready`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+    /// What to do about it, in order. May be empty.
+    #[serde(default)]
+    pub fix_steps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<FailureCategory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<ExplanationConfidence>,
+    /// Log lines the explanation rests on, exactly as in the log. May be
+    /// empty.
+    #[serde(default)]
+    pub relevant_lines: Vec<String>,
+    pub provider: AiProvider,
+    pub model: String,
+    /// User ID of who asked; absent when it was written automatically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_by: Option<String>,
+    pub requested_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<i64>,
+    /// Set when `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ExplanationError>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
 pub struct BuildFailureHintResponse {
     /// Absent when the build did not fail or no line stood out.

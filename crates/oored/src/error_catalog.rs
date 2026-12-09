@@ -34,6 +34,46 @@ const fn advice(code: &'static str, retryable: bool, hint: &'static str) -> Code
 
 pub(crate) const CATALOG: &[CodeAdvice] = &[
     advice(
+        "ai_not_enabled",
+        false,
+        "The owner turns on AI explanations in Settings > General, with a provider and API key. `oore build why` works without them.",
+    ),
+    advice(
+        "ai_owner_required",
+        false,
+        "Ask the instance owner to change AI settings.",
+    ),
+    advice(
+        "ai_api_key_required",
+        false,
+        "Send `api_key` with the provider's API key, or set it in Settings > General.",
+    ),
+    advice(
+        "ai_base_url_required",
+        false,
+        "Send `base_url`, such as `https://api.openai.com/v1` or `http://localhost:11434/v1` for Ollama.",
+    ),
+    advice(
+        "build_not_failed",
+        false,
+        "Only failed or timed out builds can be explained.",
+    ),
+    advice(
+        "nothing_to_explain",
+        false,
+        "The build stopped before any step ran. Check the runner with `oore runner list`.",
+    ),
+    advice(
+        "ai_limit_reached",
+        true,
+        "The instance's daily limit of model calls is reached. Try again tomorrow, or use `oore build why`.",
+    ),
+    advice(
+        "explanation_not_found",
+        false,
+        "POST to the same path to ask for one; it needs AI explanations on and permission to run builds.",
+    ),
+    advice(
         "missing_auth",
         false,
         "Send `Authorization: Bearer <token>` with a session or API token. Create an API token in Settings > API tokens.",
