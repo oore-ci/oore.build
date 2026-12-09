@@ -14,6 +14,13 @@ import {
 import { useQuery } from '@tanstack/solid-query'
 import { createSignal, Match, Show, Switch } from 'solid-js'
 import { answer } from '../data/answer'
+import {
+  type AppleSigning,
+  appleKey,
+  appleSigningOf,
+  appleSigningRequest,
+  DISTRIBUTIONS,
+} from '../data/apple-signing'
 import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
 import { usePipelineActions } from '../data/pipeline-actions'
@@ -67,6 +74,8 @@ function SetupRow(props: {
 const OFF = ''
 /** Stands for signing Oore does not hold in the app's library. */
 const AS_IS = 'as-is'
+/** Stands for a certificate and profiles Oore gets from App Store Connect. */
+const FROM_APPLE = 'apple'
 
 export function PipelineSetup(props: {
   pipeline: Pipeline
@@ -155,7 +164,7 @@ export function PipelineSetup(props: {
           }),
         ),
       ),
-      props.edits && builds('android'),
+      props.edits && (builds('android') || builds('ios')),
     ),
   )
 
@@ -200,20 +209,36 @@ export function PipelineSetup(props: {
   const [track, setTrack] = createSignal('internal')
   const [rollout, setRollout] = createSignal(100)
   const [draft, setDraft] = createSignal(false)
+  const [apple, setApple] = createSignal<AppleSigning>({
+    teamId: '',
+    bundleIds: '',
+    method: 'app_store',
+  })
+  const [missing, setMissing] = createSignal<string>()
+  const appStoreOfApp = () => answer(stores, props.edits)?.app_store
+  /** The Apple key signing would use, when there is one. */
+  const keyOfApple = () => {
+    const now = iosNow()
+    return now ? appleKey(now, appStoreOfApp()) : undefined
+  }
 
   /** The secret that holds the Google Play key: the pipeline's, or the app's. */
   const playSecret = () =>
     playNow()?.config?.service_account_secret ||
     answer(stores, props.edits && builds('android'))?.google_play
       ?.service_account_secret
+  const appleRequest = () => appleSigningRequest(apple(), keyOfApple())
   const open = (which: Part) => {
+    setMissing(undefined)
     const [i, a, s, p] = [iosNow(), androidNow(), appStoreNow(), playNow()]
     if (which === 'play' && !playSecret()) {
       overlays.notify(`Connect Google Play in ${props.project.name}'s settings`)
       return
     }
     if (which === 'ios' && i) {
-      setIdentity(i.enabled ? (i.identity_id ?? AS_IS) : OFF)
+      const managed = i.mode === 'api' ? FROM_APPLE : AS_IS
+      setIdentity(i.enabled ? (i.identity_id ?? managed) : OFF)
+      setApple(appleSigningOf(i, appStoreOfApp()))
     } else if (which === 'android' && a) {
       setIdentity(a.release.enabled ? (a.release.identity_id ?? AS_IS) : OFF)
     } else if (which === 'appStore' && s) {
@@ -233,6 +258,11 @@ export function PipelineSetup(props: {
     const [i, s, p] = [iosNow(), appStoreNow(), playNow()]
     if (which === 'ios' && i) {
       if (identity() === AS_IS) return
+      if (identity() === FROM_APPLE) {
+        const request = appleRequest()
+        if (request) await actions.setIos.mutate(request)
+        return
+      }
       await actions.setIos.mutate(
         identity() === OFF
           ? { mode: i.mode, enabled: false }
@@ -271,6 +301,11 @@ export function PipelineSetup(props: {
   const save = async () => {
     const which = editing()
     if (!which) return
+    if (which === 'ios' && identity() === FROM_APPLE && !appleRequest()) {
+      setMissing('Type the team ID and a bundle ID')
+      return
+    }
+    setMissing(undefined)
     try {
       await send(which)
       setEditing(undefined)
@@ -299,11 +334,15 @@ export function PipelineSetup(props: {
     }
   }
   const refused = () =>
-    asked()?.isError ? refusal(asked()?.error, 'Could not save') : undefined
+    missing() ??
+    (asked()?.isError ? refusal(asked()?.error, 'Could not save') : undefined)
   const signingChoices = (kind: 'android_keystore' | 'ios_distribution') => [
     { id: OFF, title: 'Off' },
     ...(identity() === AS_IS ? [{ id: AS_IS, title: 'As it is now' }] : []),
     ...identities(kind),
+    ...(kind === 'ios_distribution' && keyOfApple() !== undefined
+      ? [{ id: FROM_APPLE, title: 'From App Store Connect' }]
+      : []),
   ]
 
   const row = (which: Part) => ({
@@ -356,6 +395,35 @@ export function PipelineSetup(props: {
               options={signingChoices('ios_distribution')}
               onChange={setIdentity}
             />
+            <Show when={identity() === FROM_APPLE}>
+              <Field
+                kind="code"
+                label="Team ID"
+                value={apple().teamId}
+                onChange={(teamId) => setApple((now) => ({ ...now, teamId }))}
+              />
+              <Field
+                kind="code"
+                label="Bundle IDs"
+                value={apple().bundleIds}
+                placeholder="com.example.app"
+                onChange={(bundleIds) =>
+                  setApple((now) => ({ ...now, bundleIds }))
+                }
+              />
+              <Field
+                kind="select"
+                label="Distribution"
+                value={apple().method}
+                options={DISTRIBUTIONS}
+                onChange={(method) =>
+                  setApple((now) => ({
+                    ...now,
+                    method: method === 'ad_hoc' ? 'ad_hoc' : 'app_store',
+                  }))
+                }
+              />
+            </Show>
           </Match>
           <Match when={editing() === 'android'}>
             <Field
