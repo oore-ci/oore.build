@@ -1,5 +1,5 @@
 // Home: what needs you, what is moving, and how every app is doing.
-import { For, lazy, Show } from 'solid-js'
+import { createSignal, For, lazy, Show } from 'solid-js'
 import {
   buildState,
   buildTitle,
@@ -8,13 +8,15 @@ import {
   workload,
 } from '../data/builds'
 import { links } from '../data/links'
-import { isTester } from '../data/permissions'
+import { can, isTester } from '../data/permissions'
 import { session } from '../data/session'
 import { nowSeconds } from '../data/time'
 import { answer } from '../data/answer'
 import { appLines } from '../data/apps'
+import { useAddsFromFolder } from '../data/use-add-app'
 import { homeQueries, useNeeds } from '../data/use-needs'
-import { Button, Empty, Page, Row, Section } from '../kit'
+import { Button, Empty, Page, Row, Section, type Act } from '../kit'
+import { AddApp } from './add-app'
 import { AppTable } from './app-table'
 
 /** Home shows the apps built last; the Apps screen lists every one. */
@@ -50,6 +52,18 @@ function TeamHome() {
     const href = links.apps()
     return href ? { title: 'All apps', href } : undefined
   }
+  // A new Oore has no apps: the first one is added from here.
+  const [adding, setAdding] = createSignal(false)
+  const folder = useAddsFromFolder()
+  const firstApp = (): Act | undefined =>
+    can(session().role, 'projects:write')
+      ? {
+          verb: 'Add app',
+          onAct: () => {
+            setAdding(true)
+          },
+        }
+      : undefined
 
   return (
     <Page
@@ -92,11 +106,19 @@ function TeamHome() {
           </For>
         </Section>
       </Show>
-      <Section title="Apps" count={projects.data?.total} all={allApps()}>
-        <Show when={apps().length > 0} fallback={<Empty title="No apps yet" />}>
+      <Show
+        when={apps().length > 0}
+        fallback={<Empty title="No apps yet" action={firstApp()} />}
+      >
+        <Section title="Apps" count={projects.data?.total} all={allApps()}>
           <AppTable apps={apps()} />
-        </Show>
-      </Section>
+        </Section>
+      </Show>
+      <AddApp
+        open={adding()}
+        folder={folder()}
+        onClose={() => setAdding(false)}
+      />
     </Page>
   )
 }
