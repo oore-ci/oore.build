@@ -106,12 +106,19 @@ cmp -s "$cli" "$install_root/bin/oore" || fail 'the installed CLI differs from t
 "$install_root/bin/oore" --help > /dev/null || fail 'the installed CLI does not start'
 
 if [[ "$os" == linux ]]; then
-  log 'Checking that Linux refuses roles other than cli-only...'
-  if OORE_INSTALL_ROOT="$install_root" HOME="$home" "$install_root/bin/oore" install --profile runner \
+  log 'Checking that Linux refuses macOS-only profiles...'
+  if OORE_INSTALL_ROOT="$install_root" HOME="$home" "$install_root/bin/oore" install --profile control-plane \
     < /dev/null > "$work/refusal.log" 2>&1; then
+    fail 'oore install --profile control-plane succeeded on Linux'
+  fi
+  grep -q 'needs macOS' "$work/refusal.log" || fail 'the Linux control-plane refusal does not say why'
+
+  if OORE_INSTALL_ROOT="$install_root" HOME="$home" "$install_root/bin/oore" install --profile runner \
+    < /dev/null > "$work/runner-refusal.log" 2>&1; then
     fail 'oore install --profile runner succeeded on Linux'
   fi
-  grep -q 'needs macOS' "$work/refusal.log" || fail 'the Linux role refusal does not say why'
+  grep -q 'oore runner register' "$work/runner-refusal.log" \
+    || fail 'the Linux runner profile refusal does not point to oore runner register'
 fi
 
 log 'Reinstalling over the existing installation...'
