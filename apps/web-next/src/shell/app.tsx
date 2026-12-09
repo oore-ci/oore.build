@@ -79,6 +79,10 @@ const Router = createRouter({
       component: lazy(() => import('../screens/general')),
     },
     {
+      path: '/settings/audit-log',
+      component: lazy(() => import('../screens/audit-log')),
+    },
+    {
       path: '/settings/users',
       component: lazy(() => import('../screens/users')),
     },

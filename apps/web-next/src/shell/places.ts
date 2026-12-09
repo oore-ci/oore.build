@@ -21,6 +21,7 @@ type Audience = 'operators' | 'admins'
 
 const SETTINGS: Array<Place & { for: Audience }> = [
   { title: 'General', href: '/settings/general', for: 'admins' },
+  { title: 'Audit log', href: '/settings/audit-log', for: 'admins' },
   { title: 'Runners', href: '/settings/runners', for: 'operators' },
   { title: 'API tokens', href: '/settings/api-tokens', for: 'operators' },
   { title: 'Notifications', href: '/settings/notifications', for: 'admins' },
