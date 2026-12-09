@@ -169,6 +169,35 @@ pub async fn resolve_effective_project_role(
     Ok(EffectiveProjectRole::None)
 }
 
+/// A person's role on a project as their own signed-in session would have
+/// it, for work outside a request such as choosing who to notify.
+pub(crate) async fn person_project_role(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+    instance_role: &str,
+    project_id: &str,
+) -> sqlx::Result<EffectiveProjectRole> {
+    if instance_role == "owner" || instance_role == "admin" {
+        return Ok(EffectiveProjectRole::InstanceAdmin);
+    }
+    let role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM project_members WHERE project_id = ?1 AND user_id = ?2",
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(role
+        .and_then(|role| role.parse::<ProjectRole>().ok())
+        .map_or(EffectiveProjectRole::None, |role| {
+            EffectiveProjectRole::Member(effective_member_role(
+                role,
+                instance_role,
+                &AuthSource::Session,
+            ))
+        }))
+}
+
 // ── Permission check ────────────────────────────────────────────
 
 /// Check whether the effective project role grants the requested permission.
