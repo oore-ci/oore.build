@@ -24,7 +24,7 @@ import {
   playLine,
   type SetupLine,
 } from '../data/pipeline-setup'
-import { sendsEvents, triggers } from '../data/pipelines'
+import { ownBuild, sendsEvents, triggers } from '../data/pipelines'
 import { nowSeconds } from '../data/time'
 import { refusal } from '../data/refusal'
 import { Button, Field, Mono, Row, Section, Sheet, useOverlays } from '../kit'
@@ -314,7 +314,12 @@ export function PipelineSetup(props: {
 
   return (
     <Section title="Setup">
-      <Row title="File" meta={<Mono>{file()}</Mono>} />
+      <Show
+        when={ownBuild(props.pipeline)}
+        fallback={<Row title="File" meta={<Mono>{file()}</Mono>} />}
+      >
+        {(builds) => <Row title="Builds" meta={builds()} />}
+      </Show>
       <Row
         title="Starts on"
         meta={triggers(props.pipeline, sendsEvents(props.project))}
