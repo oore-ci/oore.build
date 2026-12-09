@@ -21,20 +21,26 @@ export interface Session {
   role?: UserRole
 }
 
-const INSTANCES_KEY = 'oore_instances'
-const tokenKey = (instanceId: string) => `oore_auth_token_${instanceId}`
-const expiresKey = (instanceId: string) => `oore_auth_expires_${instanceId}`
-const userKey = (instanceId: string) => `oore_auth_user_${instanceId}`
+export const INSTANCES_KEY = 'oore_instances'
+export const tokenKey = (instanceId: string) => `oore_auth_token_${instanceId}`
+export const expiresKey = (instanceId: string) =>
+  `oore_auth_expires_${instanceId}`
+export const userKey = (instanceId: string) => `oore_auth_user_${instanceId}`
+export const lastWayKey = (instanceId: string) =>
+  `oore_auth_last_method_${instanceId}`
+export const lastAtKey = (instanceId: string) =>
+  `oore_auth_last_at_${instanceId}`
 
+// The React app keeps more on each entry; what is not read here is kept.
 const instancesSchema = v.pipe(
   v.string(),
   v.parseJson(),
-  v.object({
-    state: v.object({
+  v.looseObject({
+    state: v.looseObject({
       activeInstanceId: v.nullish(v.string()),
       instances: v.record(
         v.string(),
-        v.object({ id: v.string(), label: v.string(), url: v.string() }),
+        v.looseObject({ id: v.string(), label: v.string(), url: v.string() }),
       ),
     }),
   }),
@@ -58,21 +64,30 @@ function sameOrigin(): Instance {
   return { id: 'local', label: location.host, baseUrl: location.origin }
 }
 
-function readInstance(): Instance {
-  const stored = v.safeParse(
+/** What the browser keeps about the Oores it was pointed at. */
+export function stored() {
+  const found = v.safeParse(
     instancesSchema,
     localStorage.getItem(INSTANCES_KEY),
   )
-  if (!stored.success) return sameOrigin()
-  const { activeInstanceId, instances } = stored.output.state
-  const active = activeInstanceId ? instances[activeInstanceId] : undefined
-  if (!active) return sameOrigin()
-  const url = active.url.trim()
+  return found.success ? found.output : undefined
+}
+
+export function instanceOf(saved: { id: string; label: string; url: string }) {
+  const url = saved.url.trim().replace(/\/+$/, '')
   return {
-    id: active.id,
-    label: active.label,
+    id: saved.id,
+    label: saved.label,
     baseUrl: !url || url === 'local' ? location.origin : url,
   }
+}
+
+function readInstance(): Instance {
+  const state = stored()?.state
+  const active = state?.activeInstanceId
+    ? state.instances[state.activeInstanceId]
+    : undefined
+  return active ? instanceOf(active) : sameOrigin()
 }
 
 function readToken(instanceId: string): string | undefined {
@@ -106,21 +121,34 @@ const [session, setSession] = createSignal<Session>(read())
 
 export { session }
 
-/** Reads storage again. Called once at boot, after demo mode has seeded it. */
+/** A session that storage could not keep: it lasts until the page closes. */
+export function holdSession(next: Session): void {
+  setSession(next)
+}
+
+/**
+ * Reads storage again: at boot, after demo mode has seeded it, and after a
+ * sign-in or another Oore was written there.
+ */
 export function restoreSession(): void {
   setSession(read())
+}
+
+/** Drops what is kept for a sign-in to that Oore. */
+export function forgetSession(instanceId: string): void {
+  try {
+    localStorage.removeItem(tokenKey(instanceId))
+    localStorage.removeItem(expiresKey(instanceId))
+    localStorage.removeItem(userKey(instanceId))
+  } catch {
+    // Storage is blocked: there was nothing kept to forget.
+  }
 }
 
 /** Ends the session that used `token`. A newer session is left alone. */
 export function endSession(token: string): void {
   const now = session()
   if (now.token !== token) return
-  try {
-    localStorage.removeItem(tokenKey(now.instance.id))
-    localStorage.removeItem(expiresKey(now.instance.id))
-    localStorage.removeItem(userKey(now.instance.id))
-  } catch {
-    // Storage is blocked: the session in memory still ends below.
-  }
+  forgetSession(now.instance.id)
   setSession({ instance: now.instance })
 }

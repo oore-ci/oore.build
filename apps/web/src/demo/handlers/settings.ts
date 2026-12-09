@@ -309,7 +309,7 @@ export const settingsHandlers = [
     const base = demoState.oidc.issuer.replace(/\/$/, '')
     return HttpResponse.json({
       issuer_url: demoState.oidc.issuer,
-      client_id: 'demo-client-id',
+      client_id: demoState.oidc.clientId,
       has_client_secret: demoState.oidc.hasClientSecret,
       authorization_endpoint: `${base}/o/oauth2/v2/auth`,
       token_endpoint: `${base}/token`,

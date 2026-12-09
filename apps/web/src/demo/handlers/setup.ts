@@ -135,8 +135,10 @@ export const setupHandlers = [
     return HttpResponse.json({
       instance_id: DEMO_INSTANCE_ID,
       state: demoState.setupStatus.state,
-      issuer_url: demoState.oidc.issuer,
-      owner_email: DEMO_USER_EMAIL,
+      issuer_url: demoState.oidc.issuer || null,
+      client_id: demoState.oidc.clientId || null,
+      has_client_secret: demoState.oidc.hasClientSecret,
+      owner_email: demoState.setupOwnerEmail,
     })
   }),
 
@@ -157,13 +159,25 @@ export const setupHandlers = [
     })
   }),
 
-  demoApi.configureOidc(async () => {
+  demoApi.configureOidc(async ({ request }) => {
     await delay(200)
+    const body = z
+      .object({
+        issuer_url: z.string(),
+        client_id: z.string(),
+        client_secret: z.string().optional(),
+        clear_client_secret: z.boolean().optional(),
+      })
+      .parse(await request.json())
     demoState.setupStatus.state = 'idp_configured'
     demoState.oidc.configured = true
+    demoState.oidc.issuer = body.issuer_url
+    demoState.oidc.clientId = body.client_id
+    if (body.client_secret) demoState.oidc.hasClientSecret = true
+    else if (body.clear_client_secret) demoState.oidc.hasClientSecret = false
     return HttpResponse.json({
       state: 'idp_configured',
-      discovered_issuer: 'https://accounts.google.com',
+      discovered_issuer: body.issuer_url,
       session_expires_at: 4102444800,
     })
   }),
@@ -198,6 +212,7 @@ export const setupHandlers = [
   demoApi.setupOidcVerify(async () => {
     await delay(200)
     demoState.setupStatus.state = 'owner_created'
+    demoState.setupOwnerEmail = 'alex@oore.build'
     return HttpResponse.json({
       state: 'owner_created',
       owner_email: 'alex@oore.build',
@@ -209,6 +224,7 @@ export const setupHandlers = [
   demoApi.setupOwnerClaimTrustedProxy(async () => {
     await delay(200)
     demoState.setupStatus.state = 'owner_created'
+    demoState.setupOwnerEmail = DEMO_USER_EMAIL
     return HttpResponse.json({
       state: 'owner_created',
       owner_email: DEMO_USER_EMAIL,
@@ -222,9 +238,10 @@ export const setupHandlers = [
       .object({ email: z.string().optional() })
       .parse(await request.json())
     demoState.setupStatus.state = 'owner_created'
+    demoState.setupOwnerEmail = body.email ?? 'owner@local'
     return HttpResponse.json({
       state: 'owner_created',
-      owner_email: body.email ?? 'owner@local',
+      owner_email: demoState.setupOwnerEmail,
       session_expires_at: 4102444800,
     })
   }),

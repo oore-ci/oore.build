@@ -3,6 +3,7 @@
 import type { ProjectRole, UserRole } from '@oore/client/models'
 
 export type Permission =
+  | 'api_tokens:write'
   | 'builds:read'
   | 'builds:write'
   | 'integrations:write'
@@ -11,6 +12,7 @@ export type Permission =
   | 'runners:write'
 
 const DEVELOPER: ReadonlySet<Permission> = new Set([
+  'api_tokens:write',
   'builds:read',
   'builds:write',
   'runners:read',
@@ -45,4 +47,9 @@ export function buildsIn(role: ProjectRole): boolean {
 /** Maintainers change the app itself: its name, stores and members. */
 export function manages(role: ProjectRole): boolean {
   return role === 'maintainer'
+}
+
+/** A tester is here to install builds and say what they found. */
+export function isTester(role: UserRole | undefined): boolean {
+  return role === 'qa_viewer'
 }

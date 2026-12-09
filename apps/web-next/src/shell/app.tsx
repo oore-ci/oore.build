@@ -102,6 +102,17 @@ const Router = createRouter({
       path: '/releases/:releaseId',
       component: lazy(() => import('../screens/release')),
     },
+    { path: '/account', component: lazy(() => import('../screens/account')) },
+    { path: '/device', component: lazy(() => import('../screens/device')) },
+    { path: '/connect', component: lazy(() => import('../screens/connect')) },
+    { path: '/login', component: lazy(() => import('../screens/sign-in')) },
+    {
+      path: '/auth/callback',
+      component: lazy(() => import('../screens/signed-in')),
+    },
+    // The React app had a page per setup step; those addresses still open.
+    { path: '/setup', component: lazy(() => import('../screens/setup')) },
+    { path: '/setup/*step', component: lazy(() => import('../screens/setup')) },
     // The kit gallery is a reference for people building screens.
     ...(import.meta.env.DEV
       ? [{ path: '/kit', component: lazy(() => import('../screens/kit')) }]

@@ -157,6 +157,27 @@
     border-radius: 50%;
     background: var(--need);
   }
+  /* Signing in and first setup: one narrow column under the wordmark. */
+  .app.alone {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: center;
+  }
+  .app.alone > .top,
+  .app.alone > .main {
+    flex: none;
+    width: 100%;
+    max-width: 560px;
+  }
+  .app.alone > .top {
+    padding: 40px 20px 0;
+  }
+  .app.alone .brand {
+    margin-left: 0;
+  }
+  .app.alone > .main {
+    padding: 44px 20px 72px;
+  }
   .notice {
     display: flex;
     align-items: center;
@@ -181,9 +202,18 @@
   }
   .who {
     margin-top: auto;
-    padding: 4px 8px;
+    padding: 5px 8px;
+    border-radius: 6px;
     color: var(--muted);
     font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .who:hover,
+  .who[data-active] {
+    background: var(--fill);
+    color: var(--ink);
   }
   .main {
     flex: 999 1 560px;
@@ -1268,13 +1298,16 @@
     .row > .cell > .t + .m {
       margin-left: 0;
     }
-    /* What a row says on its right goes under the title. A button stays. */
+    /* What a row says on its right goes under the title, and so does a
+       value to copy. A button stays. */
     .row:not(.set):not(:has(> .r .btn)),
+    .row:has(> .r > .copy),
     .row:has(> .r > [data-slot='menu-trigger']) {
       grid-template-columns: 16px minmax(0, 1fr);
       row-gap: 2px;
     }
     .row:not(.set):not(:has(> .r .btn)) > .r,
+    .row:has(> .r > .copy) > .r,
     .row:has(> .r > [data-slot='menu-trigger']) > .r {
       grid-column: 2;
       flex-wrap: wrap;
@@ -1293,6 +1326,12 @@
     }
     .row > .r:empty {
       display: none;
+    }
+    .row > .r > .copy {
+      max-width: 100%;
+    }
+    .row > .r > .copy .mono {
+      max-width: none;
     }
     .hs {
       display: none;

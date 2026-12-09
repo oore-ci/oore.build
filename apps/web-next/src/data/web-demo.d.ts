@@ -27,3 +27,26 @@ declare module 'web-src/lib/demo-mode' {
   export const READ_ONLY_REASON: string
   export function isDemoMutationBlocked(method: string, path: string): boolean
 }
+
+declare module 'web-src/demo/personas' {
+  import type { UserRole } from '@oore/client/models'
+
+  export interface DemoPersona {
+    userId: string
+    email: string
+    displayName: string
+    role: UserRole
+    token: string
+  }
+  export const DEMO_PERSONAS: ReadonlyArray<DemoPersona>
+  export function getDemoSession(persona: DemoPersona): {
+    session_token: string
+    expires_at: number
+    user: {
+      email: string
+      oidc_subject: string
+      user_id: string
+      role: UserRole
+    }
+  }
+}

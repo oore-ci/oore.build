@@ -17,7 +17,7 @@ import {
 } from '@ui-sdk/solid/dialog'
 import { For } from 'solid-js'
 import { session } from '../data/session'
-import { places, settingsFor } from './places'
+import { placesFor, settingsFor } from './places'
 
 export default function Palette(props: {
   open: boolean
@@ -40,7 +40,7 @@ export default function Palette(props: {
           <CommandList>
             <CommandGroup>
               <CommandGroupLabel>Go to</CommandGroupLabel>
-              <For each={places}>
+              <For each={placesFor(session().role)}>
                 {(place) => (
                   <CommandItem value={place.href}>{place.title}</CommandItem>
                 )}
