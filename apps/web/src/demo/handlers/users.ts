@@ -179,10 +179,11 @@ export const userHandlers = [
         { status: 404 },
       )
     }
-    demoState.users.splice(index, 1)
-    for (const roles of Object.values(demoState.projectRoles)) {
-      if (roles) delete roles[String(params.user_id)]
-    }
+    // Like the daemon: the account is switched off, not removed, so it can
+    // be enabled again.
+    const user = demoState.users[index]
+    user.status = 'disabled'
+    user.updated_at = ago(0)
     return HttpResponse.json({ ok: true })
   }),
 ]
