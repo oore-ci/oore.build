@@ -230,7 +230,7 @@ fn validate_submit_for_review(
 /// production and open testing (`beta` in its API); internal, closed and
 /// custom tracks release to everyone at once, and Play refuses an
 /// `inProgress` release there.
-fn play_track_stages(track: &str) -> bool {
+pub(crate) fn play_track_stages(track: &str) -> bool {
     matches!(track, "production" | "open" | "beta")
 }
 
@@ -545,6 +545,38 @@ pub(crate) async fn load_environment(
     let mut environment = row_to_environment(&row)?;
     fill_approvers(pool, &mut environment).await?;
     Ok(environment)
+}
+
+/// Whether the caller may approve a build that publishes to these
+/// environments: each environment's approvers decide, as for a promotion.
+/// `Err` names the environment and who approves it.
+pub(crate) async fn check_build_approver(
+    pool: &SqlitePool,
+    project_id: &str,
+    role: &EffectiveProjectRole,
+    user_id: Option<&str>,
+    environment_ids: &[String],
+) -> Result<(), EnvironmentError> {
+    // As for a promotion decision: the caller (or token) must be able to
+    // operate releases at all before an approver rule can let it decide.
+    if !environment_ids.is_empty()
+        && !check_project_permission(role, ProjectPermission::OperateRelease)
+    {
+        return Err(EnvironmentError::Forbidden(
+            "You do not have permission to approve builds that publish to a track".into(),
+        ));
+    }
+    for environment_id in environment_ids {
+        let environment = load_environment(pool, project_id, environment_id).await?;
+        if approval_basis(role, user_id, &environment.approvers).is_none() {
+            return Err(EnvironmentError::Forbidden(format!(
+                "This build publishes to {}, so only {} can approve it",
+                environment.name,
+                describe_approvers(&environment.approvers)
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The caller a promotion is shown to, for `can_decide`.

@@ -317,10 +317,49 @@ file with different gates or identities. See
 | `app_store.cancel_previous_submission` | `ios`     | `true` cancels another open App Review submission for the app before submitting. Off, the release is blocked until you cancel it.                                             |
 | `app_store.release_notes_dir`          | `ios`     | Repository directory with "What's New" per locale, as `<locale>.txt` or fastlane's `<locale>/release_notes.txt`. The top-level `release_notes` does the same for every store. |
 | `app_store.preflight`                  | `ios`     | What a failed pre-flight check does: `auto` (default), `block`, `warn` or `off`.                                                                                              |
+| `environment`                          | both      | Key of a [track](/build/distribute/environments) of the app. Not with `play`, `testflight` or `app_store`. See [Publish to a track](#publish-to-a-track).                     |
 
 `testflight: { group: QA }` is the same as
 `app_store: { destination: testflight, groups: [QA] }`; a target sets one of
 the two.
+
+### Publish to a track
+
+`environment` names one of the app's
+[tracks](/build/distribute/environments) by its key, in place of `play`,
+`testflight` or `app_store`:
+
+```yaml
+workflows:
+  beta:
+    targets:
+      android:
+        build: flutter build appbundle --release
+        publish: { environment: beta }
+      ios:
+        build: flutter build ipa --release
+        publish: { environment: testflight-qa }
+```
+
+- The upload goes to the track's store and destination: its Play track, the
+  App Store version for an App Store track on `app_store`, or its TestFlight
+  group. Android targets need a Google Play track and iOS targets an App
+  Store Connect one.
+- A Google Play upload starts at the first step of the track's rollout and
+  its release follows the track's schedule. An App Store upload submits for
+  review when the track does, with phased release when its rollout has more
+  than one step.
+- Credentials come from the app's connections on its **Stores** tab. The
+  pipeline's Publish settings still supply release notes, the expected
+  package and the export compliance answer when they are set; their track,
+  rollout and destination do not apply.
+- A track that requires approval holds the build before it runs, whatever
+  the workflow's approval setting says, and only the track's approvers can
+  approve it.
+- The key is checked when the build is created: a key the app does not have,
+  or a track on the other store, refuses a manual build, and fails a webhook
+  or scheduled build at its signing step. `oore pipeline validate --project`
+  checks the keys before you push.
 
 `track` and `group` can use `${{ vars.NAME }}`, so a workflow can change them
 by overriding a var. Secrets and `${{ flavor }}` are not available there.

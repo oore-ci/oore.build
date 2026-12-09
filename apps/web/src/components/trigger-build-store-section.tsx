@@ -55,7 +55,13 @@ export function TriggerBuildDestination({
     // "android publishes to … (workflows.release…)" as a sentence.
     sentence = filePublishes
       .map((line) => line.replace(/\s*\([^)]*\)$/, ''))
-      .map((line) => `${line.charAt(0).toUpperCase()}${line.slice(1)}.`)
+      .map((line) =>
+        line
+          .replace(/^android /, 'Android ')
+          .replace(/^ios /, 'iOS ')
+          .replace(/^macos /, 'macOS '),
+      )
+      .map((line) => `${line}.`)
       .join(' ')
   } else if ((android && !playQuery.data) || (ios && !appStoreQuery.data)) {
     sentence = null
