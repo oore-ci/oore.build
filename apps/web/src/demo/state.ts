@@ -88,6 +88,7 @@ import {
   BUILD_IDS,
   DEMO_AUTH_EXPIRES_AT,
   DEMO_INSTANCE_ID,
+  DEMO_USER_EMAIL,
   INTEGRATION_IDS,
   PIPELINE_IDS,
   PROJECT_IDS,
@@ -125,6 +126,7 @@ export interface DemoPersona {
 interface DemoOidcSettings {
   configured: boolean
   issuer: string
+  clientId: string
   hasClientSecret: boolean
   configuredAt: number
 }
@@ -182,6 +184,8 @@ interface DemoState {
   lastCleanup: RetentionCleanupSummary | null
   projectRetentionOverrides: Partial<Record<string, ProjectRetentionOverride>>
   setupStatus: SetupStatus
+  /** The owner first setup has created, once it has. */
+  setupOwnerEmail: string | null
   androidSigning: Partial<Record<string, JsonObject>>
   iosSigning: Partial<Record<string, JsonObject>>
   iosDevices: Partial<Record<string, Array<JsonObject>>>
@@ -1098,6 +1102,7 @@ export function createDemoState(
     oidc: {
       configured: true,
       issuer: 'https://accounts.google.com',
+      clientId: '418220617342-oore.apps.googleusercontent.com',
       hasClientSecret: false,
       configuredAt: ago(86400 * 30),
     },
@@ -1112,6 +1117,7 @@ export function createDemoState(
       setup_mode: false,
       is_configured: true,
     },
+    setupOwnerEmail: DEMO_USER_EMAIL,
     androidSigning: clone(demoAndroidSigning),
     iosSigning: {},
     iosDevices: {},
@@ -1202,6 +1208,15 @@ export function createDemoState(
       remote_auth_mode: 'oidc',
       setup_mode: true,
       is_configured: false,
+    }
+    // Nothing is stored yet: setup starts from an empty form.
+    state.setupOwnerEmail = null
+    state.oidc = {
+      configured: false,
+      issuer: '',
+      clientId: '',
+      hasClientSecret: false,
+      configuredAt: 0,
     }
     state.preferences.runtime_mode = 'local'
   }

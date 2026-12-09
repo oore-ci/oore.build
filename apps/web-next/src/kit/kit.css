@@ -1298,13 +1298,16 @@
     .row > .cell > .t + .m {
       margin-left: 0;
     }
-    /* What a row says on its right goes under the title. A button stays. */
+    /* What a row says on its right goes under the title, and so does a
+       value to copy. A button stays. */
     .row:not(.set):not(:has(> .r .btn)),
+    .row:has(> .r > .copy),
     .row:has(> .r > [data-slot='menu-trigger']) {
       grid-template-columns: 16px minmax(0, 1fr);
       row-gap: 2px;
     }
     .row:not(.set):not(:has(> .r .btn)) > .r,
+    .row:has(> .r > .copy) > .r,
     .row:has(> .r > [data-slot='menu-trigger']) > .r {
       grid-column: 2;
       flex-wrap: wrap;
@@ -1323,6 +1326,12 @@
     }
     .row > .r:empty {
       display: none;
+    }
+    .row > .r > .copy {
+      max-width: 100%;
+    }
+    .row > .r > .copy .mono {
+      max-width: none;
     }
     .hs {
       display: none;

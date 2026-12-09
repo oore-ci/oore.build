@@ -14,6 +14,10 @@ async function boot(): Promise<void> {
     const { enableDemo } = await import('./data/demo')
     await enableDemo()
   }
+  if (location.pathname === '/setup') {
+    const { takeSetupLink } = await import('./data/setup-link')
+    takeSetupLink()
+  }
   // Before the router reads the address: a redirect made while the app
   // mounts would run outside any loading boundary.
   const instead = openingAddress(

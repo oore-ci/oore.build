@@ -38,3 +38,18 @@ export function client(): OoreClient {
   }
   return cached.client
 }
+
+let other: { key: string; client: OoreClient } | undefined
+
+/** A client that carries another token, such as first setup's session. */
+export function clientWith(token: string): OoreClient {
+  const { baseUrl } = session().instance
+  const key = `${baseUrl}\0${token}`
+  if (other?.key !== key) {
+    other = {
+      key,
+      client: createOoreClient({ baseUrl, fetch: guardedFetch, token }),
+    }
+  }
+  return other.client
+}

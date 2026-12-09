@@ -108,6 +108,9 @@ const Router = createRouter({
       path: '/auth/callback',
       component: lazy(() => import('../screens/signed-in')),
     },
+    // The React app had a page per setup step; those addresses still open.
+    { path: '/setup', component: lazy(() => import('../screens/setup')) },
+    { path: '/setup/*step', component: lazy(() => import('../screens/setup')) },
     // The kit gallery is a reference for people building screens.
     ...(import.meta.env.DEV
       ? [{ path: '/kit', component: lazy(() => import('../screens/kit')) }]

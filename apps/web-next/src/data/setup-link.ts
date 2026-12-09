@@ -1,0 +1,29 @@
+// The link `oore setup` opens carries a token after the `#`. It leaves the
+// address bar before anything renders.
+import { chooseInstance, savedInstances, session } from './session'
+import { setupLink, type SetupLink } from './setup'
+import { rereadSetupSession } from './setup-session'
+
+let linked: SetupLink | undefined
+
+/** Run once, before the app renders. */
+export function takeSetupLink(): void {
+  const link = setupLink(
+    new URL(location.href),
+    session().instance.baseUrl,
+    savedInstances().map((saved) => saved.baseUrl),
+  )
+  history.replaceState(history.state, '', link.address)
+  if (link.use) {
+    chooseInstance({ baseUrl: link.use })
+    rereadSetupSession()
+  }
+  linked = link
+}
+
+/** What the link gave. The token is handed over once. */
+export function takeLinked(): SetupLink | undefined {
+  const given = linked
+  linked = undefined
+  return given
+}

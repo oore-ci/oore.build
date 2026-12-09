@@ -9,6 +9,7 @@ import {
 } from '@oore/client/operations'
 import { cache } from './cache'
 import { client } from './client'
+import { queryHasTag } from './live-events'
 import { leaveSession, session, startSession, type SignedIn } from './session'
 import { callbackCheck, safeRedirect, type Way } from './sign-in'
 
@@ -17,6 +18,8 @@ const STATE = 'oore_oidc_state'
 const FLOW = 'oore_oidc_flow'
 const INSTANCE = 'oore_oidc_instance'
 const BACK = 'oore_auth_redirect'
+
+const SETUP = new Set(['Setup'])
 
 const UNNAMED = 'Oore did not say who signed in'
 
@@ -78,10 +81,17 @@ export async function finishSignIn(search: string): Promise<string> {
   if ('refused' in checked) throw new Error(checked.refused)
   if (flow === 'setup_owner') {
     await setupOidcVerify({ client: client(), body: checked })
-    return '/setup/complete'
+    // Setup has moved on: what was heard before must not show first.
+    cache.removeQueries({ predicate: (query) => queryHasTag(query, SETUP) })
+    return '/setup'
   }
   keep(await oidcCallback({ client: client(), body: checked }), 'oidc')
   return safeRedirect(back, location.origin) ?? '/'
+}
+
+/** The round trip under way proves the owner during first setup. */
+export function returningToSetup(): boolean {
+  return sessionStorage.getItem(FLOW) === 'setup_owner'
 }
 
 /** Signs out here even when the daemon cannot be told. */
