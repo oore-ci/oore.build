@@ -24,8 +24,11 @@ export function placesFor(role: UserRole | undefined): Array<Place> {
   )
 }
 
-/** Who a settings page is for: people who run builds, or who run Oore. */
-type Audience = 'operators' | 'admins'
+/**
+ * Who a settings page is for: people who run builds, who run Oore, or who
+ * own it.
+ */
+type Audience = 'operators' | 'admins' | 'owners'
 
 const SETTINGS: Array<Place & { for: Audience }> = [
   { title: 'General', href: '/settings/general', for: 'admins' },
@@ -37,6 +40,7 @@ const SETTINGS: Array<Place & { for: Audience }> = [
   { title: 'Sources', href: '/settings/sources', for: 'admins' },
   { title: 'Storage', href: '/settings/artifacts', for: 'admins' },
   { title: 'Tester groups', href: '/settings/testers', for: 'admins' },
+  { title: 'Updates', href: '/settings/updates', for: 'owners' },
   { title: 'Users', href: '/settings/users', for: 'admins' },
 ]
 
@@ -47,7 +51,9 @@ const SETTINGS: Array<Place & { for: Audience }> = [
 export function settingsFor(role: UserRole | undefined): Array<Place> {
   const admin = role === 'owner' || role === 'admin'
   const operator = admin || role === 'developer'
-  return SETTINGS.filter((place) =>
-    place.for === 'admins' ? admin : operator,
-  ).map(({ title, href }) => ({ title, href }))
+  const sees = { operators: operator, admins: admin, owners: role === 'owner' }
+  return SETTINGS.filter((place) => sees[place.for]).map(({ title, href }) => ({
+    title,
+    href,
+  }))
 }
