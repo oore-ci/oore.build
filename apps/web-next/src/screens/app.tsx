@@ -34,6 +34,7 @@ import {
   type Tab,
 } from '../kit'
 import { AddPipeline } from './add-pipeline'
+import { useAppFreeze } from './app-freeze'
 import { AppReleases } from './app-releases'
 import { AppSettings } from './app-settings'
 import { BuildList } from './build-list'
@@ -208,10 +209,19 @@ function AppPage(props: { detail: ProjectDetailResponse }) {
     }
   }
   const [addingPipeline, setAddingPipeline] = createSignal(false)
+  const freeze = useAppFreeze(() => project().id, owns)
   const menu = (): Array<MenuItem> => [
     ...(builds()
-      ? [{ title: 'Add pipeline', onAct: () => setAddingPipeline(true) }]
+      ? [
+          {
+            title: 'Add pipeline',
+            onAct: () => {
+              setAddingPipeline(true)
+            },
+          },
+        ]
       : []),
+    ...freeze.menu(),
     ...(owns()
       ? [
           { title: 'Edit app', onAct: edit },
@@ -267,6 +277,7 @@ function AppPage(props: { detail: ProjectDetailResponse }) {
       title={project().name}
       crumbs={[{ title: 'Apps', href: links.apps() }]}
       meta={meta()}
+      state={freeze.state()}
       action={action()}
       menu={menu()}
     >
@@ -291,6 +302,7 @@ function AppPage(props: { detail: ProjectDetailResponse }) {
         project={project()}
         onClose={() => setAddingPipeline(false)}
       />
+      <freeze.Sheet />
       <Sheet
         open={editing()}
         title={`Edit ${project().name}`}

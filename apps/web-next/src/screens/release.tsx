@@ -40,6 +40,7 @@ import {
   type Fact,
   type MenuItem,
 } from '../kit'
+import { usePromotion } from './release-promote'
 
 function ReleasePage(props: { detail: ReleaseDetailResponse }) {
   const overlays = useOverlays()
@@ -67,6 +68,7 @@ function ReleasePage(props: { detail: ReleaseDetailResponse }) {
     const build = now.build_id ? links.build(now.build_id) : undefined
     const crashes = crashLine(now)
     const plan = schedule(now)
+    const frozen = promotion.frozen()
     return [
       ...(staged
         ? [{ label: 'Rollout', value: percent(now.rollout_fraction) }]
@@ -84,6 +86,7 @@ function ReleasePage(props: { detail: ReleaseDetailResponse }) {
       ...(now.approved_by_email
         ? [{ label: 'Approved by', value: now.approved_by_email }]
         : []),
+      ...(frozen ? [{ label: 'Frozen', value: frozen }] : []),
       ...(now.console_url
         ? [
             {
@@ -144,6 +147,8 @@ function ReleasePage(props: { detail: ReleaseDetailResponse }) {
   }
 
   const can = () => offered(release())
+  const promotion = usePromotion(release)
+  // A release with nothing of its own to do leads with its promotion.
   const action = (): Act | undefined => {
     const lead = can().lead
     return lead
@@ -152,13 +157,20 @@ function ReleasePage(props: { detail: ReleaseDetailResponse }) {
           pending: send.isPending,
           onAct: () => void choose(lead),
         }
-      : undefined
+      : promotion.act()
   }
-  const menu = (): Array<MenuItem> =>
-    can().rest.map((other) => ({
-      title: ACTIONS[other].verb,
-      onAct: () => void choose(other),
-    }))
+  const menu = (): Array<MenuItem> => {
+    const promote = can().lead ? promotion.act() : undefined
+    return [
+      ...(promote?.onAct
+        ? [{ title: promote.verb, onAct: promote.onAct }]
+        : []),
+      ...can().rest.map((other) => ({
+        title: ACTIONS[other].verb,
+        onAct: () => void choose(other),
+      })),
+    ]
+  }
   const said = () =>
     storeSaid(release()).map((text, index) => ({
       n: index + 1,
@@ -183,6 +195,7 @@ function ReleasePage(props: { detail: ReleaseDetailResponse }) {
       <Show when={said().length > 0}>
         <Log of={release().id} title={console()} state="bad" lines={said()} />
       </Show>
+      <promotion.Rows />
       <Show when={props.detail.history.length > 0}>
         <Section title="History">
           <For each={props.detail.history} keyed={(entry) => entry.id}>
@@ -199,6 +212,7 @@ function ReleasePage(props: { detail: ReleaseDetailResponse }) {
           </For>
         </Section>
       </Show>
+      <promotion.Sheet />
       <Sheet
         open={share() !== undefined}
         title={`Roll out ${versionLabel(release())}`}
