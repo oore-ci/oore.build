@@ -7,6 +7,7 @@ import { createSignal } from 'solid-js'
 import { client } from '../data/client'
 import { links } from '../data/links'
 import { refresh } from '../data/refresh'
+import { refusal } from '../data/refusal'
 import { Field, Sheet } from '../kit'
 
 const MATCHES = 20
@@ -63,7 +64,9 @@ export function AddApp(props: { open: boolean; onClose: () => void }) {
       title="Add app"
       verb="Add app"
       pending={add.isPending}
-      error={add.isError ? 'Could not add the app' : undefined}
+      error={
+        add.isError ? refusal(add.error, 'Could not add the app') : undefined
+      }
       onClose={props.onClose}
       onDone={() => void done()}
     >

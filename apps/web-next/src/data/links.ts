@@ -12,8 +12,8 @@ export const links = {
     `/apps/${projectId}?tab=builds`,
   pipeline: (projectId: string, pipelineId: string): string | undefined =>
     `/apps/${projectId}/pipelines/${pipelineId}`,
-  /** Step 4. */
-  appSigning: (_projectId: string): string | undefined => undefined,
+  appSigning: (projectId: string): string | undefined =>
+    `/apps/${projectId}?tab=settings`,
   /** Step 5. */
   release: (_releaseId: string): string | undefined => undefined,
   /** Step 6. */

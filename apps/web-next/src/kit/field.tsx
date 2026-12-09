@@ -76,7 +76,18 @@ export interface SearchField extends Common {
   onChange: (value: string) => void
 }
 
+interface FileField extends Common {
+  kind: 'file'
+  value: Array<File>
+  /** The endings a file may have, such as ".p12". */
+  accept: string
+  /** More than one file may be picked. */
+  many?: boolean
+  onChange: (files: Array<File>) => void
+}
+
 export type FieldProps =
+  | FileField
   | SearchField
   | TextField
   | SecretField
@@ -100,6 +111,26 @@ function TextBox(props: { field: TextField }) {
       value={props.field.value}
       onInput={(event) => props.field.onChange(event.currentTarget.value)}
     />
+  )
+}
+
+function FileBox(props: { field: FileField }) {
+  const picked = () => props.field.value.map((file) => file.name).join(', ')
+  return (
+    <label class={['in w file', { mono: picked() !== '' }]}>
+      <input
+        type="file"
+        class="vh"
+        aria-label={props.field.label}
+        aria-invalid={invalid(props.field)}
+        accept={props.field.accept}
+        multiple={props.field.many}
+        onChange={(event) =>
+          props.field.onChange([...(event.currentTarget.files ?? [])])
+        }
+      />
+      {picked() || (props.field.many ? 'Choose files' : 'Choose a file')}
+    </label>
   )
 }
 
@@ -168,7 +199,8 @@ function Pick(props: { field: SelectField }) {
       items={items()}
       value={props.field.value}
       onValueChange={(next) => {
-        if (next) props.field.onChange(String(next))
+        // An option's id may be '', which stands for "none".
+        if (next !== null) props.field.onChange(String(next))
       }}
     >
       <SelectTrigger
@@ -255,6 +287,8 @@ function control(field: FieldProps): JSX.Element {
       return <NumberBox field={field} />
     case 'select':
       return <Pick field={field} />
+    case 'file':
+      return <FileBox field={field} />
     case 'search':
       return (
         <Loading fallback={<input class="in w" disabled />}>

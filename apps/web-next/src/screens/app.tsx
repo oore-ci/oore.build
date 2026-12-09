@@ -18,6 +18,7 @@ import { sendsEvents, triggers, trouble } from '../data/pipelines'
 import { startable } from '../data/run-build'
 import { session } from '../data/session'
 import { useNeeds } from '../data/use-needs'
+import { refusal } from '../data/refusal'
 import {
   Button,
   Empty,
@@ -285,7 +286,11 @@ function AppPage(props: { detail: ProjectDetailResponse }) {
         title={`Edit ${project().name}`}
         verb="Save"
         pending={actions.update.isPending}
-        error={actions.update.isError ? 'Could not save' : undefined}
+        error={
+          actions.update.isError
+            ? refusal(actions.update.error, 'Could not save')
+            : undefined
+        }
         onClose={() => setEditing(false)}
         onDone={() => void save()}
       >

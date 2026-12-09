@@ -1,11 +1,18 @@
-// An app's settings: the stores it publishes to, who is in it, its secrets.
-import type { Project, ProjectMember, ProjectRole } from '@oore/client/models'
+// An app's settings: what it signs with, the stores it publishes to, who is
+// in it, and its secrets.
+import type {
+  Project,
+  ProjectMember,
+  ProjectRole,
+  SigningIdentity,
+} from '@oore/client/models'
 import {
   getProjectStoresOptions,
   listAppStoreConnectKeysOptions,
   listProjectMemberCandidatesOptions,
   listProjectMembersOptions,
   listProjectSecretsOptions,
+  listSigningIdentitiesOptions,
 } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
 import { createSignal, For, Show } from 'solid-js'
@@ -20,18 +27,22 @@ import { scoped } from '../data/cache'
 import { client } from '../data/client'
 import { seesEveryApp } from '../data/permissions'
 import { session } from '../data/session'
-import { ago, nowSeconds } from '../data/time'
+import { identityLine, usedBy } from '../data/signing'
+import { useSigningActions } from '../data/signing-actions'
+import { nowSeconds } from '../data/time'
+import { refusal } from '../data/refusal'
 import {
   Bad,
   Button,
   Field,
   Menu,
-  Mono,
   Row,
   Section,
   Sheet,
   useOverlays,
 } from '../kit'
+import { Secrets } from './secrets'
+import { SigningSheet } from './signing-sheet'
 
 type Actions = ReturnType<typeof useAppActions>
 
@@ -60,6 +71,37 @@ function Stores(props: { project: Project; actions: Actions }) {
   const secrets = useQuery(() =>
     scoped(listProjectSecretsOptions({ client: client(), path: path() })),
   )
+  const library = useQuery(() =>
+    scoped(listSigningIdentitiesOptions({ client: client(), path: path() })),
+  )
+  const identities = () => answer(library)?.identities ?? []
+  const signing = useSigningActions(() => props.project.id)
+  /** The sheet is open: adding ('new') or replacing one identity's files. */
+  const [signingSheet, setSigningSheet] = createSignal<
+    SigningIdentity | 'new'
+  >()
+  const replaced = () => {
+    const target = signingSheet()
+    return target === 'new' ? undefined : target
+  }
+  const removeIdentity = async (identity: SigningIdentity) => {
+    const users = usedBy(identity)
+    if (users.length > 0) {
+      overlays.notify(`${users.join(', ')} still signs with ${identity.name}`)
+      return
+    }
+    const yes = await overlays.confirm({
+      title: `Delete ${identity.name}?`,
+      consequence: 'Its certificate or keystore is removed from Oore.',
+      verb: 'Delete',
+    })
+    if (!yes) return
+    try {
+      await signing.remove.mutate(identity.id)
+    } catch {
+      overlays.notify(`Could not delete ${identity.name}`)
+    }
+  }
   const appStore = () => answer(asked)?.app_store ?? undefined
   const play = () => answer(asked)?.google_play ?? undefined
   const keyChoices = () =>
@@ -127,17 +169,58 @@ function Stores(props: { project: Project; actions: Actions }) {
   }
   const saving = () =>
     props.actions.setAppStore.isPending || props.actions.setPlay.isPending
-  const refused = () =>
-    editing() === 'appStore'
-      ? props.actions.setAppStore.isError
-      : props.actions.setPlay.isError
+  const refused = () => {
+    const asked =
+      editing() === 'appStore'
+        ? props.actions.setAppStore
+        : props.actions.setPlay
+    return asked.isError
+      ? refusal(asked.error, 'Could not save the connection')
+      : undefined
+  }
   const menu = (store: 'appStore' | 'play') => [
     { title: 'Change', onAct: () => open(store) },
     { title: 'Disconnect', onAct: () => void disconnect(store) },
   ]
 
   return (
-    <Section title="Stores">
+    <Section
+      title="Signing and stores"
+      action={{ verb: 'Add signing', onAct: () => setSigningSheet('new') }}
+    >
+      <For each={identities()} keyed={(identity) => identity.id}>
+        {(identity) => (
+          <Row
+            state={
+              identityLine(identity(), nowSeconds()).bad ? 'bad' : undefined
+            }
+            title={identity().name}
+            meta={identityLine(identity(), nowSeconds()).text}
+          >
+            <Menu
+              label={`${identity().name} actions`}
+              items={[
+                {
+                  title: 'Replace files',
+                  onAct: () => {
+                    setSigningSheet(identity())
+                  },
+                },
+                {
+                  title: 'Delete',
+                  onAct: () => void removeIdentity(identity()),
+                },
+              ]}
+            />
+          </Row>
+        )}
+      </For>
+      <SigningSheet
+        open={signingSheet() !== undefined}
+        project={props.project}
+        replaces={replaced()}
+        onClose={() => setSigningSheet(undefined)}
+      />
       <Row
         state={checked(appStore()?.last_check).state}
         title="App Store"
@@ -193,7 +276,7 @@ function Stores(props: { project: Project; actions: Actions }) {
         title={editing() === 'appStore' ? 'App Store' : 'Google Play'}
         verb="Save"
         pending={saving()}
-        error={refused() ? 'Could not save the connection' : undefined}
+        error={refused()}
         onClose={() => setEditing(undefined)}
         onDone={() => void save()}
       >
@@ -337,7 +420,9 @@ function Access(props: { project: Project; actions: Actions }) {
         verb="Add"
         pending={props.actions.addMember.isPending}
         error={
-          props.actions.addMember.isError ? 'Could not add them' : undefined
+          props.actions.addMember.isError
+            ? refusal(props.actions.addMember.error, 'Could not add them')
+            : undefined
         }
         onClose={() => setAdding(false)}
         onDone={() => void add()}
@@ -363,116 +448,13 @@ function Access(props: { project: Project; actions: Actions }) {
   )
 }
 
-function Secrets(props: { project: Project; actions: Actions }) {
-  const overlays = useOverlays()
-  const asked = useQuery(() =>
-    scoped(
-      listProjectSecretsOptions({
-        client: client(),
-        path: { project_id: props.project.id },
-      }),
-    ),
-  )
-  const secrets = () => answer(asked)?.secrets ?? []
-  /** The secret being replaced, or '' while a new one is typed. */
-  const [editing, setEditing] = createSignal<string>()
-  const [name, setName] = createSignal('')
-  const [value, setValue] = createSignal('')
-  const open = (secret: string) => {
-    setName(secret)
-    setValue('')
-    setEditing(secret)
-  }
-  const save = async () => {
-    try {
-      const replaced = editing()
-      if (replaced) {
-        await props.actions.replaceSecret.mutate({
-          name: replaced,
-          value: value(),
-        })
-      } else {
-        await props.actions.addSecret.mutate({
-          name: name().trim(),
-          value: value(),
-        })
-      }
-      setEditing(undefined)
-      overlays.notify('Saved')
-    } catch {
-      // The sheet stays open and says so.
-    }
-  }
-  const remove = async (secret: string) => {
-    const yes = await overlays.confirm({
-      title: `Delete ${secret}?`,
-      consequence: 'Builds that read it fail until it is added again.',
-      verb: 'Delete secret',
-    })
-    if (!yes) return
-    try {
-      await props.actions.removeSecret.mutate(secret)
-    } catch {
-      overlays.notify(`Could not delete ${secret}`)
-    }
-  }
-  const refused = () =>
-    props.actions.addSecret.isError || props.actions.replaceSecret.isError
-
-  return (
-    <Section
-      title="Secrets"
-      action={{ verb: 'Add secret', onAct: () => open('') }}
-    >
-      <For each={secrets()} keyed={(secret) => secret.name}>
-        {(secret) => (
-          <Row
-            title={<Mono>{secret().name}</Mono>}
-            meta={`Changed ${ago(nowSeconds() - secret().updated_at)}`}
-          >
-            <Menu
-              label={`${secret().name} actions`}
-              items={[
-                { title: 'Replace', onAct: () => open(secret().name) },
-                { title: 'Delete', onAct: () => void remove(secret().name) },
-              ]}
-            />
-          </Row>
-        )}
-      </For>
-      <Sheet
-        open={editing() !== undefined}
-        title={editing() ? `Replace ${editing()}` : 'Add secret'}
-        verb="Save"
-        pending={
-          props.actions.addSecret.isPending ||
-          props.actions.replaceSecret.isPending
-        }
-        error={refused() ? 'Could not save the secret' : undefined}
-        onClose={() => setEditing(undefined)}
-        onDone={() => void save()}
-      >
-        <Show when={!editing()}>
-          <Field kind="code" label="Name" value={name()} onChange={setName} />
-        </Show>
-        <Field
-          kind="secret"
-          label="Value"
-          value={value()}
-          onChange={setValue}
-        />
-      </Sheet>
-    </Section>
-  )
-}
-
 export function AppSettings(props: { project: Project }) {
   const actions = useAppActions(() => props.project.id)
   return (
     <>
       <Stores project={props.project} actions={actions} />
       <Access project={props.project} actions={actions} />
-      <Secrets project={props.project} actions={actions} />
+      <Secrets scope={{ projectId: props.project.id }} />
     </>
   )
 }

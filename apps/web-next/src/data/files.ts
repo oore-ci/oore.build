@@ -26,3 +26,14 @@ export function fileSize(bytes: number): string {
   if (bytes < KB ** 3) return `${(bytes / KB ** 2).toFixed(1)} MB`
   return `${(bytes / KB ** 3).toFixed(2)} GB`
 }
+
+/** A picked file as the daemon takes uploads: its bytes in base64. */
+export async function base64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  let binary = ''
+  const CHUNK = 0x8000
+  for (let at = 0; at < bytes.length; at += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(at, at + CHUNK))
+  }
+  return btoa(binary)
+}

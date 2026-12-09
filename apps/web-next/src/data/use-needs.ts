@@ -12,6 +12,7 @@ import {
   listSigningIdentitiesOptions,
 } from '@oore/client/solid-query'
 import { useQueries, useQuery } from '@tanstack/solid-query'
+import { createMemo } from 'solid-js'
 import { answer } from './answer'
 import { scoped } from './cache'
 import { client } from './client'
@@ -102,18 +103,25 @@ export function useNeeds(): () => Array<Need> {
   )
   // Signing reminders look across every app, so only people who can see
   // every app's signing get them.
+  // The list of apps is asked again often; the questions only change when
+  // an app is added or removed.
+  const appIds = createMemo(() =>
+    (seesSigning() && projects.isSuccess ? projects.data.projects : [])
+      .map((project) => project.id)
+      .join(' '),
+  )
   const signing = useQueries(() => ({
-    queries: (seesSigning() && projects.isSuccess
-      ? projects.data.projects
-      : []
-    ).map((project) =>
-      scoped(
-        listSigningIdentitiesOptions({
-          client: client(),
-          path: { project_id: project.id },
-        }),
+    queries: appIds()
+      .split(' ')
+      .filter(Boolean)
+      .map((projectId) =>
+        scoped(
+          listSigningIdentitiesOptions({
+            client: client(),
+            path: { project_id: projectId },
+          }),
+        ),
       ),
-    ),
   }))
 
   return () => {

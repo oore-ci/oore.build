@@ -9,6 +9,7 @@ import { scoped } from '../data/cache'
 import { client } from '../data/client'
 import { links } from '../data/links'
 import { refresh } from '../data/refresh'
+import { refusal } from '../data/refusal'
 import { Field, Sheet } from '../kit'
 
 /** Stands for "the pipeline runs whichever workflow the push asks for". */
@@ -79,7 +80,11 @@ export function AddPipeline(props: {
       title={`Add a pipeline to ${props.project.name}`}
       verb="Add pipeline"
       pending={add.isPending}
-      error={add.isError ? 'Could not add the pipeline' : undefined}
+      error={
+        add.isError
+          ? refusal(add.error, 'Could not add the pipeline')
+          : undefined
+      }
       onClose={props.onClose}
       onDone={() => void done()}
     >

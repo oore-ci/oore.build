@@ -1,6 +1,20 @@
 // What a person can change about a pipeline.
-import type { Pipeline, UpdatePipelineRequest } from '@oore/client/models'
-import { deletePipeline, updatePipeline } from '@oore/client/operations'
+import type {
+  AppStorePublishConfig,
+  GooglePlayPublishConfig,
+  Pipeline,
+  UpdatePipelineAndroidSigningRequest,
+  UpdatePipelineIosSigningRequest,
+  UpdatePipelineRequest,
+} from '@oore/client/models'
+import {
+  deletePipeline,
+  updatePipeline,
+  updatePipelineAndroidSigning,
+  updatePipelineAppStorePublish,
+  updatePipelineGooglePlayPublish,
+  updatePipelineIosSigning,
+} from '@oore/client/operations'
 import { useMutation } from '@tanstack/solid-query'
 import { client } from './client'
 import { refresh } from './refresh'
@@ -69,5 +83,29 @@ export function usePipelineActions(pipelineId: () => string) {
     mutationFn: () => deletePipeline({ client: client(), path: path() }),
     onSuccess: changed,
   }))
-  return { remove, update }
+  const setIos = useMutation(() => ({
+    mutationFn: (body: UpdatePipelineIosSigningRequest) =>
+      updatePipelineIosSigning({ client: client(), path: path(), body }),
+    onSuccess: () => refresh('Pipeline Signing', 'Projects'),
+  }))
+  const setAndroid = useMutation(() => ({
+    mutationFn: (body: UpdatePipelineAndroidSigningRequest) =>
+      updatePipelineAndroidSigning({ client: client(), path: path(), body }),
+    onSuccess: () => refresh('Pipeline Signing', 'Projects'),
+  }))
+  const setAppStore = useMutation(() => ({
+    mutationFn: (body: AppStorePublishConfig) =>
+      updatePipelineAppStorePublish({ client: client(), path: path(), body }),
+    onSuccess: () => refresh('Pipelines', 'Pipeline Publishing'),
+  }))
+  const setPlay = useMutation(() => ({
+    mutationFn: (body: GooglePlayPublishConfig) =>
+      updatePipelineGooglePlayPublish({
+        client: client(),
+        path: path(),
+        body,
+      }),
+    onSuccess: () => refresh('Pipelines', 'Pipeline Publishing'),
+  }))
+  return { remove, setAndroid, setAppStore, setIos, setPlay, update }
 }

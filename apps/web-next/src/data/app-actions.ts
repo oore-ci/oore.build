@@ -1,5 +1,5 @@
-// What a person can change about an app: its name and branch, its stores,
-// who is in it, and its secrets.
+// What a person can change about an app: its name and branch, its stores
+// and who is in it.
 import type {
   ProjectRole,
   UpdateProjectAppStoreConnectionRequest,
@@ -8,13 +8,10 @@ import type {
 } from '@oore/client/models'
 import {
   addProjectMember,
-  createProjectSecret,
   deleteProject,
   deleteProjectAppStoreConnection,
   deleteProjectGooglePlayConnection,
-  deleteProjectSecret,
   removeProjectMember,
-  rotateProjectSecret,
   updateProject,
   updateProjectAppStoreConnection,
   updateProjectGooglePlayConnection,
@@ -112,28 +109,6 @@ export function useAppActions(projectId: () => string) {
       () =>
         deleteProjectGooglePlayConnection({ client: client(), path: path() }),
       'App Stores',
-    ),
-    addSecret: change(
-      (body: { name: string; value: string }) =>
-        createProjectSecret({ client: client(), path: path(), body }),
-      'Secrets',
-    ),
-    replaceSecret: change(
-      (sent: { name: string; value: string }) =>
-        rotateProjectSecret({
-          client: client(),
-          path: { ...path(), name: sent.name },
-          body: { value: sent.value },
-        }),
-      'Secrets',
-    ),
-    removeSecret: change(
-      (name: string) =>
-        deleteProjectSecret({
-          client: client(),
-          path: { ...path(), name },
-        }),
-      'Secrets',
     ),
   }
 }

@@ -767,6 +767,31 @@
   .in.w {
     width: 248px;
   }
+  .in.file {
+    display: inline-flex;
+    align-items: center;
+    overflow: hidden;
+    color: var(--muted);
+    cursor: pointer;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .in.file.mono {
+    color: var(--ink);
+  }
+  .in.file:has(:focus-visible) {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+  /* In the page for the keyboard and screen readers, but not drawn. */
+  .vh {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
   .sel {
     display: inline-flex;
     justify-content: space-between;

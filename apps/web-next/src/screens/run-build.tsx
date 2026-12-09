@@ -9,6 +9,7 @@ import { scoped } from '../data/cache'
 import { client } from '../data/client'
 import { links } from '../data/links'
 import { startable, useRunBuild } from '../data/run-build'
+import { refusal } from '../data/refusal'
 import { Field, Sheet, useOverlays } from '../kit'
 
 export function RunBuild(props: {
@@ -85,7 +86,11 @@ export function RunBuild(props: {
       title={`Run ${props.project.name}`}
       verb="Run build"
       pending={run.isPending}
-      error={run.isError ? 'Could not start the build' : undefined}
+      error={
+        run.isError
+          ? refusal(run.error, 'Could not start the build')
+          : undefined
+      }
       onClose={props.onClose}
       onDone={() => void start()}
     >
