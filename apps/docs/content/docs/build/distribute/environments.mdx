@@ -47,7 +47,9 @@ promotion order, for example:
 | Beta       | `beta`       | `open`       | On       | 50%, then 100% after 12 hours     |
 | Production | `production` | `production` | On       | 1, 5, 20, 50, 100% every 24 hours |
 
-The key is fixed once created; configuration files will refer to tracks by key.
+The key is fixed once created. A pipeline file uploads straight to a track
+with `publish: { environment: <key> }`; see
+[Publish to a track](/reference/config/oore-yaml-v2#publish-to-a-track).
 Each store destination belongs to at most one track. Google Play runs staged
 rollouts only on the production and open testing tracks. On internal, closed
 and custom tracks a promotion is always a full release, so Oore refuses a
