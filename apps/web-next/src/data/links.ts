@@ -24,6 +24,9 @@ export const links = {
   runners: (): string | undefined => '/settings/runners',
   runner: (runnerId: string): string | undefined =>
     `/settings/runners/${runnerId}`,
+  channels: (): string | undefined => '/settings/notifications',
+  channel: (channelId: string): string | undefined =>
+    `/settings/notifications/${channelId}`,
   /** Step 6. The daemon names the page that repairs an incident. */
   repair: (_repairUrl: string): string | undefined => undefined,
 }

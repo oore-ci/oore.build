@@ -187,6 +187,27 @@
     min-width: 0;
     padding: 36px 56px 72px;
   }
+  .going {
+    position: fixed;
+    inset: 0 0 auto;
+    height: 2px;
+    background: var(--ink);
+    transform-origin: left;
+    animation: going 1.2s ease-out both;
+    animation-delay: 0.15s;
+    opacity: 0;
+    z-index: 5;
+  }
+  @keyframes going {
+    from {
+      opacity: 1;
+      transform: scaleX(0);
+    }
+    to {
+      opacity: 1;
+      transform: scaleX(0.9);
+    }
+  }
   .page {
     max-width: 920px;
     margin: 0 auto;

@@ -47,6 +47,14 @@ const Router = createRouter({
       component: lazy(() => import('../screens/tester-groups')),
     },
     {
+      path: '/settings/notifications',
+      component: lazy(() => import('../screens/channels')),
+    },
+    {
+      path: '/settings/notifications/:channelId',
+      component: lazy(() => import('../screens/channel')),
+    },
+    {
       path: '/settings/users',
       component: lazy(() => import('../screens/users')),
     },

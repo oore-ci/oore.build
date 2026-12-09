@@ -2,6 +2,7 @@
 // Notice for a state that blocks the whole app.
 import { isOoreApiError } from '@oore/client/client'
 import { getMeOptions } from '@oore/client/solid-query'
+import { useIsRouting } from '@solidjs/router'
 import type { JSX } from '@solidjs/web'
 import { useQuery } from '@tanstack/solid-query'
 import { createEffect, Errored, For, lazy, Loading, Show } from 'solid-js'
@@ -30,6 +31,9 @@ function isUnreachable(cause: unknown): boolean {
 
 export function Shell(props: { children: JSX.Element }) {
   const me = useQuery(() => scoped(getMeOptions({ client: client() })))
+  // The page on screen stays until the next one has its answer; this says
+  // the click was heard.
+  const routing = useIsRouting()
 
   // The demo answers every request in the browser and has no event stream.
   createEffect(
@@ -108,6 +112,9 @@ export function Shell(props: { children: JSX.Element }) {
         </Errored>
       </aside>
       <main class="main">
+        <Show when={routing()}>
+          <div class="going" role="progressbar" aria-label="Loading" />
+        </Show>
         <Show when={blocker()}>{(now) => <Notice blocker={now()} />}</Show>
         <Errored
           fallback={(cause, reset) => (
