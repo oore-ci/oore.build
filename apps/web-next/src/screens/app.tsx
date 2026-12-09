@@ -5,19 +5,34 @@ import {
   listBuildsOptions,
   listPipelinesOptions,
 } from '@oore/client/solid-query'
-import { useParams, useSearchParams } from '@solidjs/router'
+import { useNavigate, useParams, useSearchParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
 import { createSignal, For, Show } from 'solid-js'
 import { answer } from '../data/answer'
 import { scoped } from '../data/cache'
 import { client } from '../data/client'
 import { links } from '../data/links'
-import { buildsIn, can } from '../data/permissions'
+import { useAppActions } from '../data/app-actions'
+import { buildsIn, can, manages, seesEveryApp } from '../data/permissions'
 import { sendsEvents, triggers, trouble } from '../data/pipelines'
 import { startable } from '../data/run-build'
 import { session } from '../data/session'
 import { useNeeds } from '../data/use-needs'
-import { Button, Empty, Page, Row, Section, Tabs, type Act } from '../kit'
+import {
+  Button,
+  Empty,
+  Field,
+  Page,
+  Row,
+  Section,
+  Sheet,
+  Tabs,
+  useOverlays,
+  type Act,
+  type MenuItem,
+  type Tab,
+} from '../kit'
+import { AppSettings } from './app-settings'
 import { BuildList } from './build-list'
 import { BuildRow } from './build-row'
 import { RunBuild } from './run-build'
@@ -108,7 +123,7 @@ function Overview(props: {
   )
 }
 
-const TABS = ['overview', 'builds'] as const
+const TABS = ['overview', 'builds', 'settings'] as const
 type TabId = (typeof TABS)[number]
 
 function AppPage(props: { detail: ProjectDetailResponse }) {
@@ -140,12 +155,91 @@ function AppPage(props: { detail: ProjectDetailResponse }) {
   const action = (): Act | undefined =>
     runs() ? { verb: 'Run build', onAct: () => setRunning(true) } : undefined
 
+  const navigate = useNavigate()
+  const overlays = useOverlays()
+  const actions = useAppActions(() => project().id)
+  const owns = () =>
+    seesEveryApp(session().role) || manages(props.detail.current_user_role)
+  const [editing, setEditing] = createSignal(false)
+  const [name, setName] = createSignal('')
+  const [branch, setBranch] = createSignal('')
+  const [adds, setAdds] = createSignal(false)
+  const edit = () => {
+    setName(project().name)
+    setBranch(project().default_branch ?? '')
+    setAdds(project().auto_add_pipelines)
+    setEditing(true)
+  }
+  const save = async () => {
+    try {
+      await actions.update.mutate({
+        name: name().trim(),
+        default_branch: branch().trim() || null,
+        auto_add_pipelines: adds(),
+      })
+      setEditing(false)
+      overlays.notify('Saved')
+    } catch {
+      // The sheet stays open and says so.
+    }
+  }
+  const remove = async () => {
+    const yes = await overlays.confirm({
+      title: `Delete ${project().name}?`,
+      consequence: 'Its pipelines, builds, files and releases go with it.',
+      verb: 'Delete app',
+    })
+    if (!yes) return
+    try {
+      await actions.remove.mutate()
+      overlays.notify(`Deleted ${project().name}`)
+      navigate(links.apps() ?? links.home())
+    } catch {
+      overlays.notify('Could not delete the app')
+    }
+  }
+  const menu = (): Array<MenuItem> =>
+    owns()
+      ? [
+          { title: 'Edit app', onAct: edit },
+          { title: 'Delete app', onAct: () => void remove() },
+        ]
+      : []
+  const tabs = (): [Tab, Tab, ...Array<Tab>] => [
+    {
+      id: 'overview',
+      title: 'Overview',
+      body: () => <Overview detail={props.detail} pipelines={pipelines()} />,
+    },
+    {
+      id: 'builds',
+      title: 'Builds',
+      body: () => (
+        <BuildList
+          filter={{ project_id: project().id }}
+          nothing="No builds yet"
+          app={false}
+        />
+      ),
+    },
+    ...(owns()
+      ? [
+          {
+            id: 'settings',
+            title: 'Settings',
+            body: () => <AppSettings project={project()} />,
+          },
+        ]
+      : []),
+  ]
+
   return (
     <Page
       title={project().name}
       crumbs={[{ title: 'Apps', href: links.apps() }]}
       meta={meta()}
       action={action()}
+      menu={menu()}
     >
       <Tabs
         label="App"
@@ -153,26 +247,7 @@ function AppPage(props: { detail: ProjectDetailResponse }) {
         onChange={(next) =>
           setSearch({ tab: next === 'overview' ? undefined : next })
         }
-        tabs={[
-          {
-            id: 'overview',
-            title: 'Overview',
-            body: () => (
-              <Overview detail={props.detail} pipelines={pipelines()} />
-            ),
-          },
-          {
-            id: 'builds',
-            title: 'Builds',
-            body: () => (
-              <BuildList
-                filter={{ project_id: project().id }}
-                nothing="No builds yet"
-                app={false}
-              />
-            ),
-          },
-        ]}
+        tabs={tabs()}
       />
       <Show when={runs()}>
         <RunBuild
@@ -182,6 +257,29 @@ function AppPage(props: { detail: ProjectDetailResponse }) {
           onClose={() => setRunning(false)}
         />
       </Show>
+      <Sheet
+        open={editing()}
+        title={`Edit ${project().name}`}
+        verb="Save"
+        pending={actions.update.isPending}
+        error={actions.update.isError ? 'Could not save' : undefined}
+        onClose={() => setEditing(false)}
+        onDone={() => void save()}
+      >
+        <Field kind="text" label="Name" value={name()} onChange={setName} />
+        <Field
+          kind="code"
+          label="Default branch"
+          value={branch()}
+          onChange={setBranch}
+        />
+        <Field
+          kind="toggle"
+          label="Add pipelines found in the repository"
+          value={adds()}
+          onChange={setAdds}
+        />
+      </Sheet>
     </Page>
   )
 }

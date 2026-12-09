@@ -2,7 +2,7 @@
 // and a count.
 import { Tabs as Root, TabsList, TabsPanel, TabsTab } from '@ui-sdk/solid/tabs'
 import type { JSX } from '@solidjs/web'
-import { For, Loading, Show } from 'solid-js'
+import { For, Loading, Show, untrack } from 'solid-js'
 
 export interface Tab {
   id: string
@@ -28,21 +28,22 @@ export function Tabs(props: {
       onValueChange={(next) => props.onChange?.(String(next))}
     >
       <TabsList aria-label={props.label}>
-        <For each={shown()}>
+        <For each={shown()} keyed={(tab) => tab.id}>
           {(tab) => (
-            <TabsTab value={tab.id}>
-              {tab.title}
-              <Show when={tab.count !== undefined}> {tab.count}</Show>
+            <TabsTab value={tab().id}>
+              {tab().title}
+              <Show when={tab().count !== undefined}> {tab().count}</Show>
             </TabsTab>
           )}
         </For>
       </TabsList>
-      <For each={shown()}>
+      <For each={shown()} keyed={(tab) => tab.id}>
         {(tab) => (
-          <TabsPanel value={tab.id}>
-            {/* The tab opens at once and its rows follow. */}
+          <TabsPanel value={tab().id}>
+            {/* The tab opens at once and its rows follow. A page may hand
+                over a fresh list of tabs; the body it first gave stays. */}
             <Loading fallback={<div class="skeleton" aria-busy="true" />}>
-              {tab.body()}
+              {untrack(() => tab().body)()}
             </Loading>
           </TabsPanel>
         )}

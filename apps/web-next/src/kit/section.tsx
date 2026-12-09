@@ -12,6 +12,8 @@ export function Section(props: {
   aside?: string
   /** Where the full list lives, when this section shows only part of it. */
   all?: { title: string; href: string }
+  /** Adds a row to the section, such as "Add person". */
+  action?: Act
   children: JSX.Element
 }) {
   return (
@@ -28,6 +30,9 @@ export function Section(props: {
         </Show>
         <Show when={props.all}>
           {(all) => <a href={all().href}>{all().title}</a>}
+        </Show>
+        <Show when={props.action}>
+          {(action) => <ActButton act={action()} />}
         </Show>
       </div>
       {props.children}

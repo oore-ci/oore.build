@@ -165,9 +165,9 @@ function Pick(props: { field: SelectField }) {
         <Chevron />
       </SelectTrigger>
       <SelectContent sideOffset={4}>
-        <For each={props.field.options}>
+        <For each={props.field.options} keyed={(option) => option.id}>
           {(option) => (
-            <SelectItem value={option.id}>{option.title}</SelectItem>
+            <SelectItem value={option().id}>{option().title}</SelectItem>
           )}
         </For>
       </SelectContent>
@@ -197,12 +197,12 @@ function Checks(props: { field: ChecksField }) {
         ),
     )
   return (
-    <For each={props.field.options}>
+    <For each={props.field.options} keyed={(option) => option.id}>
       {(option) => (
         <label class="ck">
           <Checkbox
-            checked={props.field.value.includes(option.id)}
-            onCheckedChange={(next) => set(option.id, next === true)}
+            checked={props.field.value.includes(option().id)}
+            onCheckedChange={(next) => set(option().id, next === true)}
           >
             <CheckboxIndicator>
               <svg
@@ -222,7 +222,7 @@ function Checks(props: { field: ChecksField }) {
               </svg>
             </CheckboxIndicator>
           </Checkbox>
-          {option.title}
+          {option().title}
         </label>
       )}
     </For>
