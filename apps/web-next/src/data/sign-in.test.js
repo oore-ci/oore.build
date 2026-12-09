@@ -109,7 +109,7 @@ test('the app opens on sign-in when signed out, and away from it when signed in'
 })
 
 test('pages that moved keep their old addresses', async () => {
-  const { movedPath } = await import('./opening.ts')
+  const { movedPath } = await import('./moved.ts')
   expect(movedPath('/projects')).toBe('/apps')
   expect(movedPath('/projects/p1')).toBe('/apps/p1')
   expect(movedPath('/projects/p1/pipelines/pl1')).toBe('/apps/p1/pipelines/pl1')

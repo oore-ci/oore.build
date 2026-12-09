@@ -2,16 +2,8 @@ import { createRouter } from '@solidjs/router'
 import { QueryClientProvider } from '@tanstack/solid-query'
 import { lazy } from 'solid-js'
 import { cache } from '../data/cache'
-import { movedPath } from '../data/opening'
 import { OverlayRoot } from '../kit/overlays'
 import { Shell } from './shell'
-
-// Pages that moved keep their old addresses. The address is put right
-// before the router reads it.
-const moved = movedPath(location.pathname)
-if (moved) {
-  history.replaceState(null, '', `${moved}${location.search}${location.hash}`)
-}
 
 const Router = createRouter({
   routes: [
