@@ -659,16 +659,27 @@
     border-radius: 3px;
     background: var(--bar);
   }
+  /* A block keeps its height while its lines are not drawn. */
+  .blk {
+    min-height: calc(var(--lines) * 18px);
+  }
+  .log.wrap .blk {
+    min-height: 0;
+  }
+  .log.wrap .blk:empty {
+    min-height: calc(var(--lines) * 18px);
+  }
   .ln {
+    --num: calc(max(var(--digits, 3), 3) * 1ch + 26px);
     display: grid;
-    grid-template-columns: 48px 1fr;
+    grid-template-columns: var(--num) 1fr;
     font-family: 'JetBrains Mono Variable', ui-monospace, monospace;
     font-size: 12px;
     line-height: 18px;
     white-space: pre;
   }
   .log.ts .ln {
-    grid-template-columns: 48px 72px 1fr;
+    grid-template-columns: var(--num) 72px 1fr;
   }
   .ln i {
     font-style: normal;

@@ -210,12 +210,12 @@ function Timeline() {
     <Steps of="sample" steps={sampleSteps}>
       {(step) => (
         <Log
-          of={step.id}
-          title={step.title}
-          state={step.state}
-          took={took(step.duration)}
+          of={step().id}
+          title={step().title}
+          state={step().state}
+          took={took(step().duration)}
           cause={
-            step.state === 'bad'
+            step().state === 'bad'
               ? 'Unresolved reference: shareSheet'
               : undefined
           }

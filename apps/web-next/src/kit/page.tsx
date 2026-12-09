@@ -36,12 +36,12 @@ export function Page(props: {
     <div class="page">
       <Show when={props.crumbs?.length}>
         <nav class="crumbs" aria-label="Breadcrumb">
-          <For each={props.crumbs}>
+          <For each={props.crumbs} keyed={false}>
             {(crumb, index) => (
               <>
-                <Show when={index() > 0}> / </Show>
-                <Show when={crumb.href} fallback={crumb.title}>
-                  <a href={crumb.href}>{crumb.title}</a>
+                <Show when={index > 0}> / </Show>
+                <Show when={crumb().href} fallback={crumb().title}>
+                  <a href={crumb().href}>{crumb().title}</a>
                 </Show>
               </>
             )}
@@ -73,17 +73,17 @@ export function Page(props: {
             <Menu items={props.menu ?? []} />
           </Show>
           <Show when={props.action}>
-            {(action) => <ActButton primary act={action()} />}
+            {(action) => <ActButton primary={!action().plain} act={action()} />}
           </Show>
         </div>
       </div>
       <Show when={props.facts?.length}>
         <dl class="facts">
-          <For each={props.facts}>
+          <For each={props.facts} keyed={(fact) => fact.label}>
             {(fact) => (
               <div>
-                <dt>{fact.label}</dt>
-                <dd>{fact.value}</dd>
+                <dt>{fact().label}</dt>
+                <dd>{fact().value}</dd>
               </div>
             )}
           </For>

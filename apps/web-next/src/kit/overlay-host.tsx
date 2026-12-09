@@ -26,7 +26,7 @@ export default function Host(props: { onReady: (api: Overlays) => void }) {
           title: ask.title,
           description: ask.consequence,
           confirmLabel: ask.verb,
-          cancelLabel: 'Cancel',
+          cancelLabel: ask.keep ?? 'Cancel',
         }),
     })
   })

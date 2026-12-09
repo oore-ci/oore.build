@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'bun:test'
 
-import { inProgress, progress, workload } from './builds'
+import {
+  inProgress,
+  listState,
+  outcome,
+  progress,
+  verdict,
+  workload,
+} from './builds'
 
 const NOW = 1_800_000_000
 
@@ -61,4 +68,85 @@ test('the workload line leaves out what is zero', () => {
     workload({ running: 0, waiting: 0, awaiting_approval: 0 }, undefined),
     undefined,
   )
+})
+
+test('the verdict names the step a build is in or stopped at', () => {
+  const step = (title, status) => ({ name: title, title, status, lines: [] })
+  assert.deepEqual(
+    verdict(
+      build({ status: 'running', started_at: NOW - 187 }),
+      [step('Build Android', 'running')],
+      undefined,
+      NOW,
+    ),
+    { is: 'run', text: 'Running Build Android', meta: '3m 07s' },
+  )
+  assert.deepEqual(
+    verdict(
+      build({
+        status: 'failed',
+        started_at: NOW - 1464,
+        finished_at: NOW - 300,
+      }),
+      [step('Build Android', 'failed')],
+      undefined,
+      NOW,
+    ),
+    {
+      is: 'bad',
+      text: 'Failed at Build Android',
+      meta: 'after 19m 24s · 5m ago',
+    },
+  )
+  assert.deepEqual(
+    verdict(
+      build({}),
+      [],
+      { ahead: 2, running: 1, estimated_wait_seconds: 240 },
+      NOW,
+    ),
+    { is: 'wait', text: 'Queued', meta: 'Behind 2 builds · about 4m' },
+  )
+  assert.deepEqual(
+    verdict(
+      build({ runner_policy_block_reason: 'instance_paused' }),
+      [],
+      undefined,
+      NOW,
+    ),
+    {
+      is: 'bad',
+      text: 'Blocked: Direct runner paused',
+      meta: 'Queued 1m ago',
+    },
+  )
+})
+
+test('a finished row ends with how it went', () => {
+  assert.deepEqual(
+    outcome(
+      build({
+        status: 'failed',
+        finished_at: NOW - 300,
+        step_results: [
+          { name: 'checkout', status: 'succeeded' },
+          { name: 'publish-play', status: 'failed' },
+        ],
+      }),
+      NOW,
+    ),
+    { bad: 'Failed at Upload to Google Play', rest: '5m ago' },
+  )
+  assert.deepEqual(
+    outcome(
+      build({
+        status: 'succeeded',
+        started_at: NOW - 1260,
+        finished_at: NOW - 240,
+      }),
+      NOW,
+    ),
+    { bad: undefined, rest: '17m 00s · 4m ago' },
+  )
+  assert.equal(listState(build({ approval: { state: 'pending' } })), 'need')
 })

@@ -19,6 +19,7 @@ import type { JSX } from '@solidjs/web'
 import { createMemo, createSignal, For, Show, untrack } from 'solid-js'
 import { Section } from './section'
 import { State, type StateName } from './state'
+import { took } from './took'
 
 export interface Step {
   id: string
@@ -38,16 +39,6 @@ const TICK_SIZES = [10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600].map(
   (seconds) => seconds * SECOND,
 )
 const MOST_TICKS = 5
-
-/** "42s", "3m 07s", "1h 04m". */
-export function took(ms: number): string {
-  const seconds = Math.round(ms / SECOND)
-  if (seconds < 60) return `${seconds}s`
-  const minutes = Math.floor(seconds / 60)
-  const pad = (value: number) => String(value).padStart(2, '0')
-  if (minutes < 60) return `${minutes}m ${pad(seconds % 60)}s`
-  return `${Math.floor(minutes / 60)}h ${pad(minutes % 60)}m`
-}
 
 function tickLabel(ms: number): string {
   if (ms === 0) return '0'
@@ -73,8 +64,11 @@ export function Steps(props: {
   /** The build these steps belong to. The open step resets when it changes. */
   of: string
   steps: Array<Step>
-  /** Renders under the timeline for the open step. */
-  children?: (step: Step) => JSX.Element
+  /**
+   * Renders under the timeline for the open step. It is given an accessor:
+   * the same view stays while another step opens or a running one grows.
+   */
+  children?: (step: () => Step) => JSX.Element
 }) {
   const byId = createMemo(
     () => new Map(flat(props.steps).map((step) => [step.id, step])),
@@ -83,12 +77,17 @@ export function Steps(props: {
   const attention = () =>
     props.steps.find((step) => step.state === 'bad' || step.state === 'run')
 
-  // The reader's own choice wins after the first render. Both signals are
+  // Until the reader picks a step, the one that needs attention is open,
+  // and a running build's open step moves on with it. Both signals are
   // derived from `of`, so they reset on their own for another build.
   const of = createMemo(() => props.of)
-  const [picked, setPicked] = createSignal<string | null>(
-    () => (of(), untrack(attention)?.id ?? null),
+  const [chosen, setChosen] = createSignal<string | null | undefined>(
+    () => (of(), undefined),
   )
+  const picked = createMemo(() => {
+    const choice = chosen()
+    return choice === undefined ? (attention()?.id ?? null) : choice
+  })
   const [expanded, setExpanded] = createSignal<Array<string>>(() => {
     of()
     const first = untrack(attention)
@@ -127,7 +126,7 @@ export function Steps(props: {
             aria-label="Build steps"
             items={items()}
             value={picked()}
-            onValueChange={(next) => setPicked(next)}
+            onValueChange={(next) => setChosen(next)}
             expanded={expanded()}
             onExpandedChange={setExpanded}
             format={(ms: number) => took(ms)}
@@ -206,7 +205,7 @@ export function Steps(props: {
           </Waterfall>
         </div>
         <Show when={props.children && open()}>
-          {(step) => props.children?.(step())}
+          {(step) => props.children?.(step)}
         </Show>
       </Section>
     </Show>

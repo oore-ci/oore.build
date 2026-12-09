@@ -9,6 +9,8 @@ export interface Act {
   href?: string
   onAct?: () => void
   pending?: boolean
+  /** It stops or undoes something, so it is not drawn as the way forward. */
+  plain?: boolean
 }
 
 export function Button(props: {

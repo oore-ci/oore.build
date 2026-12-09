@@ -17,6 +17,11 @@ export interface Ask {
   /** One sentence on what is lost. */
   consequence: string
   verb: string
+  /**
+   * The way out, when "Cancel" would be read as the action itself, as it
+   * would under "Cancel build #48?".
+   */
+  keep?: string
 }
 
 export interface Overlays {

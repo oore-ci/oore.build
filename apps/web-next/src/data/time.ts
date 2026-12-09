@@ -25,7 +25,28 @@ export function span(seconds: number): string {
   return `${Math.floor(total / DAY)}d`
 }
 
+/** "just now", "5m ago": how long ago something `seconds` back was. */
+export function ago(seconds: number): string {
+  const said = span(seconds)
+  return said === 'now' ? 'just now' : `${said} ago`
+}
+
 /** How long ago `epochSeconds` was. Tracks the clock. */
 export function since(epochSeconds: number): string {
   return span(nowSeconds() - epochSeconds)
+}
+
+const [second, setSecond] = createSignal(Date.now())
+let ticking = false
+
+/**
+ * Seconds since the epoch, moving every second. For the one thing on a page
+ * that counts up, such as a running build; lists use `nowSeconds`.
+ */
+export function thisSecond(): number {
+  if (!ticking) {
+    ticking = true
+    setInterval(() => setSecond(Date.now()), 1000)
+  }
+  return Math.floor(second() / 1000)
 }

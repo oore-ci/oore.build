@@ -2,7 +2,7 @@
 // runner event marks the queries with its tags stale; the ones on screen
 // refetch. While the stream is down, queries poll at their own pace.
 import { streamLiveEvents } from '@oore/client/events'
-import { createSignal } from 'solid-js'
+import { createSignal, untrack } from 'solid-js'
 import { cache } from './cache'
 import { client } from './client'
 import {
@@ -20,6 +20,14 @@ const [connected, setConnected] = createSignal(false)
 /** How often a live query polls: rarely while events arrive, else `ms`. */
 export function pollEvery(ms: number): number {
   return connected() ? LIVE_FALLBACK_POLL_MS : ms
+}
+
+/**
+ * The same, for a `refetchInterval` function: the cache calls it before each
+ * wait, outside any tracking, and wants the answer as it is then.
+ */
+export function pollNow(ms: number): number {
+  return untrack(connected) ? LIVE_FALLBACK_POLL_MS : ms
 }
 
 // The generated SSE client reports HTTP failures as plain errors.

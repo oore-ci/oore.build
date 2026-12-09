@@ -12,6 +12,7 @@ import {
   listSigningIdentitiesOptions,
 } from '@oore/client/solid-query'
 import { useQueries, useQuery } from '@tanstack/solid-query'
+import { answer } from './answer'
 import { scoped } from './cache'
 import { client } from './client'
 import {
@@ -37,19 +38,6 @@ import { nowSeconds } from './time'
 const INSIGHTS_DAYS = 90
 const FEEDBACK_DAYS = 2
 const HOUR = 3600
-
-interface Asked<Answer> {
-  readonly isError: boolean
-  readonly data: Answer | undefined
-}
-
-/**
- * What a source said, or nothing when it failed or was never asked. One
- * source failing must not hide what the others found.
- */
-export function answer<Answer>(source: Asked<Answer>, asked = true) {
-  return asked && !source.isError ? source.data : undefined
-}
 
 /** What Home itself lists. "Needs you" reads the same answers. */
 export function homeQueries() {

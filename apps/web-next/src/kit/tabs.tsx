@@ -23,7 +23,7 @@ export function Tabs(props: {
   const shown = () => props.tabs.slice(0, MOST)
   return (
     <Root
-      defaultValue={props.tabs[0].id}
+      defaultValue={props.value === undefined ? props.tabs[0].id : undefined}
       value={props.value}
       onValueChange={(next) => props.onChange?.(String(next))}
     >
