@@ -8,7 +8,6 @@ import { useQuery } from '@tanstack/solid-query'
 import { createEffect, Errored, For, lazy, Loading, Show } from 'solid-js'
 import { scoped } from '../data/cache'
 import { client } from '../data/client'
-import { followLiveEvents } from '../data/live'
 import { session } from '../data/session'
 import { Notice, type Blocker } from '../kit/notice'
 import { Pending } from '../kit/pending'
@@ -36,9 +35,21 @@ export function Shell(props: { children: JSX.Element }) {
   const routing = useIsRouting()
 
   // The demo answers every request in the browser and has no event stream.
+  // The stream's code arrives after the first paint; it is not needed for it.
   createEffect(
     () => session().token,
-    (token) => (token && !demo ? followLiveEvents() : undefined),
+    (token) => {
+      if (!token || demo) return undefined
+      let stop: (() => void) | undefined
+      let left = false
+      void import('../data/live').then((live) => {
+        if (!left) stop = live.followLiveEvents()
+      })
+      return () => {
+        left = true
+        stop?.()
+      }
+    },
   )
 
   const blocker = (): Blocker | undefined => {
