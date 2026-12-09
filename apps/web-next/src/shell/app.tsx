@@ -2,19 +2,15 @@ import { createRouter } from '@solidjs/router'
 import { QueryClientProvider } from '@tanstack/solid-query'
 import { lazy } from 'solid-js'
 import { cache } from '../data/cache'
+import { movedPath } from '../data/opening'
 import { OverlayRoot } from '../kit/overlays'
 import { Shell } from './shell'
 
-// Sources used to live at /settings/integrations, and the daemon still sends
-// people back there after GitHub or GitLab says yes. The address is put
-// right before the router reads it.
-const MOVED = '/settings/integrations'
-if (location.pathname === MOVED || location.pathname.startsWith(`${MOVED}/`)) {
-  history.replaceState(
-    null,
-    '',
-    `/settings/sources${location.pathname.slice(MOVED.length)}${location.search}`,
-  )
+// Pages that moved keep their old addresses. The address is put right
+// before the router reads it.
+const moved = movedPath(location.pathname)
+if (moved) {
+  history.replaceState(null, '', `${moved}${location.search}${location.hash}`)
 }
 
 const Router = createRouter({
