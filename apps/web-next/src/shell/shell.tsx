@@ -112,9 +112,11 @@ export function Shell(props: { children: JSX.Element }) {
         </Errored>
       </aside>
       <main class="main">
-        <Show when={routing()}>
-          <div class="going" role="progressbar" aria-label="Loading" />
-        </Show>
+        <Loading>
+          <Show when={routing()}>
+            <div class="going" role="progressbar" aria-label="Loading" />
+          </Show>
+        </Loading>
         <Show when={blocker()}>{(now) => <Notice blocker={now()} />}</Show>
         <Errored
           fallback={(cause, reset) => (

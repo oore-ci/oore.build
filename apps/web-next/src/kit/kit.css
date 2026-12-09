@@ -1204,6 +1204,11 @@
   .copy .mono {
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: min(56ch, 52vw);
+  }
+  .sheet .copy .mono {
+    max-width: 24ch;
   }
   .sheet .err {
     padding: 10px 20px 0;
