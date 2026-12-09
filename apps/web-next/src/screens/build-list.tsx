@@ -16,6 +16,8 @@ export interface BuildFilter {
   mine?: boolean
   project_id?: string
   pipeline_id?: string
+  branch?: string
+  actor?: string
 }
 
 export function BuildList(props: {
@@ -25,7 +27,10 @@ export function BuildList(props: {
   /** False where every build is the same app's. */
   app?: boolean
 }) {
-  const [pages, setPages] = createSignal(1)
+  // Another filter is another list: it starts at its first page again.
+  const [pages, setPages] = createSignal(
+    () => (JSON.stringify(props.filter), 1),
+  )
   const asked = useQueries(() => ({
     queries: Array.from({ length: pages() }, (_, page) =>
       scoped(

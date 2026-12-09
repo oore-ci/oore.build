@@ -8,6 +8,7 @@ import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
 import { Page, Tabs } from '../kit'
 import { BuildList, type BuildFilter } from './build-list'
+import { useBuildsFilter } from './builds-filter'
 
 const filters = {
   all: {},
@@ -31,12 +32,18 @@ export default function Builds() {
       ),
     ),
   )
+  const narrowed = useBuildsFilter()
   const show = (): Show => {
     const asked = Array.isArray(search.show) ? search.show[0] : search.show
     return isShow(asked) ? asked : 'all'
   }
   return (
-    <Page title="Builds" meta={workload(answer(insights)?.queue, undefined)}>
+    <Page
+      title="Builds"
+      meta={narrowed.line() ?? workload(answer(insights)?.queue, undefined)}
+      action={narrowed.act()}
+      menu={narrowed.menu()}
+    >
       <Tabs
         label="Which builds"
         value={show()}
@@ -48,32 +55,45 @@ export default function Builds() {
             id: 'all',
             title: 'All',
             body: () => (
-              <BuildList filter={filters.all} nothing="No builds yet" />
+              <BuildList
+                filter={{ ...filters.all, ...narrowed.query() }}
+                nothing="No builds yet"
+              />
             ),
           },
           {
             id: 'going',
             title: 'In progress',
             body: () => (
-              <BuildList filter={filters.going} nothing="Nothing is building" />
+              <BuildList
+                filter={{ ...filters.going, ...narrowed.query() }}
+                nothing="Nothing is building"
+              />
             ),
           },
           {
             id: 'failed',
             title: 'Failed',
             body: () => (
-              <BuildList filter={filters.failed} nothing="No failed builds" />
+              <BuildList
+                filter={{ ...filters.failed, ...narrowed.query() }}
+                nothing="No failed builds"
+              />
             ),
           },
           {
             id: 'mine',
             title: 'Mine',
             body: () => (
-              <BuildList filter={filters.mine} nothing="No builds of yours" />
+              <BuildList
+                filter={{ ...filters.mine, ...narrowed.query() }}
+                nothing="No builds of yours"
+              />
             ),
           },
         ]}
       />
+      <narrowed.Sheet />
     </Page>
   )
 }
