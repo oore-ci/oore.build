@@ -298,7 +298,8 @@
   [data-slot='menu-item'][data-highlighted] {
     background: var(--fill);
   }
-  [data-slot='select-content'] {
+  [data-slot='select-content'],
+  [data-slot='combobox-content'] {
     min-width: var(--anchor-width);
     padding: 4px;
     border: 1px solid var(--line);
@@ -308,14 +309,25 @@
     box-shadow: 0 8px 24px rgb(0 0 0 / 0.08);
     font-size: 13px;
   }
-  [data-slot='select-item'] {
+  [data-slot='select-item'],
+  [data-slot='combobox-item'] {
     padding: 6px 8px;
     border-radius: 5px;
     cursor: default;
     outline: none;
   }
-  [data-slot='select-item'][data-highlighted] {
+  [data-slot='select-item'][data-highlighted],
+  [data-slot='combobox-item'][data-highlighted] {
     background: var(--fill);
+  }
+
+  [data-slot='combobox-content'] {
+    max-height: min(320px, var(--available-height, 320px));
+    overflow-y: auto;
+  }
+  [data-slot='combobox-empty'] {
+    padding: 6px 8px;
+    color: var(--muted);
   }
 
   [data-slot='tabs-list'] {
@@ -755,6 +767,31 @@
   .in.w {
     width: 248px;
   }
+  .in.file {
+    display: inline-flex;
+    align-items: center;
+    overflow: hidden;
+    color: var(--muted);
+    cursor: pointer;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .in.file.mono {
+    color: var(--ink);
+  }
+  .in.file:has(:focus-visible) {
+    outline: 2px solid var(--ink);
+    outline-offset: 2px;
+  }
+  /* In the page for the keyboard and screen readers, but not drawn. */
+  .vh {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
   .sel {
     display: inline-flex;
     justify-content: space-between;
@@ -1167,6 +1204,20 @@
     }
     .row > .cell > .t + .m {
       margin-left: 0;
+    }
+    /* What a row says on its right goes under the title. A button stays. */
+    .row:not(:has(> .r .btn)) {
+      grid-template-columns: 16px minmax(0, 1fr);
+      row-gap: 2px;
+    }
+    .row:not(:has(> .r .btn)) > .r {
+      grid-column: 2;
+      flex-wrap: wrap;
+      gap: 2px 8px;
+      white-space: normal;
+    }
+    .row > .r:empty {
+      display: none;
     }
     .hs {
       display: none;

@@ -7,6 +7,7 @@ export interface Place {
 
 export const places: Array<Place> = [
   { title: 'Home', href: '/' },
+  { title: 'Apps', href: '/apps' },
   { title: 'Builds', href: '/builds' },
   ...(import.meta.env.DEV ? [{ title: 'Kit', href: '/kit' }] : []),
 ]

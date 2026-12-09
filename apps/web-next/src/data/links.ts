@@ -6,12 +6,14 @@ export const links = {
   home: (): string => '/',
   build: (buildId: string): string | undefined => `/builds/${buildId}`,
   builds: (): string | undefined => '/builds',
-  /** Step 4. */
-  app: (_projectId: string): string | undefined => undefined,
-  /** Step 4. */
-  apps: (): string | undefined => undefined,
-  /** Step 4. */
-  appSigning: (_projectId: string): string | undefined => undefined,
+  app: (projectId: string): string | undefined => `/apps/${projectId}`,
+  apps: (): string | undefined => '/apps',
+  appBuilds: (projectId: string): string | undefined =>
+    `/apps/${projectId}?tab=builds`,
+  pipeline: (projectId: string, pipelineId: string): string | undefined =>
+    `/apps/${projectId}/pipelines/${pipelineId}`,
+  appSigning: (projectId: string): string | undefined =>
+    `/apps/${projectId}?tab=settings`,
   /** Step 5. */
   release: (_releaseId: string): string | undefined => undefined,
   /** Step 6. */

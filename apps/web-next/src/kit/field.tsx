@@ -10,7 +10,7 @@ import {
 } from '@ui-sdk/solid/select'
 import { Switch, SwitchThumb } from '@ui-sdk/solid/switch'
 import type { JSX } from '@solidjs/web'
-import { For, Show } from 'solid-js'
+import { For, lazy, Loading, Show } from 'solid-js'
 
 export interface Option {
   id: string
@@ -64,13 +64,39 @@ interface ChecksField extends Common {
   onChange: (value: Array<string>) => void
 }
 
+export interface SearchField extends Common {
+  kind: 'search'
+  /** The id of the option picked, or '' before one is. */
+  value: string
+  placeholder?: string
+  /** What the list says when nothing matches, such as "No repositories". */
+  none: string
+  /** The options that match what was typed. */
+  find: (text: string) => Promise<Array<Option>>
+  onChange: (value: string) => void
+}
+
+interface FileField extends Common {
+  kind: 'file'
+  value: Array<File>
+  /** The endings a file may have, such as ".p12". */
+  accept: string
+  /** More than one file may be picked. */
+  many?: boolean
+  onChange: (files: Array<File>) => void
+}
+
 export type FieldProps =
+  | FileField
+  | SearchField
   | TextField
   | SecretField
   | NumberField
   | SelectField
   | ToggleField
   | ChecksField
+
+const SearchBox = lazy(() => import('./search-field'))
 
 const invalid = (field: Common) => (field.error ? 'true' : undefined)
 
@@ -85,6 +111,26 @@ function TextBox(props: { field: TextField }) {
       value={props.field.value}
       onInput={(event) => props.field.onChange(event.currentTarget.value)}
     />
+  )
+}
+
+function FileBox(props: { field: FileField }) {
+  const picked = () => props.field.value.map((file) => file.name).join(', ')
+  return (
+    <label class={['in w file', { mono: picked() !== '' }]}>
+      <input
+        type="file"
+        class="vh"
+        aria-label={props.field.label}
+        aria-invalid={invalid(props.field)}
+        accept={props.field.accept}
+        multiple={props.field.many}
+        onChange={(event) =>
+          props.field.onChange([...(event.currentTarget.files ?? [])])
+        }
+      />
+      {picked() || (props.field.many ? 'Choose files' : 'Choose a file')}
+    </label>
   )
 }
 
@@ -153,7 +199,8 @@ function Pick(props: { field: SelectField }) {
       items={items()}
       value={props.field.value}
       onValueChange={(next) => {
-        if (next) props.field.onChange(String(next))
+        // An option's id may be '', which stands for "none".
+        if (next !== null) props.field.onChange(String(next))
       }}
     >
       <SelectTrigger
@@ -165,9 +212,9 @@ function Pick(props: { field: SelectField }) {
         <Chevron />
       </SelectTrigger>
       <SelectContent sideOffset={4}>
-        <For each={props.field.options}>
+        <For each={props.field.options} keyed={(option) => option.id}>
           {(option) => (
-            <SelectItem value={option.id}>{option.title}</SelectItem>
+            <SelectItem value={option().id}>{option().title}</SelectItem>
           )}
         </For>
       </SelectContent>
@@ -197,12 +244,12 @@ function Checks(props: { field: ChecksField }) {
         ),
     )
   return (
-    <For each={props.field.options}>
+    <For each={props.field.options} keyed={(option) => option.id}>
       {(option) => (
         <label class="ck">
           <Checkbox
-            checked={props.field.value.includes(option.id)}
-            onCheckedChange={(next) => set(option.id, next === true)}
+            checked={props.field.value.includes(option().id)}
+            onCheckedChange={(next) => set(option().id, next === true)}
           >
             <CheckboxIndicator>
               <svg
@@ -222,7 +269,7 @@ function Checks(props: { field: ChecksField }) {
               </svg>
             </CheckboxIndicator>
           </Checkbox>
-          {option.title}
+          {option().title}
         </label>
       )}
     </For>
@@ -240,6 +287,14 @@ function control(field: FieldProps): JSX.Element {
       return <NumberBox field={field} />
     case 'select':
       return <Pick field={field} />
+    case 'file':
+      return <FileBox field={field} />
+    case 'search':
+      return (
+        <Loading fallback={<input class="in w" disabled />}>
+          <SearchBox field={field} />
+        </Loading>
+      )
     case 'toggle':
       return <Toggle field={field} />
     case 'checks':

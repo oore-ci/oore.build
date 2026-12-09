@@ -1,92 +1,25 @@
 // Every build, newest first: what is moving, then what finished.
-import type { Build } from '@oore/client/models'
-import {
-  getBuildInsightsOptions,
-  listBuildsOptions,
-} from '@oore/client/solid-query'
+import { getBuildInsightsOptions } from '@oore/client/solid-query'
 import { useSearchParams } from '@solidjs/router'
-import { useQueries, useQuery } from '@tanstack/solid-query'
-import { createMemo, createSignal, For, Show } from 'solid-js'
-import { isGoing, movingFirst, workload } from '../data/builds'
+import { useQuery } from '@tanstack/solid-query'
+import { answer } from '../data/answer'
+import { workload } from '../data/builds'
 import { scoped } from '../data/cache'
 import { client } from '../data/client'
-import { answer } from '../data/answer'
-import { Button, Empty, Page, Row, Section, Tabs } from '../kit'
-import { BuildRow } from './build-row'
-
-const PAGE = 50
-
-interface Filter {
-  status?: string
-  mine?: boolean
-}
+import { Page, Tabs } from '../kit'
+import { BuildList, type BuildFilter } from './build-list'
 
 const filters = {
   all: {},
   going: { status: 'queued,scheduled,assigned,running' },
   failed: { status: 'failed,timed_out' },
   mine: { mine: true },
-} satisfies Record<string, Filter>
+} satisfies Record<string, BuildFilter>
 
 type Show = keyof typeof filters
 
 function isShow(value: string | undefined): value is Show {
   return value !== undefined && value in filters
-}
-
-function BuildList(props: { filter: Filter; nothing: string }) {
-  const [pages, setPages] = createSignal(1)
-  const asked = useQueries(() => ({
-    queries: Array.from({ length: pages() }, (_, page) =>
-      scoped(
-        listBuildsOptions({
-          client: client(),
-          query: { ...props.filter, limit: PAGE, offset: page * PAGE },
-        }),
-      ),
-    ),
-  }))
-  // The first page is waited for; later ones join the list as they land.
-  const builds = createMemo(() =>
-    asked.flatMap((page, index): Array<Build> => {
-      if (index === 0) return page.data?.builds ?? []
-      return page.isSuccess ? page.data.builds : []
-    }),
-  )
-  const total = () => asked[0]?.data?.total ?? 0
-  const loadingMore = () =>
-    asked.some((page, index) => index > 0 && page.isPending)
-  const moving = () => movingFirst(builds())
-  const finished = () => builds().filter((build) => !isGoing(build))
-
-  return (
-    <Show when={builds().length > 0} fallback={<Empty title={props.nothing} />}>
-      <Show when={moving().length > 0}>
-        <Section title="In progress" count={moving().length}>
-          <For each={moving()} keyed={(build) => build.id}>
-            {(build) => <BuildRow build={build()} />}
-          </For>
-        </Section>
-      </Show>
-      <Show when={finished().length > 0}>
-        <Section title="Finished">
-          <For each={finished()} keyed={(build) => build.id}>
-            {(build) => <BuildRow build={build()} />}
-          </For>
-          <Show when={builds().length < total()}>
-            <Row title={`${builds().length} of ${total()}`}>
-              <Button
-                pending={loadingMore()}
-                onClick={() => setPages((count) => count + 1)}
-              >
-                Show more
-              </Button>
-            </Row>
-          </Show>
-        </Section>
-      </Show>
-    </Show>
-  )
 }
 
 export default function Builds() {

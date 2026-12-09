@@ -1,6 +1,6 @@
 // What a role may do, mirroring crates/oored/rbac_policy.csv. It decides
 // what the interface offers and asks for; the daemon enforces the policy.
-import type { UserRole } from '@oore/client/models'
+import type { ProjectRole, UserRole } from '@oore/client/models'
 
 export type Permission =
   | 'builds:read'
@@ -35,4 +35,14 @@ export function can(role: UserRole | undefined, permission: Permission) {
 /** Owners and admins see every app's signing library. */
 export function seesEveryApp(role: UserRole | undefined): boolean {
   return role === 'owner' || role === 'admin'
+}
+
+/** Everyone in an app but its viewers starts builds and edits pipelines. */
+export function buildsIn(role: ProjectRole): boolean {
+  return role !== 'viewer'
+}
+
+/** Maintainers change the app itself: its name, stores and members. */
+export function manages(role: ProjectRole): boolean {
+  return role === 'maintainer'
 }

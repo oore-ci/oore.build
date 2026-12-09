@@ -8,6 +8,15 @@ import { Shell } from './shell'
 const Router = createRouter({
   routes: [
     { path: '/', component: lazy(() => import('../screens/home')) },
+    { path: '/apps', component: lazy(() => import('../screens/apps')) },
+    {
+      path: '/apps/:projectId',
+      component: lazy(() => import('../screens/app')),
+    },
+    {
+      path: '/apps/:projectId/pipelines/:pipelineId',
+      component: lazy(() => import('../screens/pipeline')),
+    },
     { path: '/builds', component: lazy(() => import('../screens/builds')) },
     {
       path: '/builds/:buildId',

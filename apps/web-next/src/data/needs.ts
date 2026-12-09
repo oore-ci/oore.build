@@ -19,13 +19,21 @@ export interface Need {
   /** `bad`: something is broken or stopped. `need`: it waits for a person. */
   is: 'bad' | 'need'
   title: string
+  /** The title on the app's own page, which already names the app. */
+  here?: string
   meta: string
   /** The one thing to do about it, and where. Absent until that screen exists. */
   verb: string
   href: string | undefined
+  /** The app it is about, when it is about one. */
+  projectId?: string
 }
 
 const DAY = 86_400
+
+function sentence(text: string): string {
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}`
+}
 const EXCERPT = 90
 
 const ACTIVE = new Set<Build['status']>([
@@ -104,9 +112,11 @@ export function blockedNeeds(
       key: `blocked-${oldest.project_id}`,
       is: 'bad',
       title: `${oldest.context?.project_name ?? oldest.project_id} builds are blocked`,
+      here: 'Builds are blocked',
       meta: `${reason ? BLOCK_REASON[reason] : 'Waiting'} · ${waiting(builds.length)} · ${span(nowSeconds - oldest.queued_at)}`,
       verb: 'Open',
       href: links.build(oldest.id),
+      projectId: oldest.project_id,
     })
   }
   return found
@@ -144,9 +154,11 @@ export function failingNeeds(
         key: `failing-${worst.project_id}`,
         is: 'bad',
         title: `${worst.project_name} builds are failing`,
+        here: 'Builds are failing',
         meta: `${where} · #${worst.last_failed_build_number} · ${span(nowSeconds - worst.last_failed_at)}`,
         verb: 'Open',
         href: links.build(worst.last_failed_build_id),
+        projectId: worst.project_id,
       } satisfies Need,
     ]
   })
@@ -222,9 +234,11 @@ export function signingNeeds(
         key: `signing-${alone ? first.key : key}`,
         is: first.band === 'month' ? 'need' : 'bad',
         title: `${app}: ${what} ${when}`,
+        here: sentence(`${what} ${when}`),
         meta: alone ? first.identityName : parts.join(' · '),
         verb: 'Replace',
         href: links.appSigning(first.projectId),
+        projectId: first.projectId,
       } satisfies Need,
     ]
   })
@@ -249,9 +263,11 @@ export function testflightNeeds(
       key: `testflight-${release.project_id}-${release.track}`,
       is: band === 'fortnight' ? 'need' : 'bad',
       title: `${release.project_name ?? 'An app'}: TestFlight ${version} ${when}`,
+      here: `TestFlight ${version} ${when}`,
       meta: release.track,
       verb: 'Open',
       href: links.release(release.id),
+      projectId: release.project_id,
     }
   })
 }
@@ -279,9 +295,11 @@ export function feedbackNeeds(
       key: `feedback-${buildId}`,
       is: 'need',
       title: `${newest.project_name} #${newest.build_number}: ${count}`,
+      here: `#${newest.build_number}: ${count}`,
       meta: `${excerpt} · ${span(nowSeconds - newest.feedback.created_at)}`,
       verb: 'Read',
       href: links.build(buildId),
+      projectId: newest.project_id,
     }
   })
 }
@@ -297,6 +315,7 @@ export function approvalNeeds(
       key: `approval-${item.id}`,
       is: 'need',
       title: `${item.project_name}: ${item.title}`,
+      here: item.title,
       meta: [item.detail, span(nowSeconds - item.at)]
         .filter(Boolean)
         .join(' · '),
@@ -306,6 +325,7 @@ export function approvalNeeds(
         : item.build_id
           ? links.build(item.build_id)
           : undefined,
+      projectId: item.project_id,
     }))
 }
 
