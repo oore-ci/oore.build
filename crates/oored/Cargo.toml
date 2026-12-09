@@ -12,7 +12,6 @@ workspace = true
 anyhow.workspace = true
 async-stream.workspace = true
 axum.workspace = true
-casbin.workspace = true
 clap.workspace = true
 dirs.workspace = true
 hex.workspace = true

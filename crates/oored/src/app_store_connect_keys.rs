@@ -87,10 +87,7 @@ impl From<KeyRow> for AppStoreConnectKeySummary {
     }
 }
 
-fn store_error(context: &'static str, e: impl std::fmt::Display) -> ApiFailure {
-    error!(error = %e, "{context}");
-    api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", context)
-}
+use crate::util::store_error;
 
 fn invalid(message: impl Into<String>) -> ApiFailure {
     api_err(StatusCode::BAD_REQUEST, "invalid_input", message)

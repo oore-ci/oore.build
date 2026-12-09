@@ -3,9 +3,7 @@ import {
   useQueries,
   useQuery,
   useQueryClient,
-  type Query,
 } from '@tanstack/react-query'
-import * as z from 'zod'
 
 import type { SecretSummary } from '@oore/client/models'
 import {
@@ -25,7 +23,10 @@ import {
   listProjectSecretsOptions,
 } from '@oore/client/react-query'
 import { useApiContext } from '@/hooks/use-api-context'
-import { scopeOoreQueryOptions } from '@/lib/api-client/client'
+import {
+  matchesOperationIds,
+  scopeOoreQueryOptions,
+} from '@/lib/api-client/client'
 
 export type { SecretScope, SecretSummary } from '@oore/client/models'
 
@@ -47,14 +48,7 @@ const SECRET_DEPENDENT_OPERATIONS = new Set([
   'getPipelineGooglePlayPublish',
 ])
 
-const generatedQueryKeySchema = z.object({ _id: z.string() })
-
-function isSecretDependentQuery(query: Query) {
-  return query.queryKey.some((part) => {
-    const operation = generatedQueryKeySchema.safeParse(part).data?._id
-    return !!operation && SECRET_DEPENDENT_OPERATIONS.has(operation)
-  })
-}
+const isSecretDependentQuery = matchesOperationIds(SECRET_DEPENDENT_OPERATIONS)
 
 function selectSecrets(response: { secrets: Array<SecretSummary> }) {
   return response.secrets

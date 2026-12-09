@@ -56,10 +56,7 @@ impl SecretTarget {
     }
 }
 
-fn store_error(context: &str, e: impl std::fmt::Display) -> ApiFailure {
-    error!(error = %e, "{context}");
-    api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", context)
-}
+use crate::util::store_error;
 
 fn secret_exists(name: &str) -> ApiFailure {
     api_err(

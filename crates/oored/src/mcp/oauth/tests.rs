@@ -91,22 +91,7 @@ async fn daemon_with(doc: Value) -> Daemon {
     let sessions = crate::session::SessionStore::new(pool.clone());
     let admin = sessions.create_session("adm", 3600).await.unwrap();
     let developer = sessions.create_session("dev", 3600).await.unwrap();
-    let metrics = crate::observability::metrics_builder()
-        .build_recorder()
-        .handle();
-    let router = crate::build_router(store, vec![7u8; 32], metrics)
-        .await
-        .unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .await
-        .unwrap()
-    });
+    let base = crate::store::test_db::spawn_router(store, vec![7u8; 32]).await;
     let client_id = client_server(doc).await;
     Daemon {
         base,

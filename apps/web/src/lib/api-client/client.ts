@@ -6,12 +6,14 @@ import {
 import {
   skipToken,
   type InfiniteData,
+  type Query,
   type QueryFunction,
   type QueryFunctionContext,
   type QueryKey,
   type UseInfiniteQueryOptions,
   type UseQueryOptions,
 } from '@tanstack/react-query'
+import * as z from 'zod'
 
 import { READ_ONLY_REASON, isDemoMutationBlocked } from '@/lib/demo-mode'
 const appFetch: typeof fetch = async (input, init) => {
@@ -30,6 +32,9 @@ const appFetch: typeof fetch = async (input, init) => {
   return globalThis.fetch(request)
 }
 
+let cachedClientKey = ''
+let cachedClient: OoreClient | null = null
+
 export function createWebOoreClient({
   baseUrl,
   token,
@@ -37,7 +42,22 @@ export function createWebOoreClient({
   baseUrl: string
   token?: string
 }): OoreClient {
-  return createOoreClient({ baseUrl, fetch: appFetch, token })
+  const key = `${baseUrl}\0${token ?? ''}`
+  if (cachedClient && cachedClientKey === key) return cachedClient
+  cachedClientKey = key
+  cachedClient = createOoreClient({ baseUrl, fetch: appFetch, token })
+  return cachedClient
+}
+
+const generatedQueryKeySchema = z.object({ _id: z.string() })
+
+/** Matches TanStack queries whose generated key carries one of `operationIds`. */
+export function matchesOperationIds(operationIds: ReadonlySet<string>) {
+  return (query: Query) =>
+    query.queryKey.some((part) => {
+      const operation = generatedQueryKeySchema.safeParse(part).data?._id
+      return !!operation && operationIds.has(operation)
+    })
 }
 
 export function scopeOoreQueryKey(

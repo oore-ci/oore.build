@@ -85,12 +85,7 @@ pub(crate) fn held_call(status: StatusCode) -> Option<GatedCall> {
         .and_then(|gate| gate.gated())
 }
 
-fn store_error(message: &'static str) -> impl FnOnce(sqlx::Error) -> ApiErr {
-    move |e| {
-        error!(error = %e, "{message}");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
-    }
-}
+use crate::util::map_store_error as store_error;
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))

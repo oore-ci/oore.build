@@ -40,12 +40,7 @@ const MAX_GROUP_NAME: usize = 80;
 const MAX_SHARE_MESSAGE: usize = 1000;
 const MAX_BRANCH: usize = 255;
 
-fn store_error(message: &'static str) -> impl FnOnce(sqlx::Error) -> ApiErr {
-    move |e| {
-        error!(error = %e, "{message}");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
-    }
-}
+use crate::util::map_store_error as store_error;
 
 fn is_admin(role: &str) -> bool {
     role == "owner" || role == "admin"

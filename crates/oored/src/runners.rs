@@ -1919,12 +1919,7 @@ mod tests {
     const GIB: u64 = 1024 * 1024 * 1024;
 
     async fn pool() -> sqlx::SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::store::test_db::pool().await;
         for statement in [
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u1', 'owner@example.com', 'sub', 'owner', 0, 0)",
@@ -2313,12 +2308,7 @@ mod tests {
 
     #[tokio::test]
     async fn purge_request_clears_only_once_the_runner_caught_up() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::store::test_db::pool().await;
         sqlx::query(
             "INSERT INTO runners (id, name, token_hash, status, capabilities, created_at, updated_at, cache_purge_requested_at) \
              VALUES ('r1', 'Mac Studio', 'hash', 'online', '{}', 0, 0, 100)",
