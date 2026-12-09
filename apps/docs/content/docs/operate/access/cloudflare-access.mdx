@@ -49,7 +49,7 @@ Replace every placeholder before you run a command.
 ## 1. Prepare Oore on loopback
 
 For a new backend, run `oore install` and select **Complete**. During setup,
-select **Use Oore on this Mac**. Finish the first Local Only sign-in.
+choose **Only me, on this Mac**. Finish the first Local Only sign-in.
 
 Keep the installed Oore UI open. You will use it to configure OIDC after the
 tunnel works.
@@ -181,17 +181,16 @@ email can lock the Owner out after External Access starts.
 In the installed local Oore UI:
 
 1. Open **Settings > General**.
-2. Under **External access**, select **1. Network**.
-3. Set **Public URL (HTTPS)** to `https://<backend-host>`.
-4. Add `https://<backend-host>` under **Allowed frontend origins**.
-5. Add `https://ci.oore.build` under **Allowed frontend origins**.
-6. Select **Save network settings**.
-7. Select **2. Identity**.
+2. Under **External access**, open the menu of the **Address** row and select **Edit**.
+3. Set **Public URL** to `https://<backend-host>`.
+4. Add `https://<backend-host>` under **Allowed origins**.
+5. Add `https://ci.oore.build` under **Allowed origins**.
+6. Select **Save**.
+7. Open the menu of the **Sign-in** row and select **Edit**.
 8. Enter the OIDC issuer, client ID, and client secret.
-9. Select **Save changes**.
-10. Open **Technical checks**.
-11. Resolve every failed check.
-12. Select **Turn on** when all checks pass.
+9. Select **Save**.
+10. Resolve every check that shows as a red row under **External access**.
+11. Select **Turn on** when no red row is left.
 
 Oore revokes the Local Only session when External Access starts. This is
 expected.
@@ -205,15 +204,13 @@ the Oore callback above.
 Use a normal browser profile. Private browsing can block the cross-site Access
 cookie.
 
-1. Open [ci.oore.build](https://ci.oore.build).
-2. Open the instance switcher and select **Add instance**.
-3. In **Connect to Oore**, enter `https://<backend-host>` as the
-   **Oore address**, and a **Name (optional)**.
-4. Select **Sign in to server**.
-5. Complete the Cloudflare Access sign-in in the new tab.
-6. Return to the **Connect to Oore** dialog and select **Connect**.
-7. Select **Sign in with OIDC**.
-8. Complete the OIDC sign-in.
+1. Open `https://<backend-host>` in a tab and complete the Cloudflare Access
+   sign-in. The tab then shows an answer from Oore; close it.
+2. Open [ci.oore.build](https://ci.oore.build).
+3. On **Sign in**, open the page's menu and select **Use another Oore**.
+4. Enter `<backend-host>` as the **Address** and select **Use**.
+5. Select **Sign in**.
+6. Complete the OIDC sign-in.
 
 The first sign-in opens the Cloudflare network gate. The second sign-in creates
 the Oore session and applies the Oore role.
@@ -406,10 +403,11 @@ Rule.
 Confirm that `oored` listens on `127.0.0.1:8787`. Confirm that the tunnel uses
 the same address and port.
 
-### **Sign in to server** is unavailable
+### The sign-in page says it can't reach the backend
 
-The dialog enables it only after you enter a valid HTTPS **Oore address**.
-Enter `https://<backend-host>` first.
+The browser has no Cloudflare Access cookie for the backend yet, or the
+address is wrong. Open `https://<backend-host>` in a tab, complete the
+Cloudflare Access sign-in, then reload the sign-in page.
 
 ### Access keeps requesting sign-in
 

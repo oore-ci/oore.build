@@ -27,19 +27,18 @@ If the consent configuration uses a restricted test audience, add every person w
 
 ## 2. Save Google in Oore
 
-In Oore's **Setup OIDC** step, select **Google** under **Identity provider**, then enter:
+In Oore's setup, under **Identity provider**, choose **Google** for **Provider**. Oore fills in the issuer, `https://accounts.google.com`. Then enter:
 
-| Oore field        | Google value                  |
-| ----------------- | ----------------------------- |
-| **Issuer URL**    | `https://accounts.google.com` |
-| **Client ID**     | The OAuth client ID           |
-| **Client secret** | The OAuth client secret       |
+| Oore field        | Google value            |
+| ----------------- | ----------------------- |
+| **Client ID**     | The OAuth client ID     |
+| **Client secret** | The OAuth client secret |
 
-Select **Configure OIDC**.
+Select **Continue**.
 
 ## Verify the result
 
-Confirm Oore shows `OIDC configured: https://accounts.google.com`. After you complete the shared External Access steps and select **Turn on**, use a private window to select **Sign in with OIDC** and confirm Google returns you to the exact Oore callback.
+Confirm Oore shows `OIDC configured: https://accounts.google.com`. After you complete the shared External Access steps and select **Turn on**, use a private window to select **Sign in** and confirm Google returns you to the exact Oore callback.
 
 Google's [OpenID Connect reference](https://developers.google.com/identity/openid-connect/reference) describes its issuer, endpoints, and claims.
 

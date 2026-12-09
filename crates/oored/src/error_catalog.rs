@@ -208,12 +208,12 @@ pub(crate) const CATALOG: &[CodeAdvice] = &[
     advice(
         "storage_unavailable",
         true,
-        "The artifact store cannot be reached. Check Settings > Artifacts.",
+        "The artifact store cannot be reached. Check Settings > Storage.",
     ),
     advice(
         "storage_not_configured",
         false,
-        "Set up artifact storage in Settings > Artifacts.",
+        "Set up artifact storage in Settings > Storage.",
     ),
     advice(
         "concurrent_modification",

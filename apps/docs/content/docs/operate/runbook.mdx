@@ -18,28 +18,28 @@ going. Each section says what to do, then links to the full page.
 
 ## Release an app
 
-1. **Rehearse first.** On the app's **Releases** tab, choose **Rehearse a
-   release**, pick the pipeline and branch, and choose **Rehearse**. Oore builds
-   and signs, then asks Google Play and App Store Connect whether they would
-   take it. Nothing is submitted. See
+1. **Rehearse first.** Run `oore build run --rehearsal` for the pipeline and
+   branch. Oore builds and signs, then asks Google Play and App Store Connect
+   whether they would take it. Nothing is submitted. See
    [Rehearse a release](/build/distribute/rehearse).
-2. **Fix what the rehearsal lists.** Each item has a button to the store page
-   that fixes it. Choose **Re-run** on the build to rehearse again.
-3. **Release.** When the rehearsal says **Ready to release**, choose **Release
-   to Google Play** (or **App Store Connect**). It uploads the exact signed
-   files the rehearsal checked, without building again.
+2. **Fix what the rehearsal lists.** Each finding links to the store page
+   that fixes it. Choose **Run again** on the build to rehearse again.
+3. **Release.** When every store would take it, run
+   `oore build retry-step <build> --step publish-play` (or
+   `publish-app-store`). It uploads the exact signed files the rehearsal
+   checked, without building again.
 4. **Watch the release.** The build page and the app's **Releases** tab show
    each store's state. The table below says what each state means.
 5. **Roll out.** A Play release with a schedule raises its share on its own.
-   **Update rollout** sets an exact share, **Pause** and **Halt** stop it, and
-   **Complete** sends it to everyone. See
+   **Update rollout** sets an exact share, **Pause** and **Halt rollout** stop
+   it, and **Release to everyone** finishes it. See
    [Tracks and rollouts](/build/distribute/environments).
-6. **If something is wrong**, choose **Halt**, then **Ship a hotfix** on the
-   release. See [Freeze, fix and record releases](/build/distribute/release-safety).
+6. **If something is wrong**, choose **Halt rollout**, then build the fix
+   from a branch. See [Freeze, fix and record releases](/build/distribute/release-safety).
 
-Hold all releases with **Freeze releases** on the Releases tab, for example
-during a sale or while nobody is around to watch a rollout. **Halt** and
-**Pause** still work during a freeze.
+Hold all releases with **Freeze releases** in the app's menu, for example
+during a sale or while nobody is around to watch a rollout. **Halt rollout**
+and **Pause** still work during a freeze.
 
 ### Release states
 
@@ -47,13 +47,13 @@ during a sale or while nobody is around to watch a rollout. **Halt** and
 | ----------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | Uploading   | The runner is sending the build to the store                              | Wait                                                                                 |
 | Processing  | The store is processing the build                                         | Wait. Apple can take up to an hour                                                   |
-| In review   | Apple or Google is reviewing it                                           | Wait. The release page shows how long reviews usually take for the app               |
+| In review   | Apple or Google is reviewing it                                           | Wait                                                                                 |
 | Blocked     | The store refused a request, or has failed for over an hour               | Read the reason on the release, fix it with the store link, then **Check again now** |
 | Approved    | Review passed and the release waits for someone to release it             | **Release now**                                                                      |
-| Rejected    | Review rejected it                                                        | Read Apple's reasons, fix, then **Resubmit with a new build**                        |
-| Rolling out | Out to a share of users                                                   | Watch crash rates, then raise or **Complete**                                        |
-| Paused      | The rollout waits at its current share                                    | **Resume**, or **Halt**                                                              |
-| Halted      | No new users get this version. People who have it keep it                 | **Resume**, **Ship a hotfix**, or **Build the previous version again**               |
+| Rejected    | Review rejected it                                                        | Read Apple's reasons, fix, then run a new build or **Resubmit for review**           |
+| Rolling out | Out to a share of users                                                   | Watch crash rates, then raise or **Release to everyone**                             |
+| Paused      | The rollout waits at its current share                                    | **Resume**, or **Halt rollout**                                                      |
+| Halted      | No new users get this version. People who have it keep it                 | **Resume**, ship a hotfix, or build the previous version again                       |
 | Complete    | Out to everyone on the track                                              | Nothing                                                                              |
 | Failed      | Oore stopped trying. The reason is on the release and in the notification | Fix the reason, then build and release again                                         |
 
@@ -63,7 +63,7 @@ during a sale or while nobody is around to watch a rollout. **Halt** and
 | ---------------------------------------------------------------------- | -------------------------------------------------------------------------- |
 | Google Play is holding the changes until someone sends them for review | Send the changes for review in Play Console, then **Mark sent for review** |
 | Oore's service account is not allowed to release this app              | Give it release access in Play Console under Users and permissions         |
-| No "What's New" text or release notes                                  | Write the version's notes on the build page, then retry the upload         |
+| No "What's New" text or release notes                                  | Write the version's notes, then retry the upload                           |
 | Age rating or content rating questions are unanswered                  | Answer them in App Store Connect or Play Console                           |
 | App Review needs contact details or a demo account                     | Add them to the version in App Store Connect                               |
 | Apple needs to know whether the build uses encryption                  | Answer export compliance in TestFlight                                     |
@@ -74,27 +74,28 @@ during a sale or while nobody is around to watch a rollout. **Halt** and
 
 ## Warnings on Home
 
-| Warning                               | What to do                                                                                                                            |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| A runner is offline                   | Check the Mac is on and awake, then restart the runner (see [the server](#the-server))                                                |
-| A runner is low on disk space         | **Purge cache** on the runner in **Settings > Runners**, or lower how long build files are kept in **Settings > Storage** (Retention) |
-| A certificate or profile expires soon | Replace it in the pipeline's iOS signing or the app's **Signing** library before release builds fail                                  |
-| A TestFlight build expires soon       | Release a newer build to testers                                                                                                      |
-| A build waits with **No runner**      | No online runner has the labels the pipeline asks for. Start that runner, or change the pipeline's labels                             |
-| Needs attention: tester feedback      | Read it on the build's **Summary** tab                                                                                                |
+| Warning                               | What to do                                                                                                                 |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| A runner is offline                   | Check the Mac is on and awake, then restart the runner (see [the server](#the-server))                                     |
+| A runner is low on disk space         | **Purge caches** on the runner in **Settings > Runners**, or lower how long build files are kept in **Settings > Storage** |
+| A certificate or profile expires soon | Replace it under **Signing and stores** on the app's **Settings** tab before release builds fail                           |
+| A TestFlight build expires soon       | Release a newer build to testers                                                                                           |
+| A build stays **Queued**              | No online runner has the labels the pipeline asks for. Start that runner, or change the pipeline's labels                  |
+| Tester feedback on Home               | Open the build it names                                                                                                    |
 
 To get these in Slack or email as well, add a channel in **Settings >
-Notifications** with at least **Build failed**, **Release failed**, **Blocked**,
-**Rejected in review**, **Runner offline** and **Certificate or profile
+Notifications** with at least **Build failed**, **Release failed**, **Release
+blocked**, **Rejected in review**, **Runner offline** and **Signing
 expiring**. See [Notifications](/team/notifications).
 
 ## A build failed
 
-1. Open the build. When Oore recognises the error, the top of the page names
-   the likely cause, the log line and a fix.
-2. Otherwise open **Logs**. The failed step is marked; read its last lines.
+1. Open the build. When Oore recognises the error, **Why it failed** names
+   the likely cause.
+2. Otherwise read the log on the same page. It opens at the failed step;
+   read its last lines.
 3. Decide:
-   - **Re-run** for a network error, a timeout or a download that failed.
+   - **Run again** for a network error, a timeout or a download that failed.
      These pass on a second try.
    - Fix first for signing, versions, code or dependency errors. A re-run
      fails the same way.
@@ -147,14 +148,14 @@ features. See [Choose a release channel](/operate/releases).
 
 ## Credentials
 
-| Credential                                | Where it lives in Oore                                            | How to replace it                                                                                           |
-| ----------------------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| App Store Connect API key                 | **Settings > Secrets and credentials**                            | Create a key in App Store Connect under Users and Access > Integrations, upload it, then remove the old one |
-| Google Play service account               | **Settings > Secrets and credentials**                            | Create a JSON key in Google Cloud, upload it, then delete the old key in Google Cloud                       |
-| iOS distribution certificate and profiles | The pipeline's iOS signing, or the app's **Signing** library      | Upload the new `.p12` and profiles before the old ones expire. Oore reminds 30 and 7 days ahead             |
-| Android keystore                          | The pipeline's Android signing, or the app's **Signing** library  | Never replace an upload key you released with, unless Play Console has reset it                             |
-| Git access (GitHub app, GitLab token)     | **Settings > Sources**                                            | Reconnect, or paste a new token. GitLab warns before a token expires                                        |
-| Build secrets                             | **Settings > Secrets and credentials**, or the pipeline's secrets | Edit the value. The next build uses it                                                                      |
+| Credential                                | Where it lives in Oore                                     | How to replace it                                                                                           |
+| ----------------------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| App Store Connect API key                 | **Settings > Secrets and keys**                            | Create a key in App Store Connect under Users and Access > Integrations, upload it, then remove the old one |
+| Google Play service account               | **Settings > Secrets and keys**                            | Create a JSON key in Google Cloud, upload it, then delete the old key in Google Cloud                       |
+| iOS distribution certificate and profiles | **Signing and stores** on the app's **Settings** tab       | Upload the new `.p12` and profiles before the old ones expire. Oore reminds 30 and 7 days ahead             |
+| Android keystore                          | **Signing and stores** on the app's **Settings** tab       | Never replace an upload key you released with, unless Play Console has reset it                             |
+| Git access (GitHub app, GitLab token)     | **Settings > Sources**                                     | Reconnect, or paste a new token. GitLab warns before a token expires                                        |
+| Build secrets                             | **Settings > Secrets and keys**, or the pipeline's secrets | Edit the value. The next build uses it                                                                      |
 
 Oore never shows a stored key again. Keep the originals in the team's
 password manager.

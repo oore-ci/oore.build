@@ -6,7 +6,7 @@ import type {
   ReleasePolicy,
   UpdateProjectEnvironmentRequest,
 } from '@oore/client/models'
-import { approversSummary, playTrackStagesRollouts } from '@/lib/environments'
+import { approversSummary, playTrackStagesRollouts } from '../rules'
 import { ago } from '../seed'
 import type { DemoEnvironment, DemoPromotion } from '../data/environments'
 import type { DemoRelease } from '../data/releases'

@@ -16,7 +16,7 @@ uses session storage instead.
 
 Each registered backend keeps its own:
 
-- origin and display label
+- origin, shown by its host
 - authenticated user and session expiry
 - cached app, build, runner, and settings data
 
@@ -27,7 +27,7 @@ uses. A session for one backend is never sent to another.
 
 Adding an instance stores the connection immediately. It does not run a
 readiness check first, so an incorrect or unreachable origin can still appear
-in the switcher and fail when the browser tries to use it.
+under **Other Oores** and fail when the browser tries to use it.
 
 The current UI cannot edit a saved backend origin or remove a saved instance.
 Add a corrected connection as a new instance and sign in to that backend

@@ -1,19 +1,19 @@
 .PHONY: \
-	build build-demo build-docs build-release-index build-site build-web build-web-next build-web-next-demo bump-version \
+	build build-demo build-docs build-release-index build-site build-web bump-version \
 	check check-docs-types check-openapi check-rust \
-	clean-dev-state compile-web-release-launchers deployment-header-smoke dev-demo dev-docs dev-fresh-setup dev-site dev-web dev-web-next dev-web-next-demo doctor \
+	clean-dev-state compile-web-release-launchers deployment-header-smoke dev-demo dev-docs dev-fresh-setup dev-site dev-web doctor \
 	deploy-demo deploy-demo-dist deploy-docs deploy-docs-dist \
 	deploy-release-index-dist deploy-site deploy-site-dist deploy-web deploy-web-dist \
 	fix format format-check format-rust format-rust-check \
 	gen-error-codes gen-openapi install-actionlint install-local \
-	lint lint-docs lint-rust lint-rust-full lint-site lint-web lint-web-next \
+	lint lint-docs lint-rust lint-rust-full lint-site lint-web \
 	package-release-assets preview-docs preview-site preview-web \
 	register-runner release-smoke run-daemon run-runner setup-token \
 	rust-target-size clean-rust-debug-dry-run clean-rust-debug \
 	check-client-openapi smoke-install \
-	test-deployment-headers test-docs test-rust test-site test-tools test-web test-web-next \
+	test-deployment-headers test-docs test-rust test-site test-tools test-web \
 	validate validate-ci validate-docs validate-frontend validate-rust \
-	validate-shell validate-web-launcher validate-web-next validate-workflows
+	validate-shell validate-web-launcher validate-workflows
 
 RUNNER_DAEMON_URL ?= http://127.0.0.1:8787
 CARGO_BUILD_JOBS ?= 4
@@ -77,8 +77,10 @@ dev-demo:
 preview-web:
 	cd apps/web && bun run preview
 
+# The build is checked against budget.json: allowed runtime dependencies,
+# first-paint script size, one stylesheet, and no demo code in production.
 build-web:
-	cd apps/web && bun run build
+	cd apps/web && bun run build && bun run check:build
 
 deploy-web: build-web
 	$(WRANGLER) pages deploy apps/web/dist --project-name=$(PAGES_PROJECT_WEB)$(PAGES_BRANCH_FLAG)$(PAGES_COMMIT_HASH_FLAG)$(PAGES_COMMIT_MESSAGE_FLAG) --commit-dirty=true
@@ -87,7 +89,7 @@ deploy-web-dist:
 	$(WRANGLER) pages deploy apps/web/dist --project-name=$(PAGES_PROJECT_WEB)$(PAGES_BRANCH_FLAG)$(PAGES_COMMIT_HASH_FLAG)$(PAGES_COMMIT_MESSAGE_FLAG) --commit-dirty=true
 
 build-demo:
-	cd apps/web && bun run build:demo
+	cd apps/web && bun run build:demo && bun run check:build --demo
 
 deploy-demo: build-demo
 	$(WRANGLER) pages deploy apps/web/dist --project-name=$(PAGES_PROJECT_DEMO)$(PAGES_BRANCH_FLAG)$(PAGES_COMMIT_HASH_FLAG)$(PAGES_COMMIT_MESSAGE_FLAG) --commit-dirty=true
@@ -99,29 +101,7 @@ lint-web:
 	cd apps/web && bun run lint
 
 test-web:
-	cd apps/web && bun test src
-
-# apps/web-next is the Solid rebuild of the web app (issue #1097). It lands in
-# steps beside apps/web and replaces it in the last one.
-dev-web-next:
-	cd apps/web-next && bun run dev
-
-dev-web-next-demo:
-	cd apps/web-next && bun run dev:demo
-
-# The build is checked against budget.json: allowed runtime dependencies,
-# first-paint script size, one stylesheet, and no demo code in production.
-build-web-next:
-	cd apps/web-next && bun run build && bun run check:build
-
-build-web-next-demo:
-	cd apps/web-next && bun run build:demo && bun run check:build --demo
-
-lint-web-next:
-	cd apps/web-next && bun run lint
-
-test-web-next:
-	cd apps/web-next && bun test ./src ./tools
+	cd apps/web && bun test ./src ./tools
 
 # Documentation and public site
 dev-docs:
@@ -287,11 +267,11 @@ fix:
 	bun run format
 	bun run lint:fix
 
-build: build-web build-web-next build-docs build-site
+build: build-web build-docs build-site
 
 check: format-check lint check-rust
 
-lint: lint-web lint-web-next lint-docs lint-site lint-rust
+lint: lint-web lint-docs lint-site lint-rust
 
 install-actionlint:
 	go install github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION)
@@ -321,12 +301,9 @@ check-client-openapi:
 	bun tools/check-client-openapi.ts apps/docs/public/openapi.json
 
 validate-web-launcher: build-web
-	bun test apps/web/tools/oore-web.test.js
 	bash tools/validate-standalone-web.sh
 
-validate-web-next: lint-web-next test-web-next build-web-next
-
-validate-frontend: format-check lint-web test-web check-client-openapi validate-web-launcher validate-web-next
+validate-frontend: format-check lint-web test-web check-client-openapi validate-web-launcher
 
 validate-docs: format-check lint-docs lint-site test-site test-docs check-docs-types build-docs build-site
 

@@ -25,9 +25,9 @@ Access](/operate/access/cloudflare-access) before you add the instance.
 ## Connect the backend
 
 1. Open [ci.oore.build](https://ci.oore.build).
-2. Open the instance switcher and select **Add instance**.
-3. Enter **Label** and the backend's HTTPS **Backend URL**.
-4. Select **Add**.
+2. On **Sign in**, open the page's menu and select **Use another Oore**.
+3. Enter the backend's HTTPS **Address**.
+4. Select **Use**.
 5. Sign in through the backend's configured External Access method.
 
 The entry becomes active immediately; adding it does not probe readiness first.
@@ -35,9 +35,9 @@ Each backend keeps an independent sign-in.
 
 ## Verify the result
 
-Open **Settings > Runners** and confirm the expected backend instance name and
-runner state. Reload the page, select the instance again, and confirm its
-session remains scoped to that backend.
+Open **Settings > Runners** and confirm the expected runners and their
+state. Reload the page and confirm the session remains scoped to that
+backend.
 
 ## Troubleshooting
 

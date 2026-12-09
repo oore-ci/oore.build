@@ -5,7 +5,7 @@ import type {
   CreateNotificationChannelRequest,
   NotificationChannel,
   UpdateNotificationChannelRequest,
-} from '@/lib/notification-channels'
+} from '@oore/client/models'
 import { requireDemoInstancePermission } from '../authorization'
 import { demoState } from '../state'
 

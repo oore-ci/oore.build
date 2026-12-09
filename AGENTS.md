@@ -32,17 +32,11 @@
 ## Frontend
 
 - Use Bun for frontend package and tool commands.
-- Use TanStack Router file-based routing in `apps/web`.
-- Use TanStack Query for server state.
-- Use Zustand for shared client state.
-- Use shadcn with UI SDK primitives (`@ui-sdk/react`, style `ui-sdk-rhea`). Before changing a component, read `apps/web/node_modules/@ui-sdk/react/docs/llms.txt` and the component's page there. `apps/docs` stays on Base UI through Fumadocs.
-- Keep `apps/web/components.json` and `apps/docs/components.json` identical.
-- Use Hugeicons for authored icons.
-- Use the tokens from `apps/web/src/styles.css` for colors.
+- `apps/web` is Solid 2.0 with UI SDK parts (`@ui-sdk/solid`) and Solid Query. Read `DESIGN.md` and `apps/web/README.md` before working there: screens are built only from its closed kit, and a new runtime dependency is a change to `apps/web/budget.json`.
+- Use the tokens from `apps/web/src/kit/kit.css` for colors in the web app.
 - Support light, dark, and system appearance.
-- Read `DESIGN.md` before frontend interface work.
 - Never commit PR screenshots to the repository. Attach them to the pull request instead.
-- `apps/web-next` is the Solid 2.0 rebuild of `apps/web` (issue #1097), landing in steps beside it. Read `apps/web-next/README.md` before working there: screens are built only from its closed kit, and the rules above about React, TanStack Router, Zustand, shadcn, Hugeicons and `DESIGN.md` do not apply to it.
+- `apps/site` uses shadcn with UI SDK primitives (`@ui-sdk/react`, style `ui-sdk-rhea`). `apps/docs` stays on Base UI through Fumadocs.
 - Keep `apps/docs` as an Astro and Fumadocs static site.
 - Keep `apps/site` as a static Vite site.
 

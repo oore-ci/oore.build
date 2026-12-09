@@ -282,7 +282,7 @@ pub(crate) fn check_credentials(
                 None => push_once(
                     &mut outcome.errors,
                     format!(
-                        "{} names environment '{key}', which project {project_id} does not have; add it as a track on the app's Stores tab",
+                        "{} names environment '{key}', which project {project_id} does not have; add it as a track with `oore api create_project_environment`",
                         planned.source
                     ),
                 ),

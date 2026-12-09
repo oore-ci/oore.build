@@ -29,47 +29,33 @@ Developer and QA Viewer need explicit membership. A QA Viewer is always limited 
 ## 1. Change an instance role
 
 1. Open **Settings > Users**.
-2. Open **Actions** for the user.
-3. Select **Change role**.
-4. Choose **Admin**, **Developer**, or **QA Viewer**.
-5. Confirm **Change role**.
+2. Open the menu at the end of the user's row.
+3. Select **Make Admin**, **Make Developer**, or **Make QA viewer**.
 
 Only the Owner can promote someone to Admin or change an existing Admin. You cannot change the Owner role or your own role from this menu.
 
 ## 2. Grant app access
 
-You can add many people at once, either to one app or across several apps.
-
-### Add people to one app
-
 1. Open the app and select its **Settings** tab.
-2. In the **Access** section, select **Add members**.
-3. Pick people from the list, select **Select all eligible**, or paste a list of emails. Emails can be one per line, separated by commas or semicolons, or copied from a mail client (`Name <name@example.com>`). Typing an email and pressing Enter works too.
-4. Choose one **App role** for everyone:
+2. In the **Access** section, select **Add person**.
+3. Pick the **Person**.
+4. Choose their **Role**:
    - **Maintainer** manages the app's settings and members as well as its build work.
    - **Developer** manages pipelines, triggers or cancels builds, and reads or writes artifacts, but cannot manage app settings or membership.
    - **Viewer** reads the app, builds, logs, and artifacts.
-5. Select **Add N people**.
+5. Select **Add**.
 
-A pasted email that has no Oore account yet is shown as **new**. When you are the Owner or an Admin, Oore invites it as a Developer and adds it in the same step. Emails that already belong to the app are listed and skipped. If some additions fail, the dialog stays open with only the failed people selected, so you can retry.
+The web app adds one person at a time. To add many people, or one person to several apps, call [Add project member](/openapi/operations/add_project_member) for each, for example with [`oore api`](/reference/cli/oore-api).
 
-### Give people access to several apps
+Owners and Admins are not listed because they already see every app, and neither are disabled users.
 
-1. Open **Settings > Users**.
-2. Select the people in the table, then select **Give app access**. For one person, open their **Actions** menu and choose **Give app access**.
-3. Pick the apps, or select **Select all**.
-4. Choose the **App role** and select **Add to N apps**.
-
-People who are already members of an app keep their current role there. Owners and Admins are skipped because they already see every app, and disabled users are skipped.
-
-To change an existing membership, open its **Actions** menu and choose another app role. To remove it, select **Remove access** and confirm.
+To change an existing membership, open the person's menu in **Access** and choose another role, such as **Make developer**. To remove it, select **Remove** and confirm.
 
 ## Verify the result
 
-- An instance-role change shows `Role updated for <email>`.
-- New app members appear in the **Access** section with both their instance and app roles, and a toast says how many were added.
-- A project-role change shows `Access updated for <email>`.
-- Removing access shows `<email> removed from this project`, and the user no longer sees that app's builds, logs, or artifacts.
+- An instance-role change shows the person's name and new role, such as `Priya is now Admin`.
+- A new app member appears in the **Access** section with their app role.
+- After a removal, the user no longer sees that app's builds, logs, or artifacts.
 
 The backend remains authoritative. A nonmember receives a privacy-preserving not-found response for the app; a member whose role is too low receives `permission_denied`.
 
@@ -83,7 +69,7 @@ Only the Owner can promote a user to Admin or modify an existing Admin. Sign in 
 
 QA Viewer is intentionally capped at Viewer for every app. Change the person's instance role first if they need broader app access.
 
-### The user does not appear in the member picker
+### The user does not appear under **Person**
 
 The user may already have explicit membership, be disabled, or have implicit access as Owner or Admin. Check **Settings > Users** and the existing app member list.
 

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { demoExportYaml } from '@/demo/pipeline-yaml'
+import { demoExportYaml } from './pipeline-yaml'
 
 test('the demo export quotes YAML 1.1 keywords and writes the rollout', () => {
   const response = demoExportYaml({

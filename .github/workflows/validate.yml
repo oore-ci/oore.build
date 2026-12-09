@@ -45,7 +45,6 @@ jobs:
           filters: |
             frontend:
               - 'apps/web/**'
-              - 'apps/web-next/**'
               - 'apps/docs/public/openapi.json'
               - 'shared/brand/**'
               - 'tools/check-client-openapi.ts'
@@ -58,7 +57,6 @@ jobs:
               - '.github/workflows/validate.yml'
             docs:
               - 'apps/docs/**'
-              - 'apps/web/components.json'
               - 'apps/site/**'
               - 'shared/brand/**'
               - 'shared/media/product/**'
@@ -143,11 +141,8 @@ jobs:
       - name: Check @oore/client against the OpenAPI spec
         run: make check-client-openapi
 
-      - name: Build and validate standalone server
+      - name: Build against the budget and validate standalone server
         run: make validate-web-launcher
-
-      - name: Lint, test and build the new web app against its budget
-        run: make validate-web-next
 
   docs:
     name: Docs

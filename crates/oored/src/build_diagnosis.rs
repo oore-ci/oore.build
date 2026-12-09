@@ -32,7 +32,7 @@ pub struct DiagnosisQuery {
 }
 
 /// Labels for the steps the runner adds around a pipeline's own steps. Keep
-/// in step with `RUNNER_STEP_LABELS` in `apps/web/src/lib/build-steps.ts`.
+/// in step with `RUNNER_LABELS` in `apps/web/src/data/steps.ts`.
 const RUNNER_STEP_LABELS: &[(&str, &str)] = &[
     ("checkout", "Check out code"),
     ("vm-start", "Start VM"),

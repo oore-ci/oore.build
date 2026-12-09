@@ -1121,7 +1121,7 @@ pub(crate) async fn resolve_workflow_binding(
         })?;
         let Some((id, store, approval_required)) = row else {
             return Err(format!(
-                "{scope} publishes {platform} to the environment '{key}', which this app does not have; add it as a track on the app's Stores tab, or fix {}",
+                "{scope} publishes {platform} to the environment '{key}', which this app does not have; add it as a track with `oore api create_project_environment`, or fix {}",
                 planned.source
             ));
         };

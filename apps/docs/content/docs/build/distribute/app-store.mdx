@@ -24,14 +24,17 @@ upload hosts.
 
 ## 1. Export for the App Store
 
-1. Open the pipeline and its **Signing** row.
-2. Under **iOS**, set **Distribution** to **App Store**.
-3. Select **Save changes**.
+1. Open the pipeline. In its **iOS signing** row, select **Change**.
+2. Set **Distribution** to **App Store**.
+3. Select **Save**.
 
-- In API or Hybrid mode, saving discards the stored profiles and syncs App
-  Store distribution profiles from App Store Connect.
-- In Manual mode, upload an App Store distribution profile for each bundle
-  ID. Oore rejects ad hoc or development profiles for this distribution.
+- With **From App Store Connect** as the certificate, saving discards the
+  stored profiles and syncs App Store distribution profiles from App Store
+  Connect.
+- With an identity from the app's signing library, the export follows the
+  identity's profiles. Choose one that holds an App Store distribution
+  profile for each bundle ID. Oore rejects ad hoc or development profiles
+  for this distribution.
 
 Ad hoc and App Store profiles are not interchangeable, which is why changing
 the distribution replaces them. App Store IPAs cannot be installed from Oore.
@@ -39,31 +42,37 @@ Testers install them through TestFlight.
 
 ## 2. Turn on publishing
 
-1. Open the pipeline's **Publishing** row.
-2. Under **App Store Connect**, check that the readiness list shows
-   **App Store distribution** and **App Store Connect API key** as ready.
-3. Turn on **Upload to App Store Connect after each successful build**.
-4. For **Destination**, choose **TestFlight** or **App Store**.
-   - For TestFlight, enter the **TestFlight groups**.
-   - For the App Store, turn on **Submit for review** to submit the version
-     once the build is attached. Then **Phased release** turns on Apple's
-     seven-day phased release, and **Replace an open submission** lets Oore
-     cancel another open App Review submission for the app first. Apple
-     allows one per app; with this off, the release is blocked until you
-     cancel the other one.
-   - **Release after approval** chooses **When approved**, **When I release
-     it** (press **Release now** on the release) or **On a date**, with the
-     date and time.
-5. Optional: under **From the repository**, **Notes from the repository**
-   names a folder with one `<locale>.txt` file, or fastlane's
-   `<locale>/release_notes.txt`, per language. Those files become the notes
-   of the version the build makes. Otherwise **What to Test** and **What's
-   New** come from the version's release notes (see
-   [Release notes](#release-notes)).
-6. Under **Export compliance**, turn on **Uses non-exempt encryption** only if
-   the app uses encryption beyond what iOS provides, such as HTTPS.
-7. Select **Turn on App Store publishing**, or **Save changes** when
-   publishing was already on.
+1. Open the pipeline. In its **App Store** row, select **Change**.
+2. Turn on **Publish**.
+3. For **Send to**, choose **TestFlight** or **App Store**.
+   - For TestFlight, enter the **TestFlight groups**, separated by commas.
+   - For the App Store, turn on **Send for review** to submit the version
+     once the build is attached.
+4. Select **Save**.
+
+The key and bundle ID come from the app's App Store connection: on the app's
+**Settings** tab, select **Connect** in the **App Store** row. Oore checks
+the key with App Store Connect when you save, and the row turns red with
+Apple's reason if it is refused.
+
+The other settings have no fields in the web app yet. Set them through the
+API, below:
+
+- `phased_release` turns on Apple's seven-day phased release.
+- `cancel_previous_submission` lets Oore cancel another open App Review
+  submission for the app first. Apple allows one per app; with this off, the
+  release is blocked until you cancel the other one.
+- `release_type` chooses when an approved version goes live: `after_approval`,
+  `manual` (choose **Release now** on the release) or `scheduled`, with
+  `earliest_release_date`.
+- `release_notes_dir` names a folder with one `<locale>.txt` file, or
+  fastlane's `<locale>/release_notes.txt`, per language. Those files become
+  the notes of the version the build makes. Otherwise "What to Test" and
+  "What's New" come from the version's release notes (see
+  [Release notes](#release-notes)).
+- `uses_non_exempt_encryption` answers export compliance. It is `false`
+  unless you set it; set it to `true` only if the app uses encryption beyond
+  what iOS provides, such as HTTPS.
 
 For automation, set `"export_method": "app_store"` with
 `PUT /v1/pipelines/{pipeline_id}/ios-signing`, then send the publish settings
@@ -79,38 +88,36 @@ with `PUT /v1/pipelines/{pipeline_id}/publish/app-store`:
 ```
 
 For an App Store release, set `"destination": "app_store"`, then
-`submit_for_review`, `phased_release`, `release_type` (`after_approval`,
-`manual` or `scheduled`), `earliest_release_date` and
-`cancel_previous_submission` as needed. `release_notes_dir` and `preflight`
-apply to both destinations. The settings' `release_notes` list is no longer
+`submit_for_review` and the fields above as needed. `release_notes_dir` and
+`preflight` apply to both destinations. The settings' `release_notes` list is no longer
 used for uploads: Oore reads it once to seed the notes of a project's first
 version.
 
 ## Release notes
 
 Release notes belong to the app version, not the pipeline or one build. Every
-build of 2.5.1 sends the notes of 2.5.1: drafted from commits, written on the
-build page, or read from a `CHANGELOG.md` section that `.oore.yaml` names.
+build of 2.5.1 sends the notes of 2.5.1: drafted from commits, written
+through the API, or read from a `CHANGELOG.md` section that `.oore.yaml`
+names.
 TestFlight and the App Store get every language; Apple does not take "What's
 New" on an app's first version. See
 [Release notes and changes](/concepts/release-notes).
 
 ## Ready to submit?
 
-The Run build drawer shows **Ready to submit?** for a pipeline or workflow
-that uploads to a store. The checklist
-lists what Apple or Google would refuse, such as unanswered age rating
-questions, each with a link to the page that fixes it, so it shows before a
-long build. The pipeline's overview shows the same list, and
+Before a long build, check what Apple or Google would refuse, such as
+unanswered age rating questions.
 [`oore pipeline readiness`](/reference/cli/oore-pipeline-readiness) prints
-it.
+the list for a pipeline or workflow that uploads to a store, each line with a
+link to the page that fixes it.
 
 ## TestFlight groups per workflow
 
-To send one workflow's builds to other testers, open the pipeline's
-**Source and triggers** row, select the workflow, and list the groups under
-**TestFlight groups**. They replace the groups the file and the pipeline's
-settings name, for uploads to TestFlight only.
+To send one workflow's builds to other testers, set `testflight_groups` in
+the workflow's settings through the
+[Update workflow settings](/openapi/operations/update_pipeline_workflow_settings)
+operation. They replace the groups the file and the pipeline's settings
+name, for uploads to TestFlight only.
 
 Oore warns on Home two weeks before the newest TestFlight build of a group
 reaches Apple's 90 day limit, and again in its last three days, so testers
@@ -135,8 +142,8 @@ Apple sets the percentages, so raising a step is not available.
 
 ## Store listing from the repository
 
-To keep the description and keywords in Git, set **Store listing from the
-repository** in the pipeline's App Store settings to a directory in
+To keep the description and keywords in Git, set `listing_dir` in the
+pipeline's App Store publish settings, through the API, to a directory in
 fastlane's layout, such as `fastlane/metadata`:
 
 ```text
@@ -147,7 +154,7 @@ fastlane/metadata/
     promotional_text.txt  # at most 170 characters
     marketing_url.txt
     support_url.txt
-    release_notes.txt     # read by "Notes from the repository"
+    release_notes.txt     # read through release_notes_dir
 ```
 
 The runner reads the files when it uploads the build, and Oore sets them on
@@ -159,21 +166,21 @@ uploaded; change them in App Store Connect.
 
 ## Pre-flight
 
-Before the upload, the **Publishing** row and the runner check what Apple
-would otherwise refuse after the upload:
+Before the upload, the runner checks what Apple would otherwise refuse after
+the upload:
 
 - the API key reaches App Store Connect and the app exists for the bundle ID;
 - the age rating and App Review contact details are filled in;
-- no other review submission is open, unless **Replace an open submission**
+- no other review submission is open, unless `cancel_previous_submission`
   is on;
 - the app icon has no transparency;
 - anything Apple refused on an earlier submission of this app, until a later
   submission goes through.
 
-**Pre-flight checks** decides what a failure does. **Automatic** stops the
-upload once the app has had a release in review or live, and only warns
-before that. **Stop the upload** and **Warn only** fix the choice, and
-**Off** skips the checks. The same levels apply to Google Play, where Oore
+`preflight` in the publish settings decides what a failure does. `auto`, the
+default, stops the upload once the app has had a release in review or live,
+and only warns before that. `block` and `warn` fix the choice, and `off`
+skips the checks. The same levels apply to Google Play, where Oore
 validates the edit before committing it. Read the checks from the API with
 `GET /v1/pipelines/{pipeline_id}/publish/readiness`.
 
@@ -182,26 +189,24 @@ validates the edit before committing it. Read the checks from the API with
 A release shows where it is in the store, and what you need to do when the
 store is waiting on you:
 
-| State          | Meaning                                                                                                                                 |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| **Processing** | Apple is processing the upload.                                                                                                         |
-| **Blocked**    | The store refused a step, or the version is ready but nobody submitted it. The release names the reason and links to App Store Connect. |
-| **In review**  | App Review or TestFlight beta review has the version.                                                                                   |
-| **Approved**   | App Review approved it and it waits for its release time, or for **Release now**.                                                       |
-| **Rejected**   | App Review rejected it. Read why in the Resolution Center, fix it, then **Resubmit for review**.                                        |
-| **Rolling**    | Live, with a phased release in progress.                                                                                                |
-| **Complete**   | Live for everyone, or added to the TestFlight groups.                                                                                   |
+| State           | Meaning                                                                                                                                 |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| **Processing**  | Apple is processing the upload.                                                                                                         |
+| **Blocked**     | The store refused a step, or the version is ready but nobody submitted it. The release names the reason and links to App Store Connect. |
+| **In review**   | App Review or TestFlight beta review has the version.                                                                                   |
+| **Approved**    | App Review approved it and it waits for its release time, or for **Release now**.                                                       |
+| **Rejected**    | App Review rejected it. Read why in the Resolution Center, fix it, then **Resubmit for review**.                                        |
+| **Rolling out** | Live, with a phased release in progress.                                                                                                |
+| **Complete**    | Live for everyone, or added to the TestFlight groups.                                                                                   |
 
 A blocked release says what is wrong in one sentence when Oore knows the
 refusal (age rating, "What's New", App Review contact details, export
 compliance, App Privacy, agreements, screenshots, a build number already
-used), with a button to the App Store Connect page that fixes it. The
-store's own text is under **Details from the store**. A release in review
-says how long reviews usually take for the app, from its last five reviews.
+used), and its **Store** link opens App Store Connect. The store's own text
+is listed under **App Store Connect** on the release.
 
 A rejected release shows the reviewer's message and the guidelines it
-names, with **Reply in App Store Connect** and **Resubmit with a new build**,
-which opens Run build for the same pipeline, branch and workflow.
+names. Reply through its **Store** link, or run a new build to resubmit.
 
 A store refusal blocks the release at once and notifies once per reason
 (`release_blocked`). A network or server error blocks it only after an hour
@@ -213,24 +218,19 @@ The release menu offers what the store allows next: **Release now**,
 Releases Oore was already following are read again with these states, and the
 release history notes the first change. Failed releases stay failed.
 
-When the same version waits as **Approved** in both stores, the app's
-**Releases** tab offers **Release both** under **Versions**, which releases
-each one now.
-
 ## Releases made outside Oore
 
-Every 15 minutes, and when you select **Check stores** on Home, Oore reads
-the App Store versions and Google Play tracks of every app a pipeline
-publishes. A release it did not make shows on Home and the Releases page
-marked **Found in store**, with no build, and on its own release page with
-when Oore found it and its version code. Oore follows it like its own, but
+Every 15 minutes, Oore reads the App Store versions and Google Play tracks
+of every app a pipeline publishes. A release it did not make shows on the
+app's **Releases** tab with no build, and its own page has when Oore found
+it. Oore follows it like its own, but
 never schedules rollout steps for a Play release it found; **Manage rollout
-with Oore** on the release attaches a schedule.
+with Oore** in the release's menu attaches a schedule.
 
 ## Verify the result
 
 - The build shows a succeeded **Upload to App Store Connect** step (`publish-app-store`).
-- The build's **Release** tab shows the release moving through
+- The build's **Released** section links the release, which moves through
   **Processing** to **Complete** for internal TestFlight groups, or to
   **In review** for external groups and App Store submissions.
 - App Store Connect shows the build in the TestFlight groups, or attached to
@@ -261,16 +261,17 @@ workflows:
   identity with App Store profiles; an ad hoc one refuses the build with
   `invalid_signing`.
 - `publish.app_store` sets the destination, groups, `submit_for_review` and
-  `phased_release`, in place of the **Publishing** row's.
-- The upload uses the app's App Store Connect connection under **Stores**.
+  `phased_release`, in place of the **App Store** row's.
+- The upload uses the app's App Store connection, on the app's **Settings**
+  tab.
   With a workflow identity that holds App Store profiles, it needs no App
   Store settings on the pipeline, and the pipeline's own iOS signing can stay
   ad hoc for other workflows. When App Store Connect publishing is on as in
   [step 2](#2-turn-on-publishing), release notes and the export compliance
-  answer come from the **Publishing** row.
-- To stop one workflow's uploads without a commit, open the pipeline's
-  **Source and triggers** row, select **Settings** on the workflow, and turn
-  **Publishing** off. **iOS signing** there can pick another identity.
+  answer come from the pipeline's App Store publish settings.
+- To stop one workflow's uploads without a commit, set `publish_enabled` to
+  `false` in the workflow's settings through the API. `ios_identity_id`
+  there picks another identity.
 
 `oore pipeline validate --project "$PROJECT_ID"` checks the identity names
 before you push, and `oore pipeline plan` prints each workflow's identity,
@@ -304,7 +305,7 @@ Create the app in App Store Connect with the same bundle ID, then rebuild.
 Each upload needs a higher build number than the last one for that version.
 Bump the number after `+` in `pubspec.yaml`'s `version` in a commit, then
 run a new build. If the pipeline passes `--build-number=$OORE_VERSION_CODE`,
-raise **Build number offset** instead.
+raise `build_number_offset` instead.
 
 **"What's New" is not set**
 

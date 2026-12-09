@@ -21,10 +21,13 @@ You need the Owner, Admin or Developer role. QA Viewers cannot create tokens.
    `claude-code on Dana's laptop`.
 3. Choose a **Role**. Pick the lowest role that can do the job. You cannot
    give a token a higher role than your own.
-4. Choose an **Expiry**. 90 days is suggested. No expiry has to be chosen on
-   purpose, and a token that never expires is easy to forget.
-5. Select **Create token** and copy the token. Oore shows it once and keeps
-   only a hash, so a lost token cannot be shown again: create a new one.
+4. Choose when it **Expires**. 90 days is suggested. No expiry has to be
+   chosen on purpose, and a token that never expires is easy to forget.
+5. Under **Can**, tick what the token may do, and under **Only these apps**
+   the apps it is limited to.
+6. Select **Create** and copy the token, then select **Done**. Oore shows it
+   once and keeps only a hash, so a lost token cannot be shown again: create
+   a new one.
 
 From a terminal, `oore token create --name release-bot --role developer`
 does the same and prints the token once.
@@ -93,9 +96,9 @@ A token you make acts as you. If you leave or lose access, every job that uses i
 
 A service account has a name, a role and app access like a person, but it cannot sign in and has no email or password.
 
-1. In **Settings > Users**, choose **New service account**. Give it a name, such as `deploy-bot`, and a role. Owners and admins can do this; only the owner can make an admin.
-2. Use **Give app access** on its row to add it to the apps it works on.
-3. Choose **Create token** on its row, or pick it under **Acts as** when you create a token.
+1. In **Settings > Users**, select **Add service account**. Give it a name, such as `deploy-bot`, and a role. Owners and admins can do this; only the owner can make an admin.
+2. Add it to the apps it works on: on each app's **Settings** tab, select **Add person** under **Access**.
+3. In **Settings > API tokens**, select **Create token** and pick the account under **Acts as**.
 
 The token acts as the service account. It can do no more than the account's role and apps, its own abilities and apps, and your own rights. The audit log names the account, with a robot icon, rather than a person.
 
@@ -110,7 +113,7 @@ it. Use it for an agent you want to prepare a rollout or a promotion, but
 not ship one on its own.
 
 In the create dialog, or when you approve a sign-in from another device, turn
-on **Ask a person first** next to an ability. From
+on the ability under **Asks first**. From
 a terminal, add `--ask-first`, such as
 `oore token create --name release-agent --ask-first release_manage`. The
 API field is `approval_abilities`. Any ability but `read` can ask first;
@@ -119,8 +122,8 @@ reading never waits.
 A call that needs a gated ability does not run. It answers `202` with an
 approval request: its `id`, what was asked, which token asked, and a `url`
 to the page where a person decides. Oore sends the **Agent waiting for
-approval** notification to your channels and to people with browser
-notifications on.
+approval** notification to your channels, and the request shows under
+**Needs you** on **Home**.
 
 - **Approvals**, in the sidebar, lists waiting requests first. A person who could
   make the call themselves approves or denies it. On approval the call runs
@@ -151,9 +154,10 @@ same way, and the API returns `token_id` and `token_name` on audit entries and
 
 ## Revoke a token
 
-Open **Settings > API tokens**, open the token's actions and select
-**Revoke token**. The token stops working at once. Expired and revoked tokens
-stay in the list so the record of what they did keeps its name.
+Open **Settings > API tokens**, open the token's menu and select
+**Revoke**. The token stops working at once. Expired and revoked tokens
+stay in the list, under **Ended**, so the record of what they did keeps its
+name.
 
 Revoke a token as soon as you think it leaked, then create a new one.
 

@@ -18,22 +18,20 @@ requests.
 - An HTTPS Artifact delivery URL or External Access public URL.
 - A browser on the iPhone. Safari, Chrome, Firefox and Edge all work.
 
-## 1. Open the install page
+## 1. Open the build on the iPhone
 
-1. Open the completed build.
-2. Under **Artifacts**, select **Install** for the IPA.
-3. On the install page, select **Copy link** and open that link on the registered
-   iPhone.
+1. On the registered iPhone, sign in to Oore and open the completed build.
+2. To move from a computer to the iPhone, copy the build page's address, or
+   choose **Copy link** in the build's menu, and open it on the iPhone.
 
-The copied build-page URL requires Oore sign-in and app access. Selecting
-**Install** on that page creates the bearer capability for the manifest and
-IPA. The capability lasts up to one hour and ends sooner when the artifact
-expires. Do not forward its resulting delivery URL outside the intended test
-group.
+The build page requires Oore sign-in and app access. Selecting **Install**
+on it creates the bearer capability for the manifest and IPA. The capability
+lasts up to one hour and ends sooner when the artifact expires. Do not
+forward its resulting delivery URL outside the intended test group.
 
 ## 2. Install on the iPhone
 
-1. Select **Install**.
+1. Under **Files**, select **Install** for the IPA.
 2. Confirm the iOS installation prompt.
 3. Wait for the app icon to finish installing.
 4. Enable Developer Mode if iOS asks, then open the app.
@@ -50,11 +48,10 @@ the registered iPhone.
 **Nothing happens after Install in an in-app browser**
 
 Browsers embedded in other apps, such as Gmail or Facebook, can drop the
-`itms-services` link that starts the install. The page shows an in-app browser
-hint when it detects one. Copy the link and open it in Safari or Chrome on the
-same iPhone.
+`itms-services` link that starts the install. Open the build's address in
+Safari or Chrome on the same iPhone.
 
-**The artifact says Not install-ready**
+**The IPA shows Download instead of Install**
 
 Rebuild it with the current runner after confirming the `ad-hoc` or
 `release-testing` export method and complete app metadata. Older IPAs remain

@@ -23,20 +23,17 @@ signing path.
 
 ## 1. Add the identity to the signing library
 
-Open the app, then its **Settings** tab. Under **Signing**, select
-**Add identity**, choose **iOS distribution**, upload the `.p12` with its
+Open the app, then its **Settings** tab. Under **Signing and stores**, select
+**Add signing**, choose **iOS certificate**, upload the `.p12` with its
 password, and add one `.mobileprovision` per bundle. Ad hoc profiles make an
 ad hoc identity; App Store profiles make one for TestFlight and the App Store.
 The profiles set the Team ID and bundle IDs.
 
 ## 2. Pick it on the pipeline
 
-1. Open the pipeline, then its **Signing** row, and find **iOS**.
-2. Turn on **Enable iOS signing**.
-3. For **Signs with**, keep **Signing identity from the library**.
-4. Pick the identity under **Signing identity**. **New certificate…** in the
-   same list adds one without leaving the page.
-5. Select **Save changes**.
+1. Open the pipeline. In its **iOS signing** row, select **Change**.
+2. For **Certificate**, pick the identity.
+3. Select **Save**.
 
 Certificates and profiles saved on a pipeline before the signing library
 existed were moved into it automatically, named after the pipeline (such as

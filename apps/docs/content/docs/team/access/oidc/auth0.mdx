@@ -38,22 +38,22 @@ Use a public client only when you do not want Auth0 to issue a usable client sec
 2. Set **Token Endpoint Authentication Method** to **None**.
 3. Save the Auth0 application.
 4. Leave **Client secret** blank in Oore.
-5. Select **Use an Auth0 public client without a secret** in Oore.
+5. Turn on **Public client, no secret** in Oore.
 
 Oore uses the Authorization Code flow with PKCE for both paths. The public path sends no client secret during token exchange.
 
 ## 3. Save Auth0 in Oore
 
-In Oore's **Setup OIDC** step, select **Auth0** under **Identity provider**, then enter:
+In Oore's setup, under **Identity provider**, choose **Auth0** for **Provider**, then enter:
 
-| Oore field        | Confidential client             | Public client                     |
-| ----------------- | ------------------------------- | --------------------------------- |
-| **Issuer URL**    | `https://<your-auth0-domain>/`  | `https://<your-auth0-domain>/`    |
-| **Client ID**     | The application's client ID     | The application's client ID       |
-| **Client secret** | The application's client secret | Leave blank                       |
-| Public checkbox   | Leave clear                     | Select the public-client checkbox |
+| Oore field                   | Confidential client             | Public client                  |
+| ---------------------------- | ------------------------------- | ------------------------------ |
+| **Issuer**                   | `https://<your-auth0-domain>/`  | `https://<your-auth0-domain>/` |
+| **Client ID**                | The application's client ID     | The application's client ID    |
+| **Client secret**            | The application's client secret | Leave blank                    |
+| **Public client, no secret** | Leave off                       | Turn on                        |
 
-Keep the trailing slash in the Auth0 issuer and select **Configure OIDC**.
+Keep the trailing slash in the Auth0 issuer and select **Continue**.
 
 Use the exact domain shown by Auth0, including a custom domain when that is the issuer your tenant exposes.
 

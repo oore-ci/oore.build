@@ -19,8 +19,7 @@ compiled or signed again.
 ## 1. Open the build
 
 Open the build whose upload failed. When an upload can be retried, the build
-page shows **Retry Google Play upload** or **Retry App Store upload** next to
-**Re-run**.
+page's menu has **Retry Google Play upload** or **Retry App Store upload**.
 
 ## 2. Retry the upload
 
@@ -39,12 +38,12 @@ store permission or a setting first, then retry.
 ## Verify the result
 
 The new build shows `succeeded` and links back to the original build. Its
-**Release** tab shows the store release it created.
+**Released** section lists the store release it created.
 
 ## Limits
 
 - Only store uploads can run on their own. Every other step depends on the
-  build's workspace, which is deleted when the build ends, so use **Re-run** to
+  build's workspace, which is deleted when the build ends, so use **Run again** to
   build again.
 - An upload that already succeeded is not offered again; stores reject a
   version code or build number they already have.
@@ -61,7 +60,7 @@ The HTTP contract is available in
 **The retry action is missing**
 
 The upload already succeeded, the artifact expired, or publishing for that
-store is off. Run a new build with **Re-run**.
+store is off. Run a new build with **Run again**.
 
 **The retry fails with the same error**
 

@@ -58,15 +58,13 @@ no restart. Run `oore doctor` on the Runner Mac to confirm that it finds Tart.
 
 ## 2. Turn on VM isolation
 
-On the pipeline page:
-
-1. Open the pipeline and its **Build** row.
-2. Under **Runner**, set **Isolation** to
-   **In a fresh macOS VM for the pipeline's Flutter version**.
-3. Select **Save changes**.
+For a pipeline that builds from its own settings, set `isolation` to `vm` in
+its `execution_config` through the
+[Update pipeline](/openapi/operations/update_pipeline) operation; the web
+app has no field for it yet.
 
 If the repository has a `.oore.yaml`, set `isolation` there instead. The file
-wins over the editor when it exists:
+wins over the pipeline's settings when it exists:
 
 ```yaml
 version: 1

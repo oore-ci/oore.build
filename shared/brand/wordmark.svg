@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 396 104" role="img" aria-labelledby="title description">
+  <title id="title">Oore</title>
+  <desc id="description">The word oore. The first o is an open ring and the second is a solid disc.</desc>
+  <circle cx="50" cy="50" r="40" fill="none" stroke="#171717" stroke-width="20" /><circle cx="164" cy="50" r="50" fill="#171717" /><rect x="228" width="20" height="100" fill="#171717" /><path d="M238 52A40 40 0 0 1 278 10" fill="none" stroke="#171717" stroke-width="20" /><path d="M302 50H382A40 40 0 1 0 372.6 75.7" fill="none" stroke="#171717" stroke-width="20" stroke-linejoin="round" />
+</svg>

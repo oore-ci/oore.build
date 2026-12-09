@@ -20,16 +20,17 @@ first release.
 
 ## Rehearse
 
-1. Open the app's **Releases** tab and choose **Rehearse a release**.
-2. Pick the pipeline, the branch or commit and the workflow, as for a real
-   release. The rehearsal checks the version's release notes too.
-3. Choose **Rehearse**.
+Rehearsals start from the CLI or the API; the web app has no button for one
+yet. Add `--rehearsal` to
+[`oore build run`](/reference/cli/oore-build-run), with the pipeline, the
+branch or commit and the workflow as for a real release. The rehearsal
+checks the version's release notes too.
 
-The build page says **Rehearsal · nothing submitted** beside its status, and
-notifications add "(rehearsal, nothing submitted)" to the pipeline name.
+```bash
+oore build run --pipeline <PIPELINE> --branch main --workflow release --rehearsal --wait
+```
 
-From the CLI, add `--rehearsal` to
-[`oore build run`](/reference/cli/oore-build-run).
+Notifications add "(rehearsal, nothing submitted)" to the pipeline name.
 
 ## What it checks
 
@@ -45,8 +46,8 @@ release notes and the listing, then runs Apple's own validation
 reports problems such as a build number that is already used, a missing
 entitlement or an invalid icon.
 
-Oore also adds the pipeline's store readiness checks, the same ones shown on
-the pipeline's **Publishing** row.
+Oore also adds the pipeline's store readiness checks, the same ones
+[`oore pipeline readiness`](/reference/cli/oore-pipeline-readiness) prints.
 
 For the App Store, Oore also checks when the pipeline's distribution
 certificate and provisioning profiles run out: an expired file blocks, and one
@@ -55,28 +56,29 @@ would fail to sign.
 
 ## Read the result
 
-When the rehearsal finishes, the build page shows one of these:
+When the rehearsal finishes, read its findings with the
+[Get build rehearsal](/openapi/operations/get_build_rehearsal) operation:
 
-- **Ready to release**: every store would take it. Choose **Release to
-  Google Play** (or **App Store Connect**, or both) to upload the exact
-  signed files the rehearsal checked. Nothing is built again. If the
-  rehearsal's files were already removed, the button reads **Release this
-  commit** and runs a new release with the same pipeline, workflow and
-  commit.
-- **Fix N things before you release**: each item says what the store refused,
+```bash
+oore api get_build_rehearsal -p build_id=<BUILD_ID>
+```
+
+- **Every store would take it**: release the exact signed files the
+  rehearsal checked with
+  `oore build retry-step <build> --step publish-play` (or
+  `publish-app-store`). Nothing is built again. If the rehearsal's files
+  were already removed, run a new release with the same pipeline, workflow
+  and commit.
+- **A store refused something**: each finding says what the store refused,
   with a link to the page in Play Console or App Store Connect that fixes it.
-  Fix them, then choose **Re-run** on the build to rehearse again.
+  Fix them, then select **Run again** on the build to rehearse again.
 - **The rehearsal did not finish**: the build or a store check failed before
   the stores answered. The build log shows why.
 
 A rehearsal checks both stores before it fails, so one run lists every fix.
 When one store passes and the other does not, you can still release to the
-store that passed with **Release to Google Play only** (or **App Store Connect
-only**), then rehearse the other again after the fix.
-
-From the CLI, release a rehearsal with
-`oore build retry-step <build> --step publish-play` (or `publish-app-store`).
-Only stores whose rehearsal check passed are accepted.
+store that passed, then rehearse the other again after the fix. Only stores
+whose rehearsal check passed are accepted.
 
 ## Good to know
 
@@ -85,4 +87,3 @@ Only stores whose rehearsal check passed are accepted.
   checked was free. A new release of the commit gets a higher one.
 - A release freeze and the pipeline's approval rule apply to releasing a
   rehearsal, as to any release.
-- The findings are also at `GET /v1/builds/{build_id}/rehearsal`.

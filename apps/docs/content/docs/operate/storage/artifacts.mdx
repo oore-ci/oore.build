@@ -21,13 +21,13 @@ or backup.
 ## Configure storage
 
 1. Open **Settings > Storage**.
-2. Under **Provider**, choose **Local filesystem** or
-   **Object storage (S3-compatible)**.
-3. For local storage, enter an absolute **Local base directory** only when you
-   need to override the managed default.
-4. For object storage, choose **Service** and enter **Bucket**, **Region**,
-   **Endpoint (optional)** for AWS S3 or **Endpoint (required)** for the other
-   services, **Access key ID**, and **Secret access key**.
+2. For **Keep files in**, choose **Folder on this machine**, **S3** or
+   **Cloudflare R2**.
+3. For a folder, enter an absolute path in **Folder** only when you need to
+   override the managed default.
+4. For S3 or R2, enter **Bucket**, **Region**, **Endpoint** (optional for
+   AWS S3, required for the others), **Access key ID**, and **Secret access
+   key**.
 5. Select **Save**.
 
 Cloudflare R2 uses its S3-compatible endpoint and region `auto`. There is no

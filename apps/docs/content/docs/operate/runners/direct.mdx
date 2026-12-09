@@ -66,16 +66,14 @@ Install only the tools that this Runner needs:
 Missing build tools do not block Runner setup. The Runner checks its tools
 when it starts and every 15 minutes, as `oore doctor --all` would: Git,
 Flutter, a JDK and the Android SDK, Xcode and its first launch, and
-CocoaPods. **Settings > Runners** shows what each Runner can build under
-**Can build**. Select a platform it cannot build to see each missing tool
-with the command that fixes it. Home shows the same for a new instance, and
-adding an app shows it beside each proposed pipeline.
+CocoaPods. Open a Runner in **Settings > Runners**: **Build tools** lists
+each missing tool with the command that fixes it.
 
 ## Verify the result
 
 Open **Settings > Runners**. Make sure that the new Runner is online.
 
-Turn on **Accept builds from approved repositories**. Then run a small build from an approved repository.
+In **Settings > General**, make sure that **Pause builds on this Mac** is off. Then run a small build from an approved repository.
 
 Make sure that the new Runner claims the build.
 
@@ -85,7 +83,7 @@ If registration fails, make sure that the control plane is ready and reachable t
 
 Create a current Owner or Admin token under **Settings > API tokens**. Then run `oore setup` again.
 
-If work remains queued, inspect the Runner state in the UI. Make sure that **Accept builds from approved repositories** is on.
+If work remains queued, inspect the Runner state in the UI. Make sure that **Pause builds on this Mac** is off in **Settings > General**.
 
 ## Next step
 

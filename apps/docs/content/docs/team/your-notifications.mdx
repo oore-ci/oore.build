@@ -1,38 +1,29 @@
 ---
-title: 'Your inbox and notifications'
-description: 'Pin apps, see approvals and your failed builds in your inbox, and choose browser, email and weekly digest notifications for yourself.'
+title: 'Your notifications'
+description: 'Follow apps, see what needs you on Home, and choose email and weekly digest notifications for yourself.'
 status: implemented
 ---
 
-Team channels under **Settings > Notifications** post for everyone. Each person also has their own inbox and settings, which change nothing for anyone else.
+Team channels under **Settings > Notifications** post for everyone. Each person also has their own settings, which change nothing for anyone else.
 
-## Pin your apps
+## Follow your apps
 
-Select the star next to an app on **Apps**. Pinned apps sort first and their release changes reach your inbox.
+Open an app and select **Follow** in its menu. Release changes of the apps you follow can reach you by email.
 
-## Your inbox
+## What needs you
 
-The bell at the top of every page lists, for the last seven days:
-
-- Builds waiting for your approval, in apps where you are a maintainer
-- Builds you started (from Oore, the CLI or the API) that failed
-- Release changes of apps you pinned: in review, approved, rejected, refused by the store, rolling out, paused, halted, live or failed
-
-Opening the bell marks everything as seen in that browser. Instance-wide problems stay under **Needs attention** on Home; the bell links there.
+**Home** opens on **Needs you**: builds waiting for your approval in apps where you are a maintainer, releases that need a decision, and what is wrong with this Oore, each with the page that fixes it. The dot beside **Home** in the sidebar shows that something waits.
 
 ## Choose what reaches you
 
-Open **Notification settings** from the bell, the user menu or quick open. Under **What reaches you**, choose whether builds you start notify you always, only when they fail, or never, and whether approvals and releases of pinned apps do.
+Select your name at the bottom of the sidebar. Under **Tell me about**, choose whether **Builds I start** notify you when they finish, only when they fail, or never, and whether **Builds waiting for my approval** and **Releases of apps I follow** do.
 
-Under **How it reaches you**:
-
-- **Browser notifications** show while Oore is open in a tab you are not looking at. Your browser asks for permission the first time.
-- **Email** goes to the address you sign in with, through the first enabled email channel under **Settings > Notifications**. Without one, the switch is off and admins get a link to add one.
+Under **By email**, **Each of these** sends an email for each one. Email goes to the address you sign in with, through the first enabled email channel under **Settings > Notifications**. Without one, no email is sent.
 
 ## Weekly digest
 
-Turn on **Email me a weekly digest** for a Monday morning (UTC) email with each app's builds, success rate, slowest pipeline and releases, plus signing that expires within 30 days. It covers the apps you pinned, or every app you can see if you pin none. **Email it to me now** sends this week's so far.
+Turn on **A summary every Monday** for a Monday morning (UTC) email with each app's builds, success rate, slowest pipeline and releases, plus signing that expires within 30 days. It covers the apps you follow, or every app you can see if you follow none.
 
 ## Your builds
 
-On **Builds**, open **Filters** and pick **Me** under the person filter to list only the builds you started.
+On **Builds**, select **Mine** to list only the builds you started.

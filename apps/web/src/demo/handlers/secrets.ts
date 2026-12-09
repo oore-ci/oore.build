@@ -2,11 +2,11 @@ import { HttpResponse, delay, http } from 'msw'
 import * as z from 'zod'
 
 import type {
-  GooglePlayCredentialsTest,
+  GooglePlayCredentialsTestResponse as GooglePlayCredentialsTest,
   GooglePlayPublishConfig,
-  GooglePlayPublishResponse,
-} from '@/hooks/use-pipeline-publish'
-import type { SecretSummary } from '@/hooks/use-secrets'
+  PipelineGooglePlayPublishResponse as GooglePlayPublishResponse,
+  SecretSummary,
+} from '@oore/client/models'
 import {
   requireDemoInstancePermission,
   requireDemoProjectPermission,

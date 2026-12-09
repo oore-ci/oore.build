@@ -1,10 +1,10 @@
 ---
-title: 'Configure a pipeline in the UI'
+title: 'Add a pipeline in the UI'
 status: implemented
-description: 'Create a pipeline from a template in Oore when the repository has no workflow file.'
+description: 'Add a pipeline from a starter in Oore when the repository has no workflow file.'
 ---
 
-Create a pipeline in the Oore web UI when the repository has no Oore workflow
+Add a pipeline in the Oore web UI when the repository has no Oore workflow
 file. The settings stay in Oore. Oore does not add or change any file in the
 repository.
 
@@ -16,73 +16,77 @@ explains what happens if you add a `.oore.yaml` later.
 - An app linked to a repository. See [Create an app](/build/projects/create).
 - App developer, maintainer, instance admin, or instance owner access.
 
-## 1. Open pipeline setup
+## 1. Open Add pipeline
 
-Open the app's **Pipelines** tab. Select **Set up a build** for the first
-pipeline, or **Add pipeline** when the app already has one.
+Open the app and select **Add pipeline**. While the app has pipelines, the
+action is in the app's menu.
 
-If Oore finds a valid `.oore.yaml` or `.oore.yml` on the default branch, it
-offers that workflow instead. Select **Set up manually** only when the
-pipeline should ignore the repository file.
+**Builds** lists what the pipeline can build from. If Oore finds a valid
+`.oore.yaml` or `.oore.yml` on the default branch, the file is listed first.
+Pick a starter only when the pipeline should not build from the repository
+file.
 
-## 2. Pick a template
+## 2. Pick a starter
 
-Under **Start from**, select the closest template:
+For a Flutter app, **Builds** offers a starter for each platform folder the
+repository has:
 
-| Template             | What it sets up                                                   |
+| Starter              | What it sets up                                                   |
 | -------------------- | ----------------------------------------------------------------- |
 | **Android test app** | A debug APK with `flutter build apk --debug`. No signing needed   |
-| **Release Android**  | A release Android build with release signing turned on            |
-| **iOS + Android**    | Both mobile platforms. Add signing before you run it              |
-| **All platforms**    | Android, iOS, and macOS                                           |
-| **Custom**           | Android only, with no template commands. Change anything you need |
+| **iOS test app**     | An iOS build that keeps the `.ipa`. Add signing before you run it |
+| **macOS app**        | A release macOS build that keeps the `.app`                       |
 
-## 3. Review the settings
+Change **Name** if the pipeline should be called something else.
 
-Every setting has a default that builds a standard Flutter app. Change only
-what your app needs:
+## 3. Add the pipeline
 
-- **Basics** for the pipeline name, platforms, Flutter version, and build
-  number offset.
-- **Build** for commands before and after the platform build, per-platform
-  arguments and overrides, environment variables, artifact patterns, and the
-  runner.
-- **Signing** for Android keystores and iOS certificates or API keys.
-- **Triggers** for source events, branch and path filters, schedules, limits,
-  and approvals.
+Select **Add and run build**. Oore adds the pipeline, starts its first build,
+and opens the build page. A starter that needs signing first is added with
+**Add pipeline** instead, and Oore opens the pipeline.
 
-**What will run** shows the exact steps the runner
-will run with these settings.
+## 4. Change what it builds
+
+A pipeline from a starter builds from settings Oore keeps. Open the pipeline
+to change them:
+
+- **Builds** > **Change** for the build command of each platform and the
+  **Files** each build keeps, as patterns separated by commas.
+- **iOS signing** and **Android signing** > **Change** for the certificate
+  or keystore, from the app's signing library.
+- **App Store** and **Google Play** > **Change** for store uploads.
+- **Edit** in the pipeline's menu for its name, the events and branches that
+  start it, and the minutes after which a build stops.
+
+Everything else, such as commands before and after the build, variables, the
+Flutter version, schedules, and runner labels, is set in a pipeline file. See
+[Move a pipeline into `.oore.yaml`](/build/pipelines/oore-yaml). The same
+settings can be changed over the API, as listed in
+[Pipeline settings](/reference/config/pipeline-settings).
 
 An app that points at a repository on the Oore Mac has no source to send
 push or pull request events. Its builds start from the UI, the API, or a
 schedule.
 
-## 4. Create the pipeline
-
-Select **Create pipeline**.
-
 ## Check the result
 
-Oore shows `Pipeline created` and opens **Run build** with the new pipeline
-selected. Run a build and check that it ends as **Succeeded** with the
-artifacts you expect.
+The build ends as **Succeeded** with the files you expect under **Files**.
 
 ## Troubleshooting
 
 **Oore uses the repository file instead of these settings**
 
-A pipeline whose **Pipeline file** is
-**Use .oore.yaml (or .oore.yml) if the repository has one** uses the file whenever it
-exists at the commit being built. Remove the file, or have this pipeline read
-a different path with **Use a file at another path**.
+A pipeline uses its file whenever the file exists at the commit being built.
+The pipeline's **Builds** row says until when its own settings apply, such as
+**Android, until .oore.yaml is on main**. Remove the file, or have this
+pipeline read a different path: select **Edit** and change **File**.
 
 **Oore reports that the repository workflow is invalid**
 
 Fix the file. Oore never falls back to the UI settings when the selected file
 exists but is invalid.
 
-**Trigger events are unavailable**
+**Pushes do not start builds**
 
 Pipelines for a repository on the Oore Mac start from the UI, the API, or a
 schedule. Connect [GitHub](/build/sources/github) or [GitLab](/build/sources/gitlab) to

@@ -7,7 +7,7 @@ import type {
   SigningIdentityPipelineUse,
   SigningIdentityProfile,
 } from '@oore/client/models'
-import { SIGNING_IDENTITY_NAME } from '@/lib/signing-identities'
+import { SIGNING_IDENTITY_NAME } from '../rules'
 import { requireDemoProjectPermission } from '../authorization'
 import { getDemoPersonaFromRequest, getDemoProjectRole } from '../personas'
 import { ago } from '../seed'

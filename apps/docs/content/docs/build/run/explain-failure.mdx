@@ -25,18 +25,22 @@ instance owner turns them on and adds a provider.
 ## 1. Turn on AI explanations
 
 1. Open **Settings > General**.
-2. Under AI explanations, choose a provider:
+2. Under **AI explanations**, turn on **Explain failed builds**.
+3. For **Provider**, choose one:
    - **Anthropic** calls the Claude API. The default model is
-     `claude-opus-5-5`. You can also pick `claude-sonnet-5-5` or
-     `claude-haiku-5-5`, which are faster and cost less.
-   - **OpenAI-compatible** calls any `/chat/completions` endpoint. Enter its
-     address with the version path, such as `https://api.openai.com/v1`,
-     `https://openrouter.ai/api/v1`, or `http://localhost:11434/v1` for
-     Ollama, and the model name.
-3. Enter the API key. A local server such as Ollama may not need one.
-4. Turn the setting on and save.
-5. Select **Test**. Oore makes one short call and shows the model that
-   answered, or the provider's error.
+     `claude-opus-5-5`. You can also enter `claude-sonnet-5-5` or
+     `claude-haiku-5-5` in **Model**, which are faster and cost less.
+   - **OpenAI compatible** calls any `/chat/completions` endpoint. Enter its
+     address with the version path in **Base URL**, such as
+     `https://api.openai.com/v1`, `https://openrouter.ai/api/v1`, or
+     `http://localhost:11434/v1` for Ollama, and the model name in **Model**.
+4. Enter the **API key**. A local server such as Ollama may not need one.
+5. Select **Save**.
+
+To check the key without waiting for a failed build, an owner makes one
+short call with the
+[Test AI settings](/openapi/operations/test_ai_settings) operation. It
+returns the model that answered, or the provider's error.
 
 Oore stores the key encrypted and never returns it. The settings show only its
 last four characters. If you change the provider or the address, Oore drops
@@ -51,8 +55,8 @@ log records each change.
 
 ## 2. Explain a build
 
-Open a failed or timed-out build and select **Explain**. The model usually
-answers within a minute. The explanation shows:
+Open a failed or timed-out build and choose **Explain with AI** in its menu.
+The model usually answers within a minute. The explanation has:
 
 - A one-sentence summary of what broke.
 - The cause, in a few sentences.
@@ -61,6 +65,9 @@ answers within a minute. The explanation shows:
   `flaky`, or `unknown`.
 - How confident the model is: `high`, `medium`, or `low`.
 - Up to five log lines it based the answer on, copied from the log.
+
+The build page shows the summary, the cause and the steps under **Why it
+failed**. The rest is in the API response.
 
 Oore stores the explanation with the build. Everyone who can read the build
 sees it, and nobody needs to ask again.
@@ -81,7 +88,7 @@ before you act on it.
 
 ## Explain failures automatically
 
-Turn on **Explain failures automatically** in the same settings to explain
+Turn on **Explain without being asked** in the same settings to explain
 each new failure as it happens, without anyone asking. It starts from the
 moment you turn it on and does not go back to earlier failures. It explains at
 most 20 builds per hour. If the provider rejects the key or is busy, it waits
@@ -112,7 +119,8 @@ server such as Ollama, nothing leaves your network.
 
 - The whole instance makes at most 200 model calls in 24 hours. That counts
   explanations people ask for, automatic ones, and tests.
-  **Settings > General** shows how many calls were made today.
+  **Settings > General** shows how many calls were made today, next to
+  **AI explanations**.
 - Automatic explanations stop at 20 per hour.
 - Only `failed` and `timed_out` builds can be explained. A build that stopped
   before any step ran has no log to explain.
@@ -143,7 +151,7 @@ and [Update AI settings](/openapi/operations/update_ai_settings).
 
 ## Troubleshooting
 
-**Explain is missing on the build page**
+**Explain with AI is missing from the build's menu**
 
 AI explanations are off, or you cannot run builds in this app. Ask the owner
 to turn them on, or ask an app maintainer for developer access.
@@ -155,8 +163,7 @@ the owner to check **Settings > General**.
 
 **The explanation failed with `ai_auth_failed`**
 
-The provider rejected the API key. The owner enters a new key and selects
-**Test**.
+The provider rejected the API key. The owner enters a new key and saves.
 
 **The explanation failed with `ai_rate_limited` or `ai_timeout`**
 

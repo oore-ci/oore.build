@@ -8,8 +8,8 @@ description: "Check what would stop a pipeline's next store upload before you st
 oore pipeline readiness <PIPELINE_ID> [--daemon-url <URL>] [--token <TOKEN>] [--json]
 ```
 
-The command runs the same store checks as the pipeline page and the Run
-build drawer with `GET /v1/pipelines/{pipeline_id}/publish/readiness`: what
+The command runs the store checks of
+`GET /v1/pipelines/{pipeline_id}/publish/readiness`: what
 App Store Connect reports now, such as unanswered age rating questions or
 missing App Review details, and refusals Oore remembers from the store's
 last answer. It needs a signed-in session with read access to the project.
