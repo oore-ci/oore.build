@@ -262,9 +262,9 @@ A `targets` map entry overrides one top-level target field by field:
 | `publish`    | The top-level target's, unless this entry sets its own `build`: that `publish` uploads what the top-level build makes | Replaces it. `false` uploads nothing and keeps `build` |
 | `budgets`    | The top-level target's, even with a new `build`                                                                       | Replaces it                                            |
 
-The pipeline can still change a workflow without a commit. Its **Source and triggers**
-row, under **Workflows**, can pick other signing identities, turn the workflow's publishing off, or
-change its approval. See
+The pipeline can still change a workflow without a commit. Its workflow
+settings, set through the API, can pick other signing identities, turn the
+workflow's publishing off, or change its approval. See
 [Workflow settings](/reference/config/pipeline-settings#workflow-settings).
 
 ### Which workflow a build runs
@@ -272,7 +272,7 @@ change its approval. See
 Each build runs one workflow, chosen when the build starts:
 
 - **Run build** lists the workflows in the file at the branch or commit being
-  built and starts with the pipeline's **Default workflow** selected.
+  built and starts with the pipeline's **Workflow** selected.
   `oore build run --workflow NAME` and the build API's `workflow` field name
   one the same way.
 - A build that names none uses the pipeline's default workflow, then the
@@ -349,7 +349,7 @@ workflows:
   its release follows the track's schedule. An App Store upload submits for
   review when the track does, with phased release when its rollout has more
   than one step.
-- Credentials come from the app's connections on its **Stores** tab. The
+- Credentials come from the app's connections on its **Settings** tab. The
   pipeline's Publish settings still supply release notes, the expected
   package and the export compliance answer when they are set; their track,
   rollout and destination do not apply.
@@ -386,14 +386,13 @@ Publish settings for that store:
   settings; without them it sends the app version's release notes,
   uploads `mapping.txt` and checks no expected package. Without
   `service_account`, the pipeline's Google Play settings must have
-  **Upload after each build** on. When they are on, the expected package,
+  **Publish** on. When they are on, the expected package,
   release notes, mapping upload, in-app update priority and rollout policy
   come from them.
 - **App Store Connect** (`app_store` or `testflight`): the file's destination,
   groups, `submit_for_review` and `phased_release` replace the settings' own.
   The App Store Connect API key comes from the app's App Store Connect
-  connection under **Stores** (or the pipeline's own key with **Upload with
-  this pipeline's signing key**). The build must export App Store IPAs: the workflow's
+  connection (or the pipeline's own key with `upload_with_signing_key`). The build must export App Store IPAs: the workflow's
   `signing.ios` identity holds App Store profiles, or the pipeline's iOS
   signing exports for the App Store. App Store Connect publishing on the
   pipeline is optional; when it is on, the export compliance answer comes from
@@ -401,7 +400,7 @@ Publish settings for that store:
 
 Stores the file does not name, version 1 files and files without `publish`
 keep the pipeline's Publish settings exactly. Turning a workflow's
-**Publishing** off in the pipeline's
+`publish_enabled` off in the pipeline's
 [workflow settings](/reference/config/pipeline-settings#workflow-settings)
 stops every upload of that workflow, whatever the file says.
 
@@ -437,8 +436,7 @@ defaults include one) so a failed upload can be retried from the stored
 bundle.
 
 [`oore pipeline plan`](/reference/cli/oore-pipeline-plan) prints where each
-workflow publishes, and the pipeline editor's **What will run** section lists
-it with the plan's notes.
+workflow publishes, with the plan's notes.
 
 ## Signing
 
@@ -468,7 +466,7 @@ workflows:
 
 The names carry no secrets; the key material stays in Oore. A workflow without
 `signing` uses the pipeline's signing settings, as before. The pipeline's
-**Workflows** settings can pick a different identity for a workflow, or turn
+workflow settings can pick a different identity for a workflow, or turn
 its publishing off, without changing the file. See
 [Move credentials into the app library](/build/sign/project-library).
 

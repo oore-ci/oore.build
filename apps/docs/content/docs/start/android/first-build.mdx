@@ -1,7 +1,7 @@
 ---
 title: 'Build your first Android app'
 status: implemented
-description: 'Add an app from a local repository, let Oore propose its first pipeline, and download the debug APK.'
+description: 'Add an app from a local repository, add its first pipeline, and download the debug APK.'
 ---
 
 On this page you create an app for your Flutter app, build a debug APK, and
@@ -19,14 +19,14 @@ explains what happens between selecting **Run build** and the download.
 - A Flutter app in a Git repository on this Mac. It may or may not have an
   `.oore.yaml` file; step 2 covers both.
 
-You do not need to check the toolchain in a terminal first. Oore shows what
-the runner is missing in step 2, with the command that fixes it. To check
-anyway, run `oore doctor --platform android`.
+To check the toolchain first, run `oore doctor --platform android`, or open
+**Settings > Runners** and select the runner: **Build tools** lists each
+missing tool with the command that fixes it.
 
 ## 1. Add the app
 
-If `oore setup` asked which folder your app is in, Oore opened with the form
-filled in: skip to the last step of this list.
+If `oore setup` asked which folder your app is in, Oore opened **Add app**
+with the path filled in: skip to the last step of this list.
 
 1. In the Oore web UI, open **Apps** and select **Add app**.
 2. In **Path**, enter the absolute path to the app's Git repository, such as
@@ -43,50 +43,45 @@ a repository you would run on this Mac yourself.
 
 </Callout>
 
-Oore opens the app with its setup checklist.
+Oore opens the app. It has no pipelines yet.
 
 ## 2. Start the first build
 
-Under **Add pipeline**, Oore reads the repository and says what it found.
-What it proposes depends on whether the repository has an Oore file.
+Select **Add pipeline**. Oore reads the repository, and **Builds** lists what
+it found. What it lists depends on whether the repository has an Oore file.
 
 ### Without an `.oore.yaml`
 
-Oore proposes one pipeline per platform folder. **Android test app** is
-ticked: it builds a debug APK with `flutter build apk --debug` and needs no
-signing. Leave **iOS test app** unticked for now; it needs signing first.
-
-Under the pipeline, Oore says whether a runner can build it:
-
-- **Builds on** a runner's name: go on.
-- A runner **cannot build this yet**: each missing tool is listed with the
-  command that fixes it, such as installing a JDK. Run it on this Mac. The
-  runner checks again every 15 minutes.
+**Builds** offers one starter per platform folder. Pick **Android test app**:
+it builds a debug APK with `flutter build apk --debug` and needs no signing.
+Leave **iOS test app** for later; it needs signing first.
 
 To write the file yourself instead, run [`oore init`](/reference/cli/oore-init)
-in the repository, commit `.oore.yaml`, and reload the app's page: Oore then
-proposes the file.
+in the repository, commit `.oore.yaml`, and open **Add pipeline** again:
+**Builds** then lists the file.
 
 ### With an `.oore.yaml`
 
-Oore proposes **Build from .oore.yaml**, since the file already says how to
-build. Each build reads the file from the commit it builds, so later changes
-ride with the code. When there are several files, such as a
-`.oore.release.yaml` too, the first is ticked.
+**Builds** lists the file first, since it already says how to build. Each
+build reads the file from the commit it builds, so later changes ride with
+the code. When there are several files, such as a `.oore.release.yaml` too,
+each is listed.
 
-To use the template instead, select **Set up manually** and pick
-**Android test app**.
+To use the starter instead, pick **Android test app** from the same list.
 
 ### Then
 
-Select **Create and start the first build**. Oore creates the pipeline,
-starts a build of the default branch and opens the build page. Follow the
-steps and the log as the runner fetches packages and builds the APK. A first
-build can take several minutes while Gradle downloads its dependencies.
+Select **Add and run build**. Oore adds the pipeline, starts a build of the
+default branch and opens the build page. Follow the steps and the log as the
+runner fetches packages and builds the APK. A first build can take several
+minutes while Gradle downloads its dependencies.
+
+A pipeline added from a file is added with **Add pipeline** instead. Open the
+app and select **Run build** to start its first build.
 
 ## Check the result
 
-The build ends as **Succeeded**. Under **Artifacts**, select **Download** next
+The build ends as **Succeeded**. Under **Files**, select **Download** next
 to the `.apk` file. The downloaded file is a non-empty `.apk`.
 
 To try it, drag the APK onto a running Android emulator, or install it on a
@@ -98,9 +93,11 @@ phone connected with USB with `adb install <file>.apk`.
 
 **The build stays queued**
 
-Open **Settings > Runners**. If no runner is **Online**, run `oore status` and
-check the runner service. If **Accept builds from approved repositories** is
-off, turn it on. Builds wait while it is off.
+Open **Settings > Runners**. If no runner is online, run `oore status` and
+check the runner service. If the runner misses a build tool, select it:
+**Build tools** lists the command that fixes each. The runner checks again
+every 15 minutes. If **Pause builds on this Mac** is on under
+**Settings > General**, turn it off. Builds wait while it is on.
 
 **The build fails at the Flutter version check**
 
@@ -111,17 +108,17 @@ the installed version as in
 **Oore could not read the repository**
 
 Check that the path is still a Git repository and has a default branch, then
-reload. Select **Add pipeline** to set one up by hand meanwhile.
+open **Add pipeline** again.
 
 **Oore found no Flutter app**
 
-The repository has no `pubspec.yaml` that depends on Flutter at its root.
-Select **Set up manually** and set the build commands yourself.
+The repository has no `pubspec.yaml` that depends on Flutter at its root, so
+**Builds** offers no starter. Commit an `.oore.yaml` that says how to build,
+as in [Use an Oore file from the repository](/build/pipelines/from-the-repository).
 
 **The app form rejects the path**
 
 Use an absolute path to a folder that is already a Git repository on this Mac.
-The **Browse** button works only when you use Oore on this Mac.
 
 ## Next step
 

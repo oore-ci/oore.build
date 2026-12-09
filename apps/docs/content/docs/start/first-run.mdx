@@ -32,18 +32,20 @@ sign in.
 
 ## 2. Choose Local Only
 
-In the browser, under **How will you use Oore?**, choose
-**Use Oore on this Mac**. This is Local Only: sign-in is passwordless and
+In the browser, under **Who signs in**, select **Choose** next to
+**Only me, on this Mac**. This is Local Only: sign-in is passwordless and
 works only over loopback.
 
-You can turn on External Access later from **Settings**, without reinstalling.
+You can turn on External Access later from **Settings > General**, without
+reinstalling.
 Setup itself does not change the access choice after the owner exists.
 
 ## 3. Create the owner
 
-Under **Owner account**, enter an account label such as `owner@local`. In
-Local Only the label is only a name on this Mac. Oore does not send email or
-ask for a password.
+Under **Owner**, **Email** holds an account label, `owner@local` to start
+with. In Local Only the label is only a name on this Mac. Oore does not send
+email or ask for a password. Select **Create owner**, then **Finish setup**
+on the page that lists what you chose.
 
 Setup then starts the control plane and web UI, creates the owner, and
 enrolls the local runner.
@@ -66,7 +68,8 @@ Then confirm two things:
 
 1. Run `oore status` in a terminal. It reports the setup status as `ready`
    and the access as **this device**.
-2. In the web UI, open **Settings > Runners**. One runner shows **Online**.
+2. In the web UI, open **Settings > Runners**. The page says
+   **1 of 1 online**.
 
 ## Troubleshooting
 
@@ -83,7 +86,7 @@ command on your computer first and keep it open.
 
 **You need team sign-in from day one**
 
-Choose **Let people sign in with an identity provider** instead, and follow
+Choose **A team, with an identity provider** instead, and follow
 [Configure External Access (OIDC)](/team/access/oidc). Read
 [Which setup do I need?](/concepts/which-setup) if you are unsure. Every other
 page in this path works the same with either choice.

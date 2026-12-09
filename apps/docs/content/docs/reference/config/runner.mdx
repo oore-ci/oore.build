@@ -44,16 +44,16 @@ A macOS or Xcode upgrade changes these labels on the next heartbeat.
 
 Set custom labels with `--label` on
 [`oore runner register`](/reference/cli/oore-runner#oore-runner-register), in
-the **Edit runner** dialog, or with
+**Edit** on the runner's page, or with
 [Update a runner](/openapi/operations/update_runner) (`custom_labels`, the full
 list). Changing custom labels keeps the detected labels.
 
 ### Where `runs_on` is read
 
-| Source                                      | Effect                                                                                                |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| The pipeline's **Runner labels (optional)** | The scheduler picks a runner with every label                                                         |
-| `runs_on` in `.oore.yaml`                   | The runner checks it after checkout and fails the build before any command runs when it lacks a label |
+| Source                    | Effect                                                                                                |
+| ------------------------- | ----------------------------------------------------------------------------------------------------- |
+| The pipeline's `runs_on`  | The scheduler picks a runner with every label                                                         |
+| `runs_on` in `.oore.yaml` | The runner checks it after checkout and fails the build before any command runs when it lacks a label |
 
 The scheduler reads only the pipeline's value. See
 [Runner labels in `.oore.yaml`](/reference/config/oore-yaml#runner-labels).
@@ -62,8 +62,7 @@ The scheduler reads only the pipeline's value. See
 
 Every heartbeat carries CPU load, memory use, free disk space on the volume
 that holds build workspaces, and the total size of the runner's dependency
-caches. **Settings > Runners** shows them with the number of queued builds and
-the number that need labels no online runner has.
+caches. **Settings > Runners** shows them with the number of builds waiting.
 
 | Free disk space   | Result                                     |
 | ----------------- | ------------------------------------------ |
@@ -117,7 +116,7 @@ After checkout, the build log lists each cache with the hash of its lockfiles:
 
 The runner measures its caches after each build. Above the limit, it deletes
 the least recently used entries until the total is below 90% of the limit.
-**Purge cache** deletes the caches and the DerivedData folders before the
+**Purge caches** deletes the caches and the DerivedData folders before the
 runner's next build.
 
 ## Environment variables

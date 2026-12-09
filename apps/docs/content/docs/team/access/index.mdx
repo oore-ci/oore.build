@@ -43,8 +43,8 @@ which uses OIDC.
 
 ## Verify the result
 
-1. In **Settings > General**, the **External access** badge names the sign-in
-   mode instead of **Local only**, and the button reads **Turn off**.
+1. In **Settings > General**, the **Sign-in** row under **External access**
+   names the sign-in mode, and the button reads **Turn off**.
 2. From a second device or a private window, open the browser client and sign
    in. Oore opens as the expected user.
 3. The backend Mac still answers `oore status`.
@@ -53,9 +53,9 @@ which uses OIDC.
 
 ### **Turn on** stays unavailable
 
-A setup step or technical check has not passed. Open **Technical checks** and
-fix each failed check. The **Public URL (HTTPS)** must be a non-loopback HTTPS
-URL, and its origin must be under **Allowed frontend origins**.
+A setup step or technical check has not passed. Each one shows as a red row
+under **External access**: fix each. The **Public URL** must be a non-loopback HTTPS
+URL, and its origin must be under **Allowed origins**.
 
 ### Everyone is signed out after the change
 

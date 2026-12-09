@@ -18,23 +18,23 @@ You cannot disable yourself or the Owner.
 ## 1. Disable the user
 
 1. Open **Settings > Users**.
-2. Open **Actions** for the user.
-3. Select **Disable user**.
+2. Open the menu at the end of the user's row.
+3. Select **Disable**.
 4. Review the confirmation, then select **Disable**.
 
 The user's status changes to `disabled`. Existing sessions stop working, and non-revoked API tokens owned by the user are revoked.
 
 Disabling is different from removing app access:
 
-- **Disable user** stops all Oore access for the account.
-- **Remove access** on an app removes only that app's membership.
+- **Disable** stops all Oore access for the account.
+- **Remove** on an app's **Settings** tab removes only that app's membership.
 - Neither action deletes builds, artifacts, or audit history.
 
 ## 2. Restore the user
 
-1. In **Settings > Users**, find the user with the `disabled` status.
-2. Open **Actions**.
-3. Select **Re-enable user**.
+1. In **Settings > Users**, find the user marked as disabled.
+2. Open the menu at the end of the row.
+3. Select **Enable**.
 
 The status changes to `active`. The user must sign in again, and they must create replacement API tokens if needed.
 
@@ -57,7 +57,7 @@ Their old session was revoked and cannot be restored. Start a new OIDC or Truste
 
 ### The user should lose only one app
 
-Do not disable the account. Open that app's **Settings** tab and use **Remove access** in the **Access** section.
+Do not disable the account. Open that app's **Settings** tab and use **Remove** in the person's menu in the **Access** section.
 
 ## Next step
 

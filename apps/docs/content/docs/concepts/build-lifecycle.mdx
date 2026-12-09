@@ -20,7 +20,7 @@ The build waits in the queue until:
 - the linked source is still available
 - a compatible Direct macOS runner can claim it
 
-Turning off **Accept builds from approved repositories** is an operational pause. Active
+Turning on **Pause builds on this Mac** is an operational pause. Active
 work drains, while eligible queued work waits. The control does not revoke
 repository trust.
 
@@ -64,10 +64,9 @@ still downloadable.
 
 Retention never removes a build that a release still needs: one with a
 release in progress, or the version that is live on a store track. Anyone
-who can share a build's files can also select **Keep** next to **Files** on
-the build's **Summary**, so retention leaves it alone until someone selects
-**Stop keeping**. **Files** says why a build is kept, or roughly when its
-files go.
+who can share a build's files can also keep it with the
+[Keep build](/openapi/operations/keep_build) operation, so retention leaves
+it alone until someone stops keeping it.
 
 Changing an app's linked source does not rewrite an active build's checkout
 identity. Queued work tied to the previous source is canceled rather than

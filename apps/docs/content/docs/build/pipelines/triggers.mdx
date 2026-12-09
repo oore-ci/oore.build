@@ -5,8 +5,10 @@ description: 'Choose which pushes, tags, changed paths and schedules start build
 ---
 
 Decide which source events start a pipeline's builds, how long a build may
-run, and which builds wait for a maintainer first. You set all three on the
-pipeline's **Source and triggers** row, so a commit cannot loosen them.
+run, and which builds wait for a maintainer first. All three are settings of
+the pipeline, so a commit cannot loosen them. The web app sets the events,
+the branches and the timeout. Tags, changed paths, schedules and approval
+are set through the API.
 
 Every field, pattern rule, and limit is in
 [Pipeline settings](/reference/config/pipeline-settings). For automation, use
@@ -22,75 +24,108 @@ Every field, pattern rule, and limit is in
 - For tag builds from GitLab, **Tag push events** turned on in the app's
   webhook.
 
-## 1. Open the trigger settings
+## 1. Open the pipeline's settings
 
 1. Open the app, then the pipeline.
-2. Open the **Source and triggers** row.
+2. In the pipeline's menu, select **Edit**.
 
 If the pipeline builds a workflow from a `.oore.yaml` version 2 file whose
 workflow or file sets `on`, that `on` decides which events start builds
-instead of **Events** and the patterns below. Schedules, the timeout, and
+instead of **Starts on** and the patterns below. Schedules, the timeout, and
 approval still come from the pipeline. See
 [Triggers in version 2](/reference/config/oore-yaml-v2#triggers).
 
 ## 2. Choose the events and branches
 
-1. Under **Events**, select **Push**, **Pull request**, **Tag push**, or a
+1. Under **Starts on**, select **Pushes**, **Pull requests**, **Tags**, or a
    combination.
-2. In **Branch patterns (optional)**, enter comma-separated globs such as
-   `main, release/*`. Leave it empty to build every branch.
-3. In **Tag patterns (optional)**, enter globs such as `v*` to build only
-   matching tags.
+2. In **Branches**, enter comma-separated globs such as `main, release/*`.
+   Leave it empty to build every branch.
 
-Setting only one of the two pattern lists turns off the other kind of event.
+An app that builds a repository on the Oore Mac has no **Starts on** and
+**Branches**: nothing sends it events.
+
+## 3. Set the timeout
+
+In **Stop after**, enter the minutes a build may run, up to 1440 (24 hours).
+The default is 60. A build that runs longer is marked `timed_out` and
+stopped. A change applies to new builds and re-runs, not to builds that
+already exist.
+
+Then select **Save**.
+
+## 4. Filter tags and changed paths
+
+The web app has no fields for these yet. Set them through the API. The
+pipeline's ID is the last part of its page's address. First print what the
+pipeline holds now:
+
+```bash
+oore api get_pipeline -p pipeline_id=<PIPELINE_ID> | jq .pipeline.trigger_config
+```
+
+Then send the whole `trigger_config` back with your changes. A field you
+leave out is cleared:
+
+```bash
+oore api update_pipeline -p pipeline_id=<PIPELINE_ID> -F trigger_config='{
+  "events": ["push", "tag_push"],
+  "branches": ["main", "release/*"],
+  "tags": ["v*"],
+  "paths": ["lib/**", "pubspec.*"],
+  "paths_ignore": ["*.md", "docs/"]
+}'
+```
+
+- `tags` builds only matching tags.
+- `paths` builds only when a changed file matches.
+- `paths_ignore` skips changes that touch only matching files.
+
+Setting only one of `branches` and `tags` turns off the other kind of event.
 With only branch patterns, tag pushes do not start builds. With only tag
 patterns, branch pushes and pull requests do not start builds.
-
-## 3. Skip builds for unrelated changes
-
-Under **Changed paths**:
-
-- To build only when certain files change, list globs in
-  **Only these paths (optional)**, such as `lib/**, pubspec.*`.
-- To skip changes that touch only some files, list globs in
-  **Ignore these paths (optional)**, such as `*.md, docs/`.
 
 Path filters apply to pushes and pull requests, not to tags. When Oore cannot
 tell which files changed, it builds.
 
-## 4. Add a schedule
+A later **Edit** in the web app keeps these fields as they are.
 
-Under **Schedules**, select **Add schedule**. Enter a cron expression in UTC,
-such as `0 2 * * 1-5` for 02:00 on weekdays, and optionally a branch. Without a branch, the schedule
-builds the app's default branch. A pipeline can have up to 10 schedules.
+## 5. Add a schedule
 
-## 5. Set the timeout
+Schedules are part of the same `trigger_config`. Add `schedules` to the
+request above:
 
-Under **Limits**, set **Timeout (minutes)**, up to 1440 (24 hours). The default
-is 60. A build that runs longer is marked `timed_out` and stopped. A change
-applies to new builds and re-runs, not to builds that already exist.
+```json
+"schedules": [{ "cron": "0 2 * * 1-5", "branch": "main" }]
+```
+
+The cron expression is in UTC, here 02:00 on weekdays. Without a branch, the
+schedule builds the app's default branch. A pipeline can have up to 10
+schedules.
 
 ## 6. Require approval [#approval]
 
-Under **Approval**:
+Approval has its own field on the pipeline:
 
-1. Select **Builds wait for a maintainer before a runner picks them up**.
-2. Under **Which builds**, select the starts that need approval, such as
-   **Tag push** for release builds. Select nothing to hold every build.
+```bash
+oore api update_pipeline -p pipeline_id=<PIPELINE_ID> \
+  -F approval='{"required": true, "events": ["tag_push"]}'
+```
+
+`events` lists the starts that need approval, such as `tag_push` for release
+builds. An empty list holds every build.
 
 A held build that nobody approves or rejects is canceled after 7 days. To
-change that window, set `approval.expires_after_hours` through the API. To
-decide on a waiting build, see [Approve a build](/build/run/approve).
-
-Then select **Save changes**.
+change that window, set `approval.expires_after_hours`. To decide on a
+waiting build, see [Approve a build](/build/run/approve).
 
 ## Verify the result
 
 1. Push a commit or tag that should match. A build starts within a few
    seconds, and the build page shows the expected event and ref.
 2. Push one that should not match. No build starts.
-3. If you set approval, the matching build shows **Awaiting approval** until a
-   maintainer decides.
+3. If you set approval, the matching build shows **Waiting for approval**
+   until a maintainer decides.
 4. For a schedule, the next build starts at the scheduled UTC time.
 
 ## Troubleshooting
@@ -99,18 +134,18 @@ Then select **Save changes**.
 
 Check the delivery first: [Troubleshoot source webhooks](/build/sources/webhooks/troubleshoot)
 shows whether GitHub or GitLab sent it and why Oore skipped it. Then compare
-the branch with **Branch patterns (optional)**, and the changed files with
-**Changed paths**.
+the branch with **Branches**, and the changed files with `paths` and
+`paths_ignore`.
 
 ### Tags do not start builds
 
-**Tag push** is not selected, only branch patterns are set, or the tag does not
-match **Tag patterns (optional)**. On GitLab, turn on **Tag push events** in the
-webhook.
+**Tags** is not selected under **Starts on**, only branch patterns are set,
+or the tag does not match `tags`. On GitLab, turn on **Tag push events** in
+the webhook.
 
 ### A version 2 file ignores the trigger settings
 
-The file's `on` replaces **Events** and the patterns. Change `on` in the file,
+The file's `on` replaces **Starts on** and the patterns. Change `on` in the file,
 or remove it to fall back to the pipeline's settings.
 
 ### A scheduled run did not start

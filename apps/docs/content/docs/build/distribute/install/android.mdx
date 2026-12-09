@@ -1,7 +1,7 @@
 ---
 title: 'Install an Android build'
 status: implemented
-description: 'Open an Oore install page on an Android device and install its APK.'
+description: 'Open a build in Oore on an Android device and install its APK.'
 ---
 
 Install an available APK after Oore authorizes an artifact-scoped delivery
@@ -15,26 +15,23 @@ artifact itself expires.
 - An Artifact delivery URL or External Access public URL that the Android
   device can reach.
 
-## 1. Open the install page
+## 1. Open the build on the device
 
-1. Open the completed build.
-2. Under **Artifacts**, select **Install** for the APK.
-3. On the install page, select **Copy link** when you need to move the link
-   from a desktop browser to the device.
+1. On the Android device, sign in to Oore and open the completed build.
+2. To move from a computer to the device, copy the build page's address, or
+   choose **Copy link** in the build's menu, and open it on the device.
 
-The copied build-page URL still requires Oore sign-in and app access. Oore
-creates the short-lived bearer capability only after an authorized user
-selects **Install**. Share that resulting delivery URL only with the intended
-tester.
+The build page still requires Oore sign-in and app access. Oore creates the
+short-lived bearer capability only after an authorized user selects
+**Install**. Share that resulting delivery URL only with the intended tester.
 
 ## 2. Install on Android
 
-1. Open the install page on the Android device.
-2. Select **Install**. From a desktop browser, the same action is labeled
-   **Download APK**.
-3. If Android asks, allow the current browser or file manager to install
+1. Under **Files**, select **Install** for the APK. On a computer, the same
+   file shows **Download**.
+2. If Android asks, allow the current browser or file manager to install
    unknown apps.
-4. Open the downloaded APK and confirm installation.
+3. Open the downloaded APK and confirm installation.
 
 You can turn off the browser's unknown-app permission again after the install.
 
@@ -49,7 +46,7 @@ The application appears in the Android launcher and opens on the device.
 Allow unknown-app installation for the browser or file manager that opened
 this download, then retry.
 
-**The install page says Artifact expired**
+**The file says Expired**
 
 Run a new build. An expired artifact cannot create another install session.
 
@@ -61,4 +58,4 @@ reachable from that device, then create a fresh install session.
 ## Next step
 
 [Share builds with testers through Oore](/build/distribute/testers) so testers
-install the latest build themselves and send feedback on it.
+install the latest build themselves.

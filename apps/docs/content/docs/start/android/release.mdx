@@ -48,36 +48,40 @@ it before you can publish updates.
 
 ## 2. Create the release pipeline
 
-1. Open the app and its **Pipelines** tab, then select **Add pipeline**.
-2. Under **Start from**, select **Release Android**. The pipeline is named
-   `Release Android`.
-3. Under **Signing > Android**, open **Release builds** and select
-   **New keystore…**. Select the keystore file and enter the key alias,
-   store password, and key password. The keystore is saved to the app's
-   signing library and picked for release builds.
-4. Under **Build > Commands**, open
-   **Per-platform arguments and overrides**. In
-   **Android command override**, enter:
+1. Open the app's **Settings** tab. Under **Signing and stores**, select
+   **Add signing**. For **Kind**, choose **Android keystore**. Select the
+   keystore file and enter the key alias, keystore password, and key
+   password, then select **Save**. The keystore is saved to the app's
+   signing library.
+2. In the app's menu, select **Add pipeline**. In **Builds**,
+   pick **Android test app**, and in **Name**, enter `Release Android`.
+   Select **Add and run build**. Oore adds the pipeline and starts a debug
+   build with it, which you can cancel.
+3. Open the app, then the `Release Android` pipeline. In its **Builds** row,
+   select **Change**. In **Android command**, enter:
 
    ```bash
    flutter build appbundle --release
    ```
 
-   Oore's default Android command builds an APK. This command builds the App
-   Bundle that Google Play needs instead. The version code comes from the
-   number after `+` in `pubspec.yaml`'s `version`, such as `12` in
-   `2.5.1+12`. Google Play needs a higher one for each upload, so bump it in
-   a commit for each store release. QA builds of one release can share it.
-   To give every build a new number instead, see
+   In **Files**, enter `build/app/outputs/bundle/release/*.aab`, then select
+   **Save**.
+
+   The starter's command builds an APK. This command builds the App Bundle
+   that Google Play needs instead. The version code comes from the number
+   after `+` in `pubspec.yaml`'s `version`, such as `12` in `2.5.1+12`.
+   Google Play needs a higher one for each upload, so bump it in a commit for
+   each store release. QA builds of one release can share it. To give every
+   build a new number instead, see
    [Version codes](/reference/config/oore-yaml#version-codes).
 
-5. Select **Create pipeline**.
-
-Oore opens **Run build** with the new pipeline selected.
+4. In the pipeline's **Android signing** row, select **Change**. For
+   **Release keystore**, choose the keystore you added, then select **Save**.
 
 ## 3. Run the release build
 
-Check the **Branch**, then select **Run build**.
+On the pipeline's page, select **Run build**. Check the **Branch**, then
+select **Run build** again.
 
 While `flutter build appbundle` runs, the runner gives Gradle your upload key,
 and Gradle signs the bundle with it in place of any signing the app sets up
@@ -85,8 +89,9 @@ itself. A step named **Verify Android signing** (`android-sign`) then checks the
 
 ## Check the result
 
-The build ends as **Succeeded**, and its log shows the **Verify Android signing** step. Under
-**Artifacts**, download `app-release.aab`, then check its signature:
+The build ends as **Succeeded**, and its steps include
+**Verify Android signing**. Under **Files**, download `app-release.aab`, then
+check its signature:
 
 ```bash
 JAVA_BIN="/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin"
@@ -100,7 +105,7 @@ self-signed. Upload keys are self-signed, so you can ignore that warning.
 
 ## Troubleshooting
 
-**Oore rejects the signing profile when you save**
+**Oore rejects the keystore when you save**
 
 The keystore file, alias, and passwords must all belong to the same keystore.
 Check the alias with `"$JAVA_BIN/keytool" -list -keystore upload-keystore.jks`.
@@ -108,12 +113,10 @@ Check the alias with `"$JAVA_BIN/keytool" -list -keystore upload-keystore.jks`.
 **The build fails with "artifact patterns matched no files"**
 
 The command did not produce a bundle under `build/app/outputs/bundle/release`.
-Check that the override is exactly the command above, without a
-`--flavor`. The template also keeps an APK pattern next to the `.aab`
-pattern. That is fine: a build fails only when every pattern matches
-nothing. A flavored app writes its bundle to a folder named after the flavor
-instead. See [Flavored apps](/build/sign/android#flavored-apps) for the
-artifact pattern to use.
+Check that **Android command** is exactly the command above, without a
+`--flavor`, and that **Files** names the `.aab` folder. A flavored app writes
+its bundle to a folder named after the flavor instead. See
+[Flavored apps](/build/sign/android#flavored-apps) for the pattern to use.
 
 **Gradle fails because it cannot find a local `key.properties`**
 

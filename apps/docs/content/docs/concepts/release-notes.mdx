@@ -25,7 +25,7 @@ under the notes.
 | Source                   | How it starts                                                                                                                                             | Who changes it                                               |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
 | **Drafted from commits** | The first build of a new version drafts notes from the commit titles since the last version that reached a store. Authors and merge commits are left out. | Oore redrafts them with each build until someone edits them. |
-| **Written in Oore**      | **Edit** on the build page's **Release notes** card, `oore notes set`, or `oore build run --notes`.                                                       | Anyone who can upload builds to the project.                 |
+| **Written in Oore**      | `oore notes set`, or `oore build run --notes`.                                                                                                            | Anyone who can upload builds to the project.                 |
 | **From the repository**  | A `release_notes` entry in `.oore.yaml` that names a changelog file or a directory of `<locale>.txt` files.                                               | Change the file and build again.                             |
 
 Notes from the repository win: when a build finds notes for its version in the
@@ -76,20 +76,17 @@ file is.
 | TestFlight "What to Test"      | Every language.                                                                                          |
 | App Store "What's New"         | Every language, on the version Oore submits. Apple does not take "What's New" on an app's first version. |
 | Google Play release notes      | The default language, under the pipeline's notes language, cut to Play's 500 characters.                 |
-| Promotions between tracks      | The version's notes as they are when you promote. Edit them first from the promote dialog if needed.     |
+| Promotions between tracks      | The version's notes as they are when you promote. Edit them first if needed.                             |
 
-A pipeline whose Google Play settings read notes from **Files in the
-repository** keeps sending those files to Play.
+A pipeline whose Google Play settings read notes from files in the
+repository keeps sending those files to Play.
 
 ## Edit notes
 
-Open any build of the version, then **Edit** on the **Release notes** card.
-**Draft from commits** fills the text from the commits since the last
-released version, and **Add a language** adds another locale. The notes are
-saved for the version, so the next upload or promotion sends them. Builds
-already uploaded keep the notes they were sent with.
-
-From the command line:
+Notes are edited from the command line. The web app shows a tester what is
+new in a build, but has no editor for the notes yet. The notes are saved for the version, so the next
+upload or promotion sends them. Builds already uploaded keep the notes they
+were sent with.
 
 ```bash
 oore notes show --project proj_123 --version 2.5.1

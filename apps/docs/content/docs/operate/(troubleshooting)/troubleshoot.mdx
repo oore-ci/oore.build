@@ -46,21 +46,21 @@ tail -n 200 "$HOME/.oore/logs/oored.log"
 
 ## A build stays queued
 
-Open the build. A notice says why it waits, and **Settings > Runners** shows
-the runners and the queue.
+Open the build. Its state says why it waits, and **Settings > Runners** shows
+the runners and how many builds wait.
 
-- **Direct runner paused** (`instance_paused`): runners are paused. In
-  **Settings > Runners**, turn on **Accept builds from approved repositories**,
-  or select **Resume runners** on the build's notice.
+- **Direct runner paused** (`instance_paused`): builds are paused. Select
+  **Resume** next to **Mac builds are paused** on Home, or turn off **Pause
+  builds on this Mac** in **Settings > General**.
 - **Source unavailable** (`repository_unavailable`): reconnect or relink the
   repository in the app's **Settings** tab. Pausing does not revoke source
   trust.
 - **No runner is online**: inspect `~/.oore/logs/oore-runner.log` on the
   Runner Mac and follow [Add a Direct macOS runner](/operate/runners/direct).
-- The runners page says builds need labels no online runner has: compare the
-  pipeline's labels with the runners'. See
+- Builds wait while runners are online: compare the pipeline's labels with
+  the runners'. See
   [Route builds with runner labels](/operate/runners/labels#the-build-stays-queued).
-- **Awaiting approval**: a maintainer must decide. See
+- **Waiting for approval**: a maintainer must decide. See
   [Approve a build](/build/run/approve).
 
 When a runner claims a build and it fails before any tool runs, run the
@@ -72,17 +72,12 @@ oore doctor --all
 
 ## A build failed
 
-The top of a failed build's page shows the log line that explains the
-failure. For common failures, such as a Gradle task, a CocoaPods version
-conflict, `pub` version solving, a locked keychain, a wrong keystore
-password, a missing SDK license or a full disk, Oore adds the **Likely
-cause** and what usually fixes it. Select **Show in Logs** to open the line
-with the lines around it.
-
-Select **Compare with the last good build** to see the newest succeeded
-build of the same pipeline, on the same branch when there is one, side by
-side with the failed one: commit, branch, version, runner, workflow and each
-step's result and time. What differs is in bold.
+A failed build's page opens its log at the step that failed, with the line
+that explains the failure. For common failures, such as a Gradle task, a
+CocoaPods version conflict, `pub` version solving, a locked keychain, a wrong
+keystore password, a missing SDK license or a full disk, Oore names the
+likely cause on the step. [`oore build why`](/reference/cli/oore-build-why)
+prints the cause with what usually fixes it.
 
 When a test fails and then passes on the same commit, it is flaky rather
 than broken. **Insights** lists those tests under **Trends**, with the steps
@@ -96,7 +91,7 @@ the pipeline's [triggers](/build/pipelines/triggers#a-push-or-pull-request-does-
 
 ## A runner is low on disk space
 
-**Settings > Runners** shows **Runner disk space is low** below 20 GiB free,
+**Settings > Runners** marks a runner with less than 20 GiB free,
 and Oore opens an operator incident. Purge the runner's
 [dependency caches](/operate/runners/caches#purge-the-caches), and on a VM
 runner delete old Tart images.
@@ -124,7 +119,7 @@ browser can reach the delivery URL.
 ## Notifications do not arrive
 
 Open the channel in **Settings > Notifications** and read its
-**Delivery history**. See
+**Deliveries**. See
 [Send notifications to Slack](/team/notifications#troubleshooting).
 
 ## Verify the result

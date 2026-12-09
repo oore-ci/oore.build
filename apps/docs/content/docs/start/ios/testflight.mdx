@@ -27,23 +27,25 @@ Only. Nothing needs to reach your Mac from the internet.
 
 ## 2. Turn on uploads
 
-1. In Oore, open the `iOS` pipeline and its **Publishing** row.
-2. Under **App Store Connect**, check the readiness list. **App Store
-   distribution** and **App Store Connect API key** both show as ready.
-3. Turn on **Upload to App Store Connect after each successful build**.
-4. For **Destination**, choose **TestFlight**.
-5. In **TestFlight groups**, enter `Internal QA`.
-6. Under **Export compliance**, leave **Uses non-exempt encryption** off if
-   the app uses only encryption built into iOS, such as HTTPS.
-7. Select **Turn on App Store publishing**.
+1. In Oore, open the `iOS` pipeline. In its **App Store** row, select
+   **Change**.
+2. Turn on **Publish**.
+3. For **Send to**, choose **TestFlight**.
+4. In **TestFlight groups**, enter `Internal QA`.
+5. Select **Save**.
+
+Oore answers Apple's export compliance question for you: the app uses no
+non-exempt encryption, which fits an app that uses only encryption built
+into iOS, such as HTTPS. To answer otherwise, see
+[Publish to TestFlight and the App Store](/build/distribute/app-store).
 
 Testers see the app version's release notes in **What to Test**. Oore drafts
-them from your commits; to write your own, use **Edit** on the build page's
-**Release notes** card. See [Release notes and changes](/concepts/release-notes).
+them from your commits. See
+[Release notes and changes](/concepts/release-notes).
 
 ## 3. Run a build
 
-Select **Run build**, keep the `iOS` pipeline and branch, and select
+On the pipeline's page, select **Run build**, keep the branch, and select
 **Run build** again.
 
 After the build, sign, and artifact steps, the runner adds an
@@ -54,9 +56,9 @@ and adds the build to `Internal QA`.
 ## Check the result
 
 - The build ends as **Succeeded**, with a succeeded **Upload to App Store Connect** step.
-- On the build page, the **Release** tab first shows **Processing**. When
-  Apple finishes, it shows **Complete**, because internal groups need no
-  review.
+- On the build page, **Released** lists the release, first as
+  **Processing**. When Apple finishes, it shows **Complete**, because
+  internal groups need no review.
 - App Store Connect lists the build under **TestFlight** in `Internal QA`.
 - Testers see the new build in the TestFlight app and can install it.
 
@@ -71,14 +73,13 @@ without them.
 
 Then choose one way:
 
-- **Promote the tested build.** Add tracks on the app's **Stores** tab and promote
-  the TestFlight build into the App Store, with an approval if you want one.
-  Nothing is rebuilt. See
+- **Promote the tested build.** Open the release from the app's **Releases**
+  tab and promote the TestFlight build into the App Store, with an approval
+  if you want one. Nothing is rebuilt. See
   [Promote builds between tracks](/build/distribute/environments).
-- **Upload straight to the App Store.** In the **Publishing** row, change
-  **Destination** to **App Store** and turn on **Submit for review**. Turn on
-  **Phased release** to release over seven days. The next build is attached
-  to the App Store version and submitted.
+- **Upload straight to the App Store.** In the pipeline's **App Store** row,
+  change **Send to** to **App Store** and turn on **Send for review**. The
+  next build is attached to the App Store version and submitted.
 
 The release shows **In review** while Apple reviews it. Once the version is
 live, a phased release shows **Rolling out** until it is **Complete**.
@@ -94,13 +95,14 @@ build.
 
 Apple already has a build with this build number. Bump the number after `+`
 in `pubspec.yaml`'s `version` in a commit, then run a new build. If the
-pipeline passes `--build-number=$OORE_VERSION_CODE`, raise
-**Build number offset** instead; see
+pipeline passes `--build-number=$OORE_VERSION_CODE`, raise the build number
+offset instead; see
 [Version codes](/reference/config/oore-yaml#version-codes).
 
 **The App Store Connect upload fails after you fixed the cause**
 
-Select **Retry App Store upload** on the failed build. Oore uploads the
+Open the failed build's menu and select **Retry App Store upload**. Oore
+uploads the
 stored IPA again without rebuilding or signing again. See
 [Retry a store upload](/build/run/retry-step).
 

@@ -20,31 +20,31 @@ explains what the browser keeps for each one.
 
 ## Add the connection
 
-1. Open the instance switcher in the sidebar.
-2. Select **Add instance**.
-3. Enter a distinct **Label**.
-4. Enter **Backend URL**. In the installed local client, leave it empty to use
-   that client's same-origin local proxy.
-5. Choose an icon and select **Add**.
+1. Select your name at the bottom of the sidebar. Signed out, stay on
+   **Sign in**.
+2. Open the page's menu and select **Use another Oore**.
+3. Enter the backend's **Address**, such as `ci.example.com`.
+4. Select **Use**.
 
-The new entry becomes active immediately. Adding an instance does not perform a
-readiness check.
+The new entry becomes active immediately, named after its host. Adding an
+instance does not perform a readiness check.
 
 ## Verify the result
 
-Confirm the new label appears in the instance switcher. Sign in if prompted,
-then open **Apps** and verify the page belongs to the intended backend.
+**Sign in** names the new host under its title. Sign in, then open **Apps**
+and verify the page belongs to the intended backend.
+
 Reload the browser and confirm the connection remains available.
 
 ## Troubleshooting
 
-If the entry opens but requests fail, verify the backend separately and check
-the selected URL. Hosted and other HTTPS clients require a browser-reachable
-HTTPS backend.
+If the page says it can't reach the host, verify the backend separately and
+check the address. Hosted and other HTTPS clients require a
+browser-reachable HTTPS backend.
 
-The current UI cannot edit **Backend URL** or remove a saved instance. Verify
-the URL before selecting **Add**. If it is wrong, add the corrected connection
-as a new instance and sign in to that backend independently.
+A saved instance cannot be edited or removed from the web app. If the address
+is wrong, add the corrected one as a new instance and sign in to that backend
+independently.
 
 ## Next step
 

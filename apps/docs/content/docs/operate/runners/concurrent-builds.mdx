@@ -5,7 +5,7 @@ description: 'Let one runner run more than one build at the same time on a large
 ---
 
 A runner runs one build at a time by default. On a Mac with spare CPU and
-memory, such as a Mac Studio, raise the runner's **Concurrent builds** limit so
+memory, such as a Mac Studio, raise the runner's **Builds at once** limit so
 queued builds start without waiting for the one before them.
 
 Each build still gets its own workspace and its own checkout. The builds
@@ -33,25 +33,25 @@ workspaces.
 ## Turn it on
 
 1. Open **Settings > Runners**.
-2. Open the runner's **Actions** menu and select **Edit**.
-3. Set **Concurrent builds** to a number from 1 to 8.
-4. Select **Save changes**.
+2. Open the runner and select **Edit** in its **Setup** section.
+3. Set **Builds at once** to a number from 1 to 8.
+4. Select **Save**.
 
 The runner reads the new limit from its next heartbeat, within 30 seconds. No
 restart is needed. Lowering the limit lets running builds finish; the runner
 claims new builds again once it is under the limit.
 
-The runner list shows the limit under the runner's name when it is above 1.
+The runner's page shows the limit as **Builds at once**.
 
 ## Pick a limit
 
-Start with 2 and watch the runner's **Utilisation** column while both builds
-run. Raise the limit one step at a time while CPU and memory stay below about
+Start with 2 and watch the Mac's CPU and memory while both builds run. Raise the limit one step at a time while CPU and memory stay below about
 80% at the builds' peak. Xcode and Gradle builds use several cores each, so
 the right limit depends on the apps more than on the Mac.
 
 To keep a pipeline from taking every slot, set its own
-**Max concurrent builds** in the pipeline's triggers.
+`concurrency.max_concurrent` through the API; see
+[Max concurrent builds](/reference/config/pipeline-settings#max-concurrent-builds).
 
 ## What runs one at a time
 
@@ -72,10 +72,10 @@ builds take turns on them:
 
 ### The runner still runs one build at a time
 
-Check the runner's **Version** column. Update the runner to 0.1.48 or newer.
+Check **Version** on the runner's page. Update the runner to 0.1.48 or newer.
 Then check that the queued builds can run on this runner: their `runs_on`
 labels must match it, and their pipeline must be under its own
-**Max concurrent builds** limit.
+`concurrency.max_concurrent` limit.
 
 ### A CocoaPods step fails while another build installs pods
 

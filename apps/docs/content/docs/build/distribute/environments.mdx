@@ -23,23 +23,24 @@ publish settings decide where its uploads go.
   tracks and to promote. Developers can ask for a promotion into a
   track that requires approval. Who approves is set per track;
   by default it is any maintainer.
-- Google Play connected on the app's **Stores** tab. See
+- Google Play connected on the app's **Settings** tab. See
   [Publish to Google Play](/build/distribute/google-play). Promotion uses the
   same service account, from the daemon host.
 - A first upload of the build to a Play track, such as internal testing.
-- For the App Store: App Store Connect connected on the app's **Stores** tab,
+- For the App Store: the App Store connected on the app's **Settings** tab,
   and App Store publishing to TestFlight set up on the pipeline. See
   [Publish to the App Store](/build/distribute/app-store). The build needs a
   TestFlight release that testers already have.
 
 ## 1. Add tracks
 
-On the app, open the **Stores** tab. Under **Google Play** or **App Store
-Connect**, select **Add track**. Set **Name**, **Key** and where it goes
-(**Play track** on Google Play), turn on **Require approval** where someone
-must sign off (see [Choose who approves](#choose-who-approves)), and set the
-rollout. Select **Edit** on a track to change it in place. Add them in
-promotion order, for example:
+Tracks have no screen in the web app yet. Add them with the
+[Create environment](/openapi/operations/create_project_environment)
+operation, shown below, and change one in place with
+[Update environment](/openapi/operations/update_project_environment). Each
+has a name, a key, a store and where it goes (`track`), `approval_required`
+where someone must sign off (see [Choose who approves](#choose-who-approves)),
+and a rollout policy. Add them in promotion order, for example:
 
 | Name       | Key          | Play track   | Approval | Rollout                           |
 | ---------- | ------------ | ------------ | -------- | --------------------------------- |
@@ -56,7 +57,7 @@ and custom tracks a promotion is always a full release, so Oore refuses a
 staged rollout policy for those tracks when you save them, instead of Play
 refusing it in the middle of a promotion.
 
-App Store Connect tracks go to one of two places (**Goes to**):
+App Store tracks go to one of two places, named in `track`:
 
 | Name       | Key          | Goes to              | Approval | Rollout                        |
 | ---------- | ------------ | -------------------- | -------- | ------------------------------ |
@@ -67,18 +68,15 @@ App Store Connect tracks go to one of two places (**Goes to**):
 - A **TestFlight group** is the group's name as App Store Connect shows
   it. Several groups are separated by `, `, the same way an upload records
   them. TestFlight has no staged rollout, so the rollout policy is not used.
-- **App Store version** (`app_store` in the API) is the app's App Store
-  version. Turn on **Phased release** to release over seven days on Apple's
-  schedule (1, 2, 5, 10, 20, 50, 100%); off releases to everyone once Apple
-  approves the version. From the API, a rollout policy with more than one
-  step turns on phased release; Oore's steps and interval do not change
-  Apple's schedule. Turn on **Submit for review** (`submit_for_review`) to
-  submit the version for App Review after the build is attached; otherwise it
-  waits for you to submit it in App Store Connect. Submit for review is only
-  available here.
+- `app_store` is the app's App Store version. A rollout policy with more
+  than one step turns on Apple's phased release, over seven days on Apple's
+  schedule (1, 2, 5, 10, 20, 50, 100%); without one the version goes to
+  everyone once Apple approves it. Oore's steps and interval do not change
+  Apple's schedule. Set `submit_for_review` to submit the version for App
+  Review after the build is attached; otherwise it waits for you to submit
+  it in App Store Connect. Submit for review is only available here.
 
-From the API, use
-[Create environment](/openapi/operations/create_project_environment):
+For example:
 
 ```bash
 curl -X POST "$OORE_URL/v1/projects/$PROJECT_ID/environments" \
@@ -99,7 +97,7 @@ curl -X POST "$OORE_URL/v1/projects/$PROJECT_ID/environments" \
 ```
 
 A release that a pipeline uploads to a track's store destination lands in
-that track, so the first upload to `internal` shows under **Internal**.
+that track, so the first upload to `internal` shows as **Internal**.
 For now that upload keeps the pipeline's own rollout policy; the
 track's policy applies to releases promoted into it.
 
@@ -108,15 +106,17 @@ a new track.
 
 ## 2. Promote a build
 
-The app's **Releases** tab lists every track with the version it has and one
-next action: **Promote**, **Approve**, **Halt** or **Resume**. Other release
-actions sit in the menu beside it.
+The app's **Releases** tab lists the newest release of every track, under
+**App Store** and **Google Play**.
 
-1. Select **Promote** on the track that holds the build.
-2. In **Promote to**, choose the target track. The list shows only
-   tracks in the store the build was released to.
-3. In **Reason**, say why, such as `QA signed off on 2.4.0`.
-4. Select **Promote**. When the target requires approval, the button reads
+1. Open the release that holds the build.
+2. Select **Promote to** with the next track's name. When the release has
+   something of its own to do first, such as **Approve**, the promotion is
+   in its menu.
+3. In **To**, choose the target track. The list shows only tracks in the
+   store the build was released to.
+4. In **Reason**, say why, such as `QA signed off on 2.4.0`.
+5. Select **Promote**. When the target requires approval, the button reads
    **Ask to promote** and the promotion waits for an approver.
 
 On Google Play, the daemon assigns the release's version code to the target
@@ -137,9 +137,9 @@ distribution makes:
   Store version with the same version string, which must be one Apple still
   lets you edit. Create the version and prepare its metadata in App Store
   Connect first. Promotion sets "What's New" to the app version's release
-  notes when it has some; otherwise App Store Connect keeps what it has. The
-  promote dialog shows the notes, with **Edit**. Phased release is turned on or off from the track,
-  and the version is submitted for review when the track says so. The
+  notes when it has some; otherwise App Store Connect keeps what it has.
+  Phased release follows the track's rollout policy, and the version is
+  submitted for review when the track says so. The
   release shows **In review**, then follows App Review and phased release in
   App Store Connect.
 
@@ -160,25 +160,25 @@ promoted. On the App Store, that is a TestFlight release Oore uploaded; a
 release on the App Store itself is the end of the path.
 
 If App Store Connect cannot take the build, the promotion fails and the
-dialog shows why. See [Troubleshooting](#troubleshooting).
+sheet shows why. See [Troubleshooting](#troubleshooting).
 
 ## 3. Approve a promotion
 
 When the target track requires approval, the promotion waits under
-**Waiting for approval** on the **Releases** tab, the track shows **Approve**, and nothing changes in the store. Each waiting
-promotion says who can approve it. One of them selects **Approve** to make the
-store change, or **Reject** to drop it. The approval is the release's
+**Promotions** on the release's page, and nothing changes in the store. Each
+waiting promotion says who can approve it. One of them selects **Approve**
+to make the store change, or **Reject** to drop it. The approval is the release's
 approval, so the new release does not wait again.
 
 ### Choose who approves
 
-By default any app maintainer approves. To narrow or widen that, edit the
-track on the **Stores** tab and, with **Require approval** on, set:
+By default any app maintainer approves. To narrow or widen that, set the
+track's `approvers`:
 
-- **Who can approve**: Maintainers, Developers and maintainers, or Only named
-  approvers.
-- **Named approvers**: app members who are developers or maintainers. A
-  named developer can approve even when developers as a whole cannot.
+- `role`: `maintainer`, or `developer` for developers and maintainers. Leave
+  it out for only named approvers.
+- `user_ids`: app members who are developers or maintainers. A named
+  developer can approve even when developers as a whole cannot.
 
 Someone may approve when their role is allowed, or when they are named. With
 only named approvers, other maintainers cannot approve or reject; they get
@@ -188,8 +188,7 @@ whatever its role, and gets `403 permission_denied`. Maintainers can still
 edit the track, including its approvers, and the audit log records each
 change.
 
-From the API, set `approvers` when you create or update the environment
-(the track). It
+Set `approvers` when you create or update the environment (the track). It
 replaces the whole set; leaving it out, or sending `null`, keeps the current
 set, and `{}` goes back to any maintainer (so does `"role": "maintainer"` with
 nobody named). Only app members who are developers or maintainers can be
@@ -223,37 +222,34 @@ with the reason `environment deleted` in the audit log.
 
 - On the **Releases** tab, the track shows the promoted version and its
   rollout.
-- **Recent promotions** lists the promotion with who approved it. A failed
-  promotion shows its error there.
+- **Promotions** on the release's page lists the promotion with who asked
+  for it. A failed promotion shows its error there.
 - Play Console shows the version code on the target track. For the App
   Store, App Store Connect shows the build in the TestFlight group, or
   attached to the App Store version.
-- **Versions** on the same tab lists the version with every store it went
-  to. Each release opens its own page with its history and controls.
+- Each release opens its own page with its history and controls.
 - The audit log has `promotion_requested`, `promotion_approved` and
   `promotion_completed` entries, and a `release_created` entry for the new
   release.
 
 ## Troubleshooting
 
-### **Promote** is missing on a track
+### **Promote to** is missing on a release
 
 Promotion moves a build toward tracks listed after it, in the same
-store. **Promote** shows only when the track has a release that is
-rolling out, paused, or complete, and a later track in the same store
-can take it. Developers see it only toward a track that requires
-approval. A track shows one action at a time: a waiting approval, a halt or
-a resume comes before **Promote**.
+store. **Promote to** shows only on a release that is rolling out, paused,
+or complete, when a later track in the same store can take it. Developers
+see it only toward a track that requires approval.
 
-### The dialog says the build already has a release there
+### The sheet says the build already has a release there
 
 A build cannot be promoted into a track where it already has a
 release, unless that release failed.
 
-### The dialog says a promotion is already waiting for approval
+### The sheet says a promotion is already waiting for approval
 
 Someone already asked to promote this build there. One of the track's
-approvers approves or rejects it under **Waiting for approval**.
+approvers approves or rejects it under **Promotions**.
 
 ### Approve says only certain people can approve
 

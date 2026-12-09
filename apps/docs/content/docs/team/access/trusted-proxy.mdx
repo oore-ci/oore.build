@@ -91,18 +91,18 @@ Oore uses the email only to find or activate an Oore user. It does not import pr
 Sign in through the protected proxy as the Owner, then:
 
 1. Open **Settings > General**.
-2. Under **External access**, select **Network settings**.
-3. Set **Public URL (HTTPS)** to the browser-visible Oore URL.
-4. Add the exact browser origin under **Allowed frontend origins**.
-5. Select **Save network settings**.
+2. Under **External access**, open the menu of the **Address** row and select **Edit**.
+3. Set **Public URL** to the browser-visible Oore URL.
+4. Add the exact browser origin under **Allowed origins**.
+5. Select **Save**.
 
 ## Verify the result
 
 1. Open the proxy-protected Oore URL in a private window.
 2. Authenticate as the exact Owner email used during initialization.
 3. Confirm Oore opens as Owner.
-4. Open **Settings > General** and confirm **External access** reports **Trusted Proxy**.
-5. Confirm **Network settings** shows the intended HTTPS Public URL and browser origin.
+4. Open **Settings > General** and confirm the **Sign-in** row under **External access** reads **Trusted proxy**.
+5. Confirm the **Address** row shows the intended host, and its **Edit** sheet the HTTPS Public URL and browser origin.
 6. Invite a non-owner email, authenticate through the proxy as that person, and confirm the invitation becomes `active` with its assigned Oore role.
 
 Also verify that a request fails when any one trust input is wrong: the peer is outside the allowlist, the identity header is missing, or the proof does not match.

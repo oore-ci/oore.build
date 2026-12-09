@@ -29,10 +29,10 @@ Oore reads three kinds of pipeline definition. Use this table to pick one:
 
 Our recommendation:
 
-- **Start in the UI.** The templates get a first build running without a file.
+- **Start in the UI.** The starters get a first build running without a file.
   The [tutorials](/start) do this.
-- **Write new files as version 2.** It is the format the pipeline editor
-  generates. It names each step, writes each platform's full build command
+- **Write new files as version 2.** It is the format Oore generates from a
+  pipeline's settings. It names each step, writes each platform's full build command
   with nothing hidden, and is the only version that supports `workflows`,
   `on` triggers, `publish`, and `vars`.
 - **Keep a working version 1 file** until you need one of those features.
@@ -44,15 +44,24 @@ can still change. Version 1 files keep working unchanged.
 
 ## 1. Generate the file
 
-1. Open the pipeline and its **Build** row.
-2. Scroll to **What will run** and keep **Form settings** selected.
-3. Under **Repository file**, select **Copy** or **Download**.
+For a pipeline added from a starter, ask Oore for a file with the pipeline's
+settings. The pipeline's ID is the last part of its page's address:
 
-Oore generates a version 2 file from the current settings. Before it shows
-the file, it plans it and checks that it runs the same steps as the form.
-Notes under the file say which settings it could not express and that keep
+```bash
+oore api get_pipeline -p pipeline_id=<PIPELINE_ID> \
+  | jq '{execution_config: .pipeline.execution_config, trigger_config: .pipeline.trigger_config}' \
+  | oore api export_pipeline_yaml --input - \
+  | jq -r .yaml > .oore.yaml
+```
+
+Oore generates a version 2 file from the current settings. Before it returns
+the file, it plans it and checks that it runs the same steps as the settings.
+The answer's `notes` say which settings it could not express and that keep
 applying from the pipeline, such as trigger settings that have no exact `on`
 equivalent.
+
+For a fresh file instead, run [`oore init`](/reference/cli/oore-init) in the
+repository. It writes a starter `.oore.yaml` for the Flutter app it finds.
 
 The file never contains secret values or store credentials. Env values are
 copied as written, so a value that should be secret belongs in
@@ -81,31 +90,26 @@ runs, in order and by step name.
 Commit `.oore.yaml` to the branch Oore builds and push it. For an app that
 points at a repository on the Oore Mac, commit it in that repository.
 
-With the default **Pipeline file** setting, a pipeline checks `.oore.yaml`, then
+A pipeline whose **File** is `.oore.yaml` checks `.oore.yaml`, then
 `.oore.yml`, at the commit it builds. From the next build on, every pipeline
-in the app that reads that path builds from the file, and its form
-settings for the build stop applying. The pipeline editor names those
-pipelines before you copy the file.
+in the app that reads that path builds from the file, and its own settings
+for the build stop applying.
 
 If the file defines several `workflows`, each build runs one of them.
-**Run build** lists the workflows in the file at the branch you build and
-shows what each builds, when it starts and where it publishes. To start every
-manual run on the same one, open the pipeline's **Source and triggers** row
-and pick it under **Default workflow**.
+**Run build** offers the workflows of the file under **Workflow**. To start
+every manual run on the same one, select **Edit** in the pipeline's menu and
+enter its name in **Workflow**.
 
-Pushes, pull requests and tags start the default workflow. With **Default
-workflow** left at **Not set**, they start one build for each workflow whose
-`on` matches, so one push can build `adhoc` and `release` side by side. The
-build page and build lists show which workflow each build ran, and the
-pipeline page filters its builds by workflow.
+Pushes, pull requests and tags start that workflow. With **Workflow** left
+empty, they start one build for each workflow whose `on` matches, so one push
+can build `adhoc` and `release` side by side. The build page and build lists
+show which workflow each build ran, and the pipeline page lists the file's
+workflows under **Workflows**.
 
-The **Default workflow** field lists the workflows in the file on the app's
-default branch. The line under it names that branch, such as
-`Workflows read from main`. When the file is only on another branch so far,
-select **Change branch** and enter that branch. When the file is missing,
-invalid, or defines no workflows on the branch, the field stays visible and
-says which. The branch only changes what the editor shows; builds still read
-the file at the commit they build.
+**Workflows** shows the workflows in the file on the app's default branch.
+When the file is missing, invalid, or no longer defines the pipeline's
+workflow on that branch, the pipeline says so in red. Builds still read the
+file at the commit they build.
 
 ## Run two workflows with different publishing
 
@@ -120,23 +124,18 @@ create the pipeline from it. Oore looks for `.oore.yaml`, `.oore.yml`, files
 named `.oore.<name>.yaml` in the repository root, such as
 `.oore.release.yaml`, and files in the `.oore/` directory.
 
-1. Open the app's **Pipelines** tab and select
-   **Use repository workflow**. With other pipelines in the app, select
-   **Add pipeline**.
-2. Under **Start from**, Oore shows **Repository workflow found** and a
-   summary of the platforms, Flutter version, commands, and artifacts. If it
-   found several files, select the one to use.
-3. If the file defines several workflows, pick a **Default workflow**, or
-   leave it at **Not set** to choose one on each run.
-4. Enter a **Pipeline name** and select **Create pipeline**.
+1. Open the app and select **Add pipeline**. With other pipelines in the
+   app, the action is in the app's menu.
+2. In **Builds**, pick the file. If Oore found several files, each is
+   listed.
+3. If the file defines several workflows, pick one under **Workflow**, or
+   leave it at **Any** to choose one on each run.
+4. Check the **Name** and select **Add pipeline**.
 
-For a file anywhere else, such as `ci/oore.yaml`, select **Set up manually**,
-choose **Use a file at another path** under **Pipeline file**, and enter its path.
-Oore reads the file from the default branch as you type, shows what it
-builds, and offers **Use this file's settings**.
+For a file anywhere else, such as `ci/oore.yaml`, pick **Another file** in
+**Builds** and enter its path in **File**.
 
-To add a pipeline for a file without the form, or to have new files become
-pipelines on their own, see
+To have new files become pipelines on their own, see
 [Add pipelines from the repository](/build/pipelines/from-the-repository).
 
 ## Check the result
@@ -162,13 +161,15 @@ The schema rejects unknown fields. Compare the file with the
 **The build fails because the workflow file is invalid**
 
 Fix the file at the commit the build used, validate it, and push again. Oore
-never falls back to the form settings when the file exists but is invalid.
+never falls back to the pipeline's own settings when the file exists but is
+invalid.
 
 **The build still logs `ui_fallback`**
 
 The file is not at the commit Oore built, or the pipeline reads another path.
-Check the branch, and the pipeline's **Pipeline file** setting. To read a file outside
-the repository root, choose **Use a file at another path** and enter its path.
+Check the branch, and the pipeline's **File** row. To read a file outside
+the repository root, select **Edit** in the pipeline's menu and enter its
+path in **File**.
 
 **A Google Play pipeline stops uploading after the move**
 

@@ -19,15 +19,15 @@ GitLab can reach Oore.
 
 ## 1. Open GitLab setup
 
-Open **Sources**, select **Connect source**, then **GitLab**.
+Open **Settings > Sources** and select **Connect source**. For **Kind**,
+choose **GitLab**.
 
-Under **GitLab host**, choose **GitLab.com** or **Self-managed GitLab**. For a
-self-managed host, enter only its HTTPS origin, such as
-`https://gitlab.example.com`. Do not append `/api/v4` or a group path.
+**Host** starts as GitLab.com. For a self-managed host, enter only its HTTPS
+origin, such as `https://gitlab.example.com`. Do not append `/api/v4` or a group path.
 
 ## 2. Use a personal access token
 
-Under **Authentication method**, select **Personal access token**.
+For **Sign in with**, choose **Access token**.
 
 Create a GitLab token with:
 
@@ -39,23 +39,23 @@ To show [build statuses on merge requests](/build/run/pull-request-checks),
 select `api` instead of `read_api`. GitLab has no narrower scope that can set a
 commit status.
 
-Enter it in **Access token**, then select **Verify and save GitLab source**.
+Enter it in **Access token**, then select **Connect**.
 Oore verifies the token before storing the source.
 
 ## 3. Sync the source
 
-Open the saved source and select **Sync apps**. Oore follows GitLab
+Open the saved source and select **Sync repositories**. Oore follows GitLab
 pagination and removes repositories that the account can no longer see.
 
 ## 4. Add a repository webhook
 
 GitLab webhooks use a separate token for each repository:
 
-1. On the source's repository list, open that repository's actions and select
-   **Create webhook token**.
-2. Confirm **Create token**.
-3. Copy the displayed **Webhook URL** and **Secret token**. The token is shown
-   once.
+1. On the source's repository list, open that repository's menu and select
+   **New webhook secret**.
+2. Confirm **Create secret**.
+3. Copy the displayed **URL** and **Secret token**, then select **Done**. The
+   token is shown once.
 4. In that GitLab project's webhook settings, add the URL and secret.
 5. Enable Push events, Tag push events and Merge request events.
 
@@ -64,16 +64,16 @@ previous token.
 
 ## OAuth application alternative
 
-Choose **OAuth application** when GitLab should own user authorization.
-Register the exact callback URI shown by Oore, request only `read_api` and
-`read_repository`, then enter **Client ID** and **Client secret**. Select
-**Save and authorize on GitLab**, and complete **Authorize on GitLab** from the
-saved source details.
+For **Sign in with**, choose **OAuth app** when GitLab should own user
+authorization. Register the exact **Callback URL** shown by Oore, request
+only `read_api` and `read_repository`, then enter **Application ID** and
+**Secret**. Select **Connect**, then **Authorize GitLab** on the saved
+source's page.
 
 ## Verify the result
 
-The GitLab source is active, **Sync apps** lists the expected repository,
-and **New app** can select it. GitLab's webhook test should reach the
+The GitLab source's page lists the expected repository after **Sync
+repositories**, and **Add app** can select it. GitLab's webhook test should reach the
 repository-specific URL without an authentication error.
 
 ## Troubleshooting
@@ -81,11 +81,12 @@ repository-specific URL without an authentication error.
 **Token verification fails**
 
 Confirm the token belongs to the selected GitLab origin and includes all three
-read-only scopes. Replace an expired or revoked token.
+read-only scopes. **Check token** in the source's menu asks GitLab again,
+and **Replace token** stores a new one.
 
 **OAuth returns to the wrong place**
 
-Copy the callback URI shown by Oore exactly. Keep the same scheme, host, path,
+Copy the **Callback URL** shown by Oore exactly. Keep the same scheme, host, path,
 and callback suffix.
 
 **A webhook is rejected after token rotation**

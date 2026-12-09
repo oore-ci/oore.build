@@ -25,15 +25,15 @@ Register Oore as a web application in Microsoft Entra ID. This page covers only 
 
 ## 2. Save Microsoft Entra ID in Oore
 
-In Oore's **Setup OIDC** step, select **Microsoft (Entra ID)** under **Identity provider**, then enter:
+In Oore's setup, under **Identity provider**, choose **Microsoft Entra ID** for **Provider**, then enter:
 
 | Oore field        | Microsoft Entra ID value                             |
 | ----------------- | ---------------------------------------------------- |
-| **Issuer URL**    | `https://login.microsoftonline.com/<tenant-id>/v2.0` |
+| **Issuer**        | `https://login.microsoftonline.com/<tenant-id>/v2.0` |
 | **Client ID**     | Application (client) ID                              |
 | **Client secret** | Client secret Value                                  |
 
-Replace `<tenant-id>` with the Directory (tenant) ID and select **Configure OIDC**.
+Replace `<tenant-id>` with the Directory (tenant) ID and select **Continue**.
 
 Use a tenant-specific issuer. This keeps sign-in scoped to the tenant you registered instead of relying on a multi-tenant alias.
 
