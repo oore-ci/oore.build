@@ -449,6 +449,14 @@
   .row.set {
     grid-template-columns: minmax(0, 1fr) auto;
   }
+  .qr {
+    width: 128px;
+    height: 128px;
+    margin: 6px 0;
+    border-radius: 6px;
+    background: white;
+    fill: black;
+  }
   .row.wrap {
     align-items: start;
   }

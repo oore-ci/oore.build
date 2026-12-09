@@ -23,7 +23,7 @@ import { client } from '../data/client'
 import { copyText, fileSize, saveText } from '../data/files'
 import { links } from '../data/links'
 import { pollNow } from '../data/live'
-import { can } from '../data/permissions'
+import { can, isTester } from '../data/permissions'
 import { refresh } from '../data/refresh'
 import { refusal } from '../data/refusal'
 import { session } from '../data/session'
@@ -63,6 +63,7 @@ import {
 } from '../kit'
 import { FailedTests, Why } from './build-why'
 import { ReleaseRow } from './release-row'
+import { TesterBuild } from './tester-build'
 
 const GOING_POLL_MS = 5000
 const SHA = 7
@@ -513,7 +514,16 @@ function Loaded(props: { id: string }) {
         : false,
   }))
   return (
-    <Show when={found.data}>{(detail) => <BuildPage detail={detail()} />}</Show>
+    <Show when={found.data}>
+      {(detail) => (
+        <Show
+          when={isTester(session().role)}
+          fallback={<BuildPage detail={detail()} />}
+        >
+          <TesterBuild detail={detail()} />
+        </Show>
+      )}
+    </Show>
   )
 }
 
