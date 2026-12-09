@@ -10,7 +10,7 @@ import {
 } from '@ui-sdk/solid/select'
 import { Switch, SwitchThumb } from '@ui-sdk/solid/switch'
 import type { JSX } from '@solidjs/web'
-import { For, Show } from 'solid-js'
+import { For, lazy, Loading, Show } from 'solid-js'
 
 export interface Option {
   id: string
@@ -64,13 +64,28 @@ interface ChecksField extends Common {
   onChange: (value: Array<string>) => void
 }
 
+export interface SearchField extends Common {
+  kind: 'search'
+  /** The id of the option picked, or '' before one is. */
+  value: string
+  placeholder?: string
+  /** What the list says when nothing matches, such as "No repositories". */
+  none: string
+  /** The options that match what was typed. */
+  find: (text: string) => Promise<Array<Option>>
+  onChange: (value: string) => void
+}
+
 export type FieldProps =
+  | SearchField
   | TextField
   | SecretField
   | NumberField
   | SelectField
   | ToggleField
   | ChecksField
+
+const SearchBox = lazy(() => import('./search-field'))
 
 const invalid = (field: Common) => (field.error ? 'true' : undefined)
 
@@ -240,6 +255,12 @@ function control(field: FieldProps): JSX.Element {
       return <NumberBox field={field} />
     case 'select':
       return <Pick field={field} />
+    case 'search':
+      return (
+        <Loading fallback={<input class="in w" disabled />}>
+          <SearchBox field={field} />
+        </Loading>
+      )
     case 'toggle':
       return <Toggle field={field} />
     case 'checks':

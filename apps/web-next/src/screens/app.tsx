@@ -32,6 +32,7 @@ import {
   type MenuItem,
   type Tab,
 } from '../kit'
+import { AddPipeline } from './add-pipeline'
 import { AppSettings } from './app-settings'
 import { BuildList } from './build-list'
 import { BuildRow } from './build-row'
@@ -58,6 +59,8 @@ function PipelineRow(props: { pipeline: Pipeline; sendsEvents: boolean }) {
 function Overview(props: {
   detail: ProjectDetailResponse
   pipelines: Array<Pipeline>
+  /** Offered where the app has no pipeline yet. */
+  add: Act | undefined
 }) {
   const project = () => props.detail.project
   const everyNeed = useNeeds()
@@ -99,7 +102,7 @@ function Overview(props: {
       </Show>
       <Show
         when={props.pipelines.length > 0}
-        fallback={<Empty title="No pipelines yet" />}
+        fallback={<Empty title="No pipelines yet" action={props.add} />}
       >
         <Section title="Pipelines">
           <For each={props.pipelines} keyed={(pipeline) => pipeline.id}>
@@ -148,10 +151,10 @@ function AppPage(props: { detail: ProjectDetailResponse }) {
     [project().repository_full_name, project().default_branch]
       .filter(Boolean)
       .join(' · ')
-  const runs = () =>
-    (can(session().role, 'builds:write') ||
-      buildsIn(props.detail.current_user_role)) &&
-    startable(pipelines()).length > 0
+  const builds = () =>
+    can(session().role, 'builds:write') ||
+    buildsIn(props.detail.current_user_role)
+  const runs = () => builds() && startable(pipelines()).length > 0
   const action = (): Act | undefined =>
     runs() ? { verb: 'Run build', onAct: () => setRunning(true) } : undefined
 
@@ -198,18 +201,33 @@ function AppPage(props: { detail: ProjectDetailResponse }) {
       overlays.notify('Could not delete the app')
     }
   }
-  const menu = (): Array<MenuItem> =>
-    owns()
+  const [addingPipeline, setAddingPipeline] = createSignal(false)
+  const menu = (): Array<MenuItem> => [
+    ...(builds()
+      ? [{ title: 'Add pipeline', onAct: () => setAddingPipeline(true) }]
+      : []),
+    ...(owns()
       ? [
           { title: 'Edit app', onAct: edit },
           { title: 'Delete app', onAct: () => void remove() },
         ]
-      : []
+      : []),
+  ]
   const tabs = (): [Tab, Tab, ...Array<Tab>] => [
     {
       id: 'overview',
       title: 'Overview',
-      body: () => <Overview detail={props.detail} pipelines={pipelines()} />,
+      body: () => (
+        <Overview
+          detail={props.detail}
+          pipelines={pipelines()}
+          add={
+            builds()
+              ? { verb: 'Add pipeline', onAct: () => setAddingPipeline(true) }
+              : undefined
+          }
+        />
+      ),
     },
     {
       id: 'builds',
@@ -257,6 +275,11 @@ function AppPage(props: { detail: ProjectDetailResponse }) {
           onClose={() => setRunning(false)}
         />
       </Show>
+      <AddPipeline
+        open={addingPipeline()}
+        project={project()}
+        onClose={() => setAddingPipeline(false)}
+      />
       <Sheet
         open={editing()}
         title={`Edit ${project().name}`}

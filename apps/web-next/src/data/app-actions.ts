@@ -59,8 +59,8 @@ export function useAppActions(projectId: () => string) {
         updateProject({ client: client(), path: path(), body }),
       'Projects',
     ),
-    remove: change(
-      (_: void) => deleteProject({ client: client(), path: path() }),
+    remove: change<void, unknown>(
+      () => deleteProject({ client: client(), path: path() }),
       'Projects',
       'Builds',
     ),
@@ -95,9 +95,8 @@ export function useAppActions(projectId: () => string) {
         }),
       'App Stores',
     ),
-    clearAppStore: change(
-      (_: void) =>
-        deleteProjectAppStoreConnection({ client: client(), path: path() }),
+    clearAppStore: change<void, unknown>(
+      () => deleteProjectAppStoreConnection({ client: client(), path: path() }),
       'App Stores',
     ),
     setPlay: change(
@@ -109,8 +108,8 @@ export function useAppActions(projectId: () => string) {
         }),
       'App Stores',
     ),
-    clearPlay: change(
-      (_: void) =>
+    clearPlay: change<void, unknown>(
+      () =>
         deleteProjectGooglePlayConnection({ client: client(), path: path() }),
       'App Stores',
     ),
