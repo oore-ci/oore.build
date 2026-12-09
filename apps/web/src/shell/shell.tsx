@@ -5,6 +5,7 @@ import { getMeOptions } from '@oore/client/solid-query'
 import { useIsRouting, useLocation } from '@solidjs/router'
 import type { JSX } from '@solidjs/web'
 import { useQuery } from '@tanstack/solid-query'
+import { Progress } from '@ui-sdk/solid/progress'
 import { createEffect, Errored, For, lazy, Loading, Show } from 'solid-js'
 import { scoped } from '../data/cache'
 import { client } from '../data/client'
@@ -101,7 +102,7 @@ export function Shell(props: { children: JSX.Element }) {
       <main class="main">
         <Loading>
           <Show when={routing()}>
-            <div class="going" role="progressbar" aria-label="Loading" />
+            <Progress class="going" aria-label="Loading" />
           </Show>
         </Loading>
         <Show when={!alone() && blocker()}>

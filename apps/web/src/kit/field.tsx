@@ -1,6 +1,22 @@
 // Kit: Field. One labelled setting on one row. The label is the only text a
-// field has; an error line appears when the daemon rejects the value.
+// field has; an error line appears when the daemon rejects the value. Every
+// control is the UI SDK's, and the SDK's Field ties it to its label and error.
 import { Checkbox, CheckboxIndicator } from '@ui-sdk/solid/checkbox'
+import {
+  Field as Root,
+  FieldError,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+} from '@ui-sdk/solid/field'
+import { FileInput, FileInputTrigger } from '@ui-sdk/solid/file-input'
+import { Input } from '@ui-sdk/solid/input'
+import { Label } from '@ui-sdk/solid/label'
+import { NumberInput, NumberInputControl } from '@ui-sdk/solid/number-input'
+import {
+  PasswordInput,
+  PasswordInputControl,
+} from '@ui-sdk/solid/password-input'
 import {
   Select,
   SelectContent,
@@ -100,18 +116,14 @@ export type FieldProps =
 
 const SearchBox = lazy(() => import('./search-field'))
 
-const invalid = (field: Common) => (field.error ? 'true' : undefined)
-
 function TextBox(props: { field: TextField }) {
   return (
-    <input
+    <Input
       class={['in w', { mono: props.field.kind === 'code' }]}
-      aria-label={props.field.label}
-      aria-invalid={invalid(props.field)}
       spellcheck={props.field.kind === 'code' ? 'false' : undefined}
       placeholder={props.field.placeholder}
       value={props.field.value}
-      onInput={(event) => props.field.onChange(event.currentTarget.value)}
+      onValueChange={(next) => props.field.onChange(next)}
     />
   )
 }
@@ -119,58 +131,50 @@ function TextBox(props: { field: TextField }) {
 function FileBox(props: { field: FileField }) {
   const picked = () => props.field.value.map((file) => file.name).join(', ')
   return (
-    <label class={['in w file', { mono: picked() !== '' }]}>
-      <input
-        type="file"
-        class="vh"
-        aria-label={props.field.label}
-        aria-invalid={invalid(props.field)}
-        accept={props.field.accept}
-        multiple={props.field.many}
-        onChange={(event) =>
-          props.field.onChange([...(event.currentTarget.files ?? [])])
-        }
-      />
-      {picked() || (props.field.many ? 'Choose files' : 'Choose a file')}
-    </label>
+    <FileInput
+      class="hold"
+      accept={props.field.accept}
+      multiple={props.field.many}
+      value={props.field.value}
+      onValueChange={(files) => props.field.onChange(files)}
+    >
+      <FileInputTrigger class={['in w file', { mono: picked() !== '' }]}>
+        {picked() || (props.field.many ? 'Choose files' : 'Choose a file')}
+      </FileInputTrigger>
+    </FileInput>
   )
 }
 
 function SecretBox(props: { field: SecretField }) {
   return (
-    <input
-      class="in w mono"
-      type="password"
-      autocomplete="off"
-      aria-label={props.field.label}
-      aria-invalid={invalid(props.field)}
-      placeholder={props.field.stored ? '••••••••' : undefined}
+    <PasswordInput
+      class="hold"
+      autoComplete="off"
       value={props.field.value}
-      onInput={(event) => props.field.onChange(event.currentTarget.value)}
-    />
+      onValueChange={(next) => props.field.onChange(next)}
+    >
+      <PasswordInputControl
+        class="in w mono"
+        placeholder={props.field.stored ? '••••••••' : undefined}
+      />
+    </PasswordInput>
   )
 }
 
 function NumberBox(props: { field: NumberField }) {
-  const label = () =>
-    props.field.unit
-      ? `${props.field.label}, ${props.field.unit}`
-      : props.field.label
   return (
     <>
-      <input
-        class="in num"
-        inputmode="numeric"
-        aria-label={label()}
-        aria-invalid={invalid(props.field)}
-        placeholder={props.field.none}
+      <NumberInput
+        class="hold"
+        min={0}
+        format={{ useGrouping: false }}
         value={
-          props.field.none && props.field.value === 0 ? '' : props.field.value
+          props.field.none && props.field.value === 0 ? null : props.field.value
         }
-        onInput={(event) =>
-          props.field.onChange(Number(event.currentTarget.value) || 0)
-        }
-      />
+        onValueChange={(next) => props.field.onChange(next ?? 0)}
+      >
+        <NumberInputControl class="in num" placeholder={props.field.none} />
+      </NumberInput>
       <Show when={props.field.unit}>
         <span>{props.field.unit}</span>
       </Show>
@@ -208,11 +212,7 @@ function Pick(props: { field: SelectField }) {
         if (next !== null) props.field.onChange(String(next))
       }}
     >
-      <SelectTrigger
-        class="in w sel"
-        aria-label={props.field.label}
-        aria-invalid={invalid(props.field)}
-      >
+      <SelectTrigger class="in w sel">
         <SelectValue />
         <Chevron />
       </SelectTrigger>
@@ -227,10 +227,9 @@ function Pick(props: { field: SelectField }) {
   )
 }
 
-function Toggle(props: { field: ToggleField }) {
+function Flip(props: { field: ToggleField }) {
   return (
     <Switch
-      aria-label={props.field.label}
       checked={props.field.value}
       onCheckedChange={(next) => props.field.onChange(next)}
     >
@@ -251,7 +250,7 @@ function Checks(props: { field: ChecksField }) {
   return (
     <For each={props.field.options} keyed={(option) => option.id}>
       {(option) => (
-        <label class="ck">
+        <Label class="ck">
           <Checkbox
             checked={props.field.value.includes(option().id)}
             onCheckedChange={(next) => set(option().id, next === true)}
@@ -275,7 +274,7 @@ function Checks(props: { field: ChecksField }) {
             </CheckboxIndicator>
           </Checkbox>
           {option().title}
-        </label>
+        </Label>
       )}
     </For>
   )
@@ -296,12 +295,12 @@ function control(field: FieldProps): JSX.Element {
       return <FileBox field={field} />
     case 'search':
       return (
-        <Loading fallback={<input class="in w" disabled />}>
+        <Loading fallback={<Input class="in w" disabled />}>
           <SearchBox field={field} />
         </Loading>
       )
     case 'toggle':
-      return <Toggle field={field} />
+      return <Flip field={field} />
     case 'checks':
       return <Checks field={field} />
   }
@@ -315,16 +314,39 @@ function rowClass(field: FieldProps): string {
   return field.options.length > LONG ? 'row set cks long' : 'row set cks'
 }
 
+function Problem(props: { error?: string }) {
+  return (
+    <Show when={props.error}>
+      <FieldError class="err bad" match>
+        {props.error}
+      </FieldError>
+    </Show>
+  )
+}
+
 export function Field(props: FieldProps) {
   return (
-    <div class={rowClass(props)}>
-      <div class="cell">{props.label}</div>
-      <div class="r">{control(props)}</div>
-      <Show when={props.error}>
-        <div class="err bad" role="alert">
-          {props.error}
-        </div>
-      </Show>
-    </div>
+    <Show
+      when={props.kind !== 'checks'}
+      fallback={
+        // Many boxes under one name are a set, not one field.
+        <FieldSet
+          class={rowClass(props)}
+          render={(set) => <div {...set} role="group" />}
+        >
+          <FieldLegend class="cell" render={(legend) => <div {...legend} />}>
+            {props.label}
+          </FieldLegend>
+          <div class="r">{control(props)}</div>
+          <Problem error={props.error} />
+        </FieldSet>
+      }
+    >
+      <Root class={rowClass(props)} invalid={props.error ? true : undefined}>
+        <FieldLabel class="cell">{props.label}</FieldLabel>
+        <div class="r">{control(props)}</div>
+        <Problem error={props.error} />
+      </Root>
+    </Show>
   )
 }

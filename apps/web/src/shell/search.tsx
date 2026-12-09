@@ -1,5 +1,6 @@
 // The sidebar's Search button. Opens with a click or with Cmd or Ctrl + K.
 // The palette itself loads on first use.
+import { Button } from '@ui-sdk/solid/button'
 import { createSignal, lazy, Loading, onSettled, Show } from 'solid-js'
 
 const Palette = lazy(() => import('./palette'))
@@ -24,10 +25,10 @@ export function Search() {
   })
   return (
     <>
-      <button type="button" class="find" onClick={show}>
+      <Button class="find" onClick={show}>
         <span>Search</span>
         <span>{mac ? '⌘K' : 'Ctrl K'}</span>
-      </button>
+      </Button>
       <Show when={wanted()}>
         <Loading>
           <Palette open={open()} onOpenChange={setOpen} />

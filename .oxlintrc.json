@@ -72,6 +72,15 @@
       }
     },
     {
+      // Every control in the web app is a UI SDK component, wrapped by the
+      // kit: no native <button>, <input>, <label> and the like, and no
+      // hand-written widget roles.
+      "files": ["apps/web/**/src/**/*.tsx"],
+      "rules": {
+        "kit/sdk-controls": "error"
+      }
+    },
+    {
       // Screens are built from the kit: no class, no style, no HTML element
       // but a link, no prose, at most three sections in a view.
       "files": ["apps/web/**/src/screens/**/*.tsx"],

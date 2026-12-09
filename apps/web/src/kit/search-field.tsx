@@ -37,12 +37,7 @@ export default function SearchBox(props: { field: SearchField }) {
       }}
       onQueryChange={(text, details) => found.setQuery(text, details)}
     >
-      <ComboboxInput
-        class="in w"
-        aria-label={props.field.label}
-        aria-invalid={props.field.error ? 'true' : undefined}
-        placeholder={props.field.placeholder}
-      />
+      <ComboboxInput class="in w" placeholder={props.field.placeholder} />
       <ComboboxContent sideOffset={4}>
         <ComboboxEmpty>{props.field.none}</ComboboxEmpty>
         <ComboboxList>

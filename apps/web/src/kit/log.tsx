@@ -1,4 +1,6 @@
 // Kit: Log. The one filled block on a page.
+import { Button as Fold } from '@ui-sdk/solid/button'
+import { Input } from '@ui-sdk/solid/input'
 import {
   ScrollArea,
   ScrollAreaContent,
@@ -11,6 +13,7 @@ import { createEffect, createMemo, createSignal, For, Show } from 'solid-js'
 import { Button } from './button'
 import { useOverlays } from './overlays'
 import { State, type StateName } from './state'
+import { Toggle } from './toggle'
 
 export interface LogLine {
   n: number
@@ -174,28 +177,24 @@ export function Log(props: {
         </div>
         <div class="acts">
           <Show when={!brief()}>
-            <input
+            <Input
               class="search"
               type="search"
               aria-label="Find in log"
               placeholder="Find"
               value={find()}
-              onInput={(event) => setFind(event.currentTarget.value)}
+              onValueChange={setFind}
             />
           </Show>
           <Show when={timed()}>
-            <Button
-              quiet
-              pressed={stamps()}
-              onClick={() => setStamps((on) => !on)}
-            >
+            <Toggle pressed={stamps()} onChange={setStamps}>
               Time
-            </Button>
+            </Toggle>
           </Show>
           <Show when={!brief()}>
-            <Button quiet pressed={wrap()} onClick={() => setWrap((on) => !on)}>
+            <Toggle pressed={wrap()} onChange={setWrap}>
               Wrap
-            </Button>
+            </Toggle>
           </Show>
           <Button quiet onClick={copy}>
             Copy
@@ -224,13 +223,9 @@ export function Log(props: {
           >
             <ScrollAreaContent>
               <Show when={folded()}>
-                <button
-                  type="button"
-                  class="fold"
-                  onClick={() => setUnfolded(true)}
-                >
+                <Fold class="fold" onClick={() => setUnfolded(true)}>
                   {folded()} earlier lines
-                </button>
+                </Fold>
               </Show>
               <For each={blocks()} keyed={false}>
                 {(block) => <Block lines={block()} find={needle()} />}

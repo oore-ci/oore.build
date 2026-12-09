@@ -1,5 +1,7 @@
 // Kit: Button. Ink for the one primary action, outline for the rest, quiet
-// for tools inside a part.
+// for tools inside a part. It is the UI SDK's Button, dressed with the kit's
+// classes, for a press or for a link.
+import { Button as Root } from '@ui-sdk/solid/button'
 import type { JSX } from '@solidjs/web'
 import { Show } from 'solid-js'
 
@@ -17,38 +19,32 @@ export function Button(props: {
   primary?: boolean
   quiet?: boolean
   href?: string
-  pressed?: boolean
   pending?: boolean
   submit?: boolean
   onClick?: () => void
   children: JSX.Element
 }) {
   const look = () => ['btn', { pri: props.primary, q: props.quiet }]
-  const pressed = () => {
-    if (props.pressed === undefined) return undefined
-    return props.pressed ? 'true' : 'false'
-  }
   return (
     <Show
       when={props.href}
       fallback={
-        <button
+        <Root
           type={props.submit ? 'submit' : 'button'}
           class={look()}
-          aria-pressed={pressed()}
-          aria-busy={props.pending ? 'true' : undefined}
-          data-pressed={props.pressed ? '' : undefined}
-          data-pending={props.pending ? '' : undefined}
+          // Busy keeps its place in the tab order and takes no press.
           disabled={props.pending}
+          focusableWhenDisabled
+          aria-busy={props.pending ? 'true' : undefined}
           onClick={() => props.onClick?.()}
         >
           {props.children}
-        </button>
+        </Root>
       }
     >
-      <a class={look()} href={props.href}>
+      <Root class={look()} render={(link) => <a {...link} href={props.href} />}>
         {props.children}
-      </a>
+      </Root>
     </Show>
   )
 }

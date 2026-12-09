@@ -14,6 +14,12 @@ One flat surface. Everything is a row. Colour reports state and nothing else.
 2. Screens write no `class`, no `style` and no HTML element except a link.
    Lint: `kit/no-class`, `kit/kit-only`.
 3. The kit is closed: fifteen parts. `src/kit/kit.test.js` pins its exports.
+   Every control in them is a UI SDK component (`@ui-sdk/solid`): a press is
+   its `Button`, a text box its `Input`, a label its `FieldLabel` or `Label`,
+   and so on. Nothing in the app writes a native `<button>`, `<input>`,
+   `<label>` or other control, or a widget `role` by hand (`kit/sdk-controls`).
+   Plain elements are for what the SDK has no component for: links, the
+   table, state marks.
 4. No helper text. No part has a hint, description or subtitle prop, and a
    string of more than eight words fails lint (`kit/no-prose`), outside a
    confirm's consequence and an empty line.

@@ -1,6 +1,7 @@
-// The rules that keep screens inside the kit. They run on
+// The rules that keep screens inside the kit. Most run on
 // `apps/web/src/screens/**` only; the kit and the shell are where
-// classes, styles and HTML elements are allowed to live.
+// classes, styles and HTML elements are allowed to live. `sdk-controls`
+// runs on the whole app: every control is a UI SDK component.
 import { defineRule, eslintCompatPlugin } from '@oxlint/plugins'
 
 import type { ESTree } from '@oxlint/plugins'
@@ -81,6 +82,99 @@ const kitOnlyRule = defineRule({
         const source = node.source.value
         if (ALLOWED_IMPORTS.test(source)) return
         context.report({ node, messageId: 'source', data: { source } })
+      },
+    }
+  },
+})
+
+/**
+ * Native elements the UI SDK has a component for, and the component to use.
+ * The kit wraps them; nothing in the app writes the element itself.
+ */
+const SDK_ELEMENTS = new Map([
+  ['button', 'Button, Toggle or a part trigger'],
+  ['input', 'Input, PasswordInput, NumberInput, FileInput or Checkbox'],
+  ['textarea', 'Textarea'],
+  ['select', 'Select'],
+  ['option', 'SelectItem or ComboboxItem'],
+  ['label', 'FieldLabel or Label'],
+  ['fieldset', 'FieldSet'],
+  ['legend', 'FieldLegend'],
+  ['progress', 'Progress'],
+  ['meter', 'Meter'],
+  ['dialog', 'Dialog, AlertDialog or Drawer'],
+  ['details', 'Collapsible or Accordion'],
+  ['summary', 'CollapsibleTrigger'],
+])
+
+/** Widget roles the UI SDK draws; writing one by hand rebuilds a component. */
+const SDK_ROLES = new Set([
+  'alertdialog',
+  'button',
+  'checkbox',
+  'combobox',
+  'dialog',
+  'listbox',
+  'menu',
+  'menubar',
+  'menuitem',
+  'menuitemcheckbox',
+  'menuitemradio',
+  'meter',
+  'option',
+  'progressbar',
+  'radio',
+  'radiogroup',
+  'scrollbar',
+  'searchbox',
+  'separator',
+  'slider',
+  'spinbutton',
+  'switch',
+  'tab',
+  'tablist',
+  'tabpanel',
+  'textbox',
+  'toolbar',
+  'tooltip',
+  'tree',
+  'treegrid',
+  'treeitem',
+])
+
+const sdkControlsRule = defineRule({
+  meta: {
+    type: 'problem',
+    docs: {
+      description:
+        'Every control is a UI SDK component: no native control elements and no hand-written widget roles.',
+    },
+    messages: {
+      element:
+        '<{{name}}> is a control the UI SDK ships. Use its {{use}} from "@ui-sdk/solid" (in the kit), not the native element.',
+      role: 'role="{{role}}" rebuilds a UI SDK component by hand. Use the "@ui-sdk/solid" component that has this role.',
+    },
+  },
+  createOnce(context) {
+    return {
+      JSXOpeningElement(node) {
+        if (node.name.type !== 'JSXIdentifier') return
+        const use = SDK_ELEMENTS.get(node.name.name)
+        if (use === undefined) return
+        context.report({
+          node,
+          messageId: 'element',
+          data: { name: node.name.name, use },
+        })
+      },
+      JSXAttribute(node) {
+        if (node.name.type !== 'JSXIdentifier' || node.name.name !== 'role') {
+          return
+        }
+        if (node.value?.type !== 'Literal') return
+        const role = String(node.value.value)
+        if (!SDK_ROLES.has(role)) return
+        context.report({ node, messageId: 'role', data: { role } })
       },
     }
   },
@@ -208,6 +302,7 @@ const kitPlugin = eslintCompatPlugin({
     'max-sections': maxSectionsRule,
     'no-class': noClassRule,
     'no-prose': noProseRule,
+    'sdk-controls': sdkControlsRule,
   },
 })
 
