@@ -157,6 +157,27 @@
     border-radius: 50%;
     background: var(--need);
   }
+  /* Signing in and first setup: one narrow column under the wordmark. */
+  .app.alone {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: center;
+  }
+  .app.alone > .top,
+  .app.alone > .main {
+    flex: none;
+    width: 100%;
+    max-width: 560px;
+  }
+  .app.alone > .top {
+    padding: 40px 20px 0;
+  }
+  .app.alone .brand {
+    margin-left: 0;
+  }
+  .app.alone > .main {
+    padding: 44px 20px 72px;
+  }
   .notice {
     display: flex;
     align-items: center;
@@ -181,9 +202,18 @@
   }
   .who {
     margin-top: auto;
-    padding: 4px 8px;
+    padding: 5px 8px;
+    border-radius: 6px;
     color: var(--muted);
     font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .who:hover,
+  .who[data-active] {
+    background: var(--fill);
+    color: var(--ink);
   }
   .main {
     flex: 999 1 560px;

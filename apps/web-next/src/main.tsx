@@ -3,6 +3,8 @@ import '@fontsource-variable/jetbrains-mono'
 import '@ui-sdk/core/layer.css'
 import './kit/kit.css'
 import { render } from '@solidjs/web'
+import { session } from './data/session'
+import { openingAddress } from './data/sign-in'
 import { App } from './shell/app'
 
 async function boot(): Promise<void> {
@@ -12,6 +14,13 @@ async function boot(): Promise<void> {
     const { enableDemo } = await import('./data/demo')
     await enableDemo()
   }
+  // Before the router reads the address: a redirect made while the app
+  // mounts would run outside any loading boundary.
+  const instead = openingAddress(
+    new URL(location.href),
+    session().token !== undefined,
+  )
+  if (instead) history.replaceState(null, '', instead)
   const root = document.getElementById('app')
   if (root) render(() => <App />, root)
 }
