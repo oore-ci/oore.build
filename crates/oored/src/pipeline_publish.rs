@@ -33,10 +33,7 @@ pub(crate) const PLAY_API_BASE: &str =
     "https://androidpublisher.googleapis.com/androidpublisher/v3/applications";
 pub(crate) const PLAY_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-fn store_error(context: &str, e: impl std::fmt::Display) -> ApiFailure {
-    error!(error = %e, "{context}");
-    api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", context)
-}
+use crate::util::store_error;
 
 /// The pipeline's Google Play settings as uploads use them: an empty service
 /// account secret or a missing package is filled in from the app's Google

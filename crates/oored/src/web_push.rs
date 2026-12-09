@@ -50,12 +50,7 @@ pub struct PushMessage {
     pub url: String,
 }
 
-fn store_error(message: &'static str) -> impl FnOnce(sqlx::Error) -> ApiErr {
-    move |e| {
-        error!(error = %e, "{message}");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
-    }
-}
+use crate::util::map_store_error as store_error;
 
 // ── Keys ────────────────────────────────────────────────────────
 

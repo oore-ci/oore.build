@@ -5,13 +5,13 @@ use crate::crypto;
 
 const KEY: [u8; 32] = [7u8; 32];
 
-async fn pool_before_stores() -> (SqlitePool, sqlx::migrate::Migrator) {
+async fn pool_before_stores() -> (SqlitePool, &'static sqlx::migrate::Migrator) {
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
         .unwrap();
-    let migrator = sqlx::migrate!("./migrations");
+    let migrator = &crate::store::MIGRATOR;
     // Everything before 100_project_store_connections.sql.
     migrator.run_to(99, &pool).await.unwrap();
     (pool, migrator)
