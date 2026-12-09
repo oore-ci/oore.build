@@ -7,7 +7,11 @@ import { Shell } from './shell'
 
 const Router = createRouter({
   routes: [
-    { path: '/', component: lazy(() => import('../screens/kit')) },
+    { path: '/', component: lazy(() => import('../screens/home')) },
+    // The kit gallery is a reference for people building screens.
+    ...(import.meta.env.DEV
+      ? [{ path: '/kit', component: lazy(() => import('../screens/kit')) }]
+      : []),
     { path: '*rest', component: lazy(() => import('../screens/not-found')) },
   ],
 })

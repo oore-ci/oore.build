@@ -1,5 +1,6 @@
 // Who is signed in, and to which Oore. Reads the browser storage keys the
 // React app writes, so both apps share one sign-in on the same origin.
+import type { UserRole } from '@oore/client/models'
 import { createSignal } from 'solid-js'
 import * as v from 'valibot'
 
@@ -13,6 +14,11 @@ export interface Session {
   instance: Instance
   /** Absent while signed out. */
   token?: string
+  /**
+   * The role the daemon gave at sign-in. It decides what the interface asks
+   * for; the daemon enforces the policy on every request.
+   */
+  role?: UserRole
 }
 
 const INSTANCES_KEY = 'oore_instances'
@@ -32,6 +38,19 @@ const instancesSchema = v.pipe(
       ),
     }),
   }),
+)
+
+const roles = [
+  'owner',
+  'admin',
+  'developer',
+  'qa_viewer',
+] satisfies Array<UserRole>
+
+const userSchema = v.pipe(
+  v.string(),
+  v.parseJson(),
+  v.object({ role: v.picklist(roles) }),
 )
 
 /** The Oore that served this page, for when no other was ever added. */
@@ -63,10 +82,20 @@ function readToken(instanceId: string): string | undefined {
   return expiresAt * 1000 > Date.now() ? token : undefined
 }
 
+function readRole(instanceId: string): UserRole | undefined {
+  const stored = v.safeParse(
+    userSchema,
+    localStorage.getItem(userKey(instanceId)),
+  )
+  return stored.success ? stored.output.role : undefined
+}
+
 function read(): Session {
   try {
     const instance = readInstance()
-    return { instance, token: readToken(instance.id) }
+    const token = readToken(instance.id)
+    if (!token) return { instance }
+    return { instance, token, role: readRole(instance.id) }
   } catch {
     // Storage is blocked: carry on signed out, against this origin.
     return { instance: sameOrigin() }
