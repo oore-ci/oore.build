@@ -1032,6 +1032,12 @@ jobs:
           ref: ${{ steps.site-source.outputs.ref }}
           path: site-source
 
+      # The self-hosted Macs reuse workspaces, and other jobs check out a
+      # sparse `trusted` holding one script. A checkout into that directory
+      # keeps its sparse pattern, so the installer scripts go missing.
+      - name: Remove an earlier sparse trusted checkout
+        run: rm -rf trusted
+
       - name: Check out the trusted installer source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
