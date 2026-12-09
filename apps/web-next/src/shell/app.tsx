@@ -22,6 +22,22 @@ const Router = createRouter({
       path: '/builds/:buildId',
       component: lazy(() => import('../screens/build')),
     },
+    {
+      path: '/insights',
+      component: lazy(() => import('../screens/insights')),
+    },
+    {
+      path: '/approvals',
+      component: lazy(() => import('../screens/approvals')),
+    },
+    {
+      path: '/approvals/:approvalId',
+      component: lazy(() => import('../screens/approval')),
+    },
+    {
+      path: '/releases/:releaseId',
+      component: lazy(() => import('../screens/release')),
+    },
     // The kit gallery is a reference for people building screens.
     ...(import.meta.env.DEV
       ? [{ path: '/kit', component: lazy(() => import('../screens/kit')) }]

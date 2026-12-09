@@ -5,6 +5,7 @@ import {
   getBuildFailureHintOptions,
   getBuildOptions,
   listArtifactsOptions,
+  listReleasesOptions,
 } from '@oore/client/solid-query'
 import { useNavigate, useParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
@@ -51,6 +52,7 @@ import {
   type Fact,
   type MenuItem,
 } from '../kit'
+import { ReleaseRow } from './release-row'
 
 const GOING_POLL_MS = 5000
 const SHA = 7
@@ -122,6 +124,27 @@ function Files(props: { files: Array<Artifact> }) {
               <Button onClick={() => void download(file())}>Download</Button>
             </Row>
           )}
+        </For>
+      </Section>
+    </Show>
+  )
+}
+
+function Released(props: { buildId: string }) {
+  const listed = useQuery(() =>
+    scoped(
+      listReleasesOptions({
+        client: client(),
+        query: { build_id: props.buildId },
+      }),
+    ),
+  )
+  const releases = () => answer(listed)?.releases ?? []
+  return (
+    <Show when={releases().length > 0}>
+      <Section title="Released">
+        <For each={releases()} keyed={(release) => release.id}>
+          {(release) => <ReleaseRow release={release()} by="store" />}
         </For>
       </Section>
     </Show>
@@ -331,6 +354,7 @@ function BuildPage(props: { detail: BuildDetailResponse }) {
       menu={menu()}
     >
       <Show when={build().status === 'succeeded'}>
+        <Released buildId={buildId()} />
         <Files files={answer(files)?.artifacts ?? []} />
       </Show>
       <Steps

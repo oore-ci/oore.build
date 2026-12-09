@@ -27,6 +27,11 @@ const CONTEXT = 6
  * part being read hold their lines, so a log of any length opens at once.
  */
 const BLOCK = 200
+/**
+ * A finished log this short is read whole: it wraps, and has nothing to
+ * find in.
+ */
+const BRIEF = 12
 /** How far outside the visible part a block is already drawn. */
 const AHEAD = '600px'
 
@@ -115,6 +120,7 @@ export function Log(props: {
   const [stamps, setStamps] = createSignal(false)
   const [wrap, setWrap] = createSignal(false)
 
+  const brief = () => !props.live && props.lines.length <= BRIEF
   const needle = createMemo(() => find().trim().toLowerCase())
   // Not every source records when a line was written.
   const timed = createMemo(() => props.lines.some((line) => line.at))
@@ -143,11 +149,13 @@ export function Log(props: {
   })
   /** Room for the longest line number. */
   const digits = () => String(props.lines.at(-1)?.n ?? 0).length
+  const lineCount = () =>
+    props.lines.length === 1 ? '1 line' : `${props.lines.length} lines`
   const overlays = useOverlays()
   const copy = () => {
     const text = props.lines.map((line) => line.text).join('\n')
     void navigator.clipboard.writeText(text).then(
-      () => overlays.notify(`${props.lines.length} lines copied`),
+      () => overlays.notify(`${lineCount()} copied`),
       () => overlays.notify('Could not copy the log'),
     )
   }
@@ -161,20 +169,20 @@ export function Log(props: {
           <span class="m">
             {needle()
               ? `${shown().length} of ${props.lines.length} lines`
-              : [props.took, `${props.lines.length} lines`]
-                  .filter(Boolean)
-                  .join(' · ')}
+              : [props.took, lineCount()].filter(Boolean).join(' · ')}
           </span>
         </div>
         <div class="acts">
-          <input
-            class="search"
-            type="search"
-            aria-label="Find in log"
-            placeholder="Find"
-            value={find()}
-            onInput={(event) => setFind(event.currentTarget.value)}
-          />
+          <Show when={!brief()}>
+            <input
+              class="search"
+              type="search"
+              aria-label="Find in log"
+              placeholder="Find"
+              value={find()}
+              onInput={(event) => setFind(event.currentTarget.value)}
+            />
+          </Show>
           <Show when={timed()}>
             <Button
               quiet
@@ -184,9 +192,11 @@ export function Log(props: {
               Time
             </Button>
           </Show>
-          <Button quiet pressed={wrap()} onClick={() => setWrap((on) => !on)}>
-            Wrap
-          </Button>
+          <Show when={!brief()}>
+            <Button quiet pressed={wrap()} onClick={() => setWrap((on) => !on)}>
+              Wrap
+            </Button>
+          </Show>
           <Button quiet onClick={copy}>
             Copy
           </Button>
@@ -203,7 +213,7 @@ export function Log(props: {
         </div>
       </Show>
       <div
-        class={['log', { ts: stamps(), wrap: wrap() }]}
+        class={['log', { ts: stamps(), wrap: wrap() || brief() }]}
         style={{ '--digits': digits() }}
       >
         <ScrollArea stickToEnd={props.live} type="hover">

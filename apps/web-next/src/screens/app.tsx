@@ -34,6 +34,7 @@ import {
   type Tab,
 } from '../kit'
 import { AddPipeline } from './add-pipeline'
+import { AppReleases } from './app-releases'
 import { AppSettings } from './app-settings'
 import { BuildList } from './build-list'
 import { BuildRow } from './build-row'
@@ -127,7 +128,7 @@ function Overview(props: {
   )
 }
 
-const TABS = ['overview', 'builds', 'settings'] as const
+const TABS = ['overview', 'builds', 'releases', 'settings'] as const
 type TabId = (typeof TABS)[number]
 
 function AppPage(props: { detail: ProjectDetailResponse }) {
@@ -240,6 +241,11 @@ function AppPage(props: { detail: ProjectDetailResponse }) {
           app={false}
         />
       ),
+    },
+    {
+      id: 'releases',
+      title: 'Releases',
+      body: () => <AppReleases projectId={project().id} />,
     },
     ...(owns()
       ? [
