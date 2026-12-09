@@ -529,7 +529,7 @@ fn approval_mattermost_payload(
     }
     serde_json::json!({
         "text": text,
-        "username": "Oore CI",
+        "username": "Oore",
         "icon_url": "https://static.oore.build/logo-avatar-192.png",
     })
 }
@@ -551,7 +551,7 @@ fn approval_email_html(payload: &serde_json::Value, link: Option<&str>) -> (Stri
   <p>It runs only after someone who could do it themselves approves it. It expires in 24 hours.</p>
   {button}
 </div>
-<p style="color: #9ca3af; font-size: 12px; text-align: center; margin-top: 16px;">Sent by Oore CI</p>
+<p style="color: #9ca3af; font-size: 12px; text-align: center; margin-top: 16px;">Sent by Oore</p>
 </body></html>"#
     );
     (subject, html)
@@ -667,7 +667,7 @@ fn signing_mattermost_payload(
     }
     serde_json::json!({
         "text": text,
-        "username": "Oore CI",
+        "username": "Oore",
         "icon_url": "https://static.oore.build/logo-avatar-192.png",
     })
 }
@@ -693,7 +693,7 @@ fn signing_email_html(payload: &serde_json::Value, link: Option<&str>) -> (Strin
   <p>{advice}</p>
   {button}
 </div>
-<p style="color: #9ca3af; font-size: 12px; text-align: center; margin-top: 16px;">Sent by Oore CI</p>
+<p style="color: #9ca3af; font-size: 12px; text-align: center; margin-top: 16px;">Sent by Oore</p>
 </body></html>"#
     );
     (subject, html)
@@ -1186,7 +1186,7 @@ fn release_notification_payload(
 fn runner_mattermost_payload(payload: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({
         "text": runner_summary(payload, "**"),
-        "username": "Oore CI",
+        "username": "Oore",
         "icon_url": "https://static.oore.build/logo-avatar-192.png",
     })
 }
@@ -1304,7 +1304,7 @@ fn build_mattermost_payload(payload: &serde_json::Value) -> serde_json::Value {
 
     serde_json::json!({
         "text": text,
-        "username": "Oore CI",
+        "username": "Oore",
         "icon_url": "https://static.oore.build/logo-avatar-192.png",
     })
 }
@@ -1386,7 +1386,7 @@ fn release_mattermost_payload(payload: &serde_json::Value) -> serde_json::Value 
     }
     serde_json::json!({
         "text": text,
-        "username": "Oore CI",
+        "username": "Oore",
         "icon_url": "https://static.oore.build/logo-avatar-192.png",
     })
 }
@@ -1481,7 +1481,7 @@ fn feedback_mattermost_payload(payload: &serde_json::Value) -> serde_json::Value
     }
     serde_json::json!({
         "text": text,
-        "username": "Oore CI",
+        "username": "Oore",
         "icon_url": "https://static.oore.build/logo-avatar-192.png",
     })
 }
@@ -1513,7 +1513,7 @@ fn feedback_email_html(payload: &serde_json::Value, link: Option<&str>) -> (Stri
   <p style="white-space: pre-wrap; margin-top: 0;">{message}</p>
   <p style="color: #6b7280; font-size: 14px;">{context}</p>{button}
 </div>
-<p style="color: #9ca3af; font-size: 12px; text-align: center; margin-top: 16px;">Sent by Oore CI</p>
+<p style="color: #9ca3af; font-size: 12px; text-align: center; margin-top: 16px;">Sent by Oore</p>
 </body></html>"#
     );
     (subject, html)
@@ -2311,7 +2311,7 @@ async fn queue_personal(
 
 /// Send a test email to verify SMTP configuration.
 pub async fn send_test_email(config: &SmtpConfig) -> anyhow::Result<()> {
-    send_email_notification(config, "Oore CI — Test Notification", &test_email_html()).await
+    send_email_notification(config, "Oore — Test Notification", &test_email_html()).await
 }
 
 fn test_email_html() -> String {
@@ -2319,10 +2319,10 @@ fn test_email_html() -> String {
         r#"<!DOCTYPE html>
 <html><body style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 600px; margin: 0 auto;">
 <div style="background: #16a34a; color: white; padding: 16px 24px; border-radius: 8px 8px 0 0;">
-  <h2 style="margin: 0;">Oore CI — Test Notification</h2>
+  <h2 style="margin: 0;">Oore — Test Notification</h2>
 </div>
 <div style="padding: 24px; border: 1px solid #e5e7eb; border-top: none; border-radius: 0 0 8px 8px;">
-  <p>This is a test notification from Oore CI. If you received this email, your SMTP configuration is working correctly.</p>
+  <p>This is a test notification from Oore. If you received this email, your SMTP configuration is working correctly.</p>
   <p style="color: #6b7280; font-size: 14px;">Sent at {}</p>
 </div>
 </body></html>"#,
@@ -2398,7 +2398,7 @@ fn build_email_html(payload: &serde_json::Value) -> (String, String) {
     <tr><td style="padding: 8px 0; color: #6b7280;">Status</td><td style="padding: 8px 0; font-weight: 600; color: {color};">{status}</td></tr>{release_row}
   </table>
 </div>
-<p style="color: #9ca3af; font-size: 12px; text-align: center; margin-top: 16px;">Sent by Oore CI</p>
+<p style="color: #9ca3af; font-size: 12px; text-align: center; margin-top: 16px;">Sent by Oore</p>
 </body></html>"#
     );
 
@@ -2423,9 +2423,9 @@ fn runner_email_html(payload: &serde_json::Value) -> (String, String) {
 </div>
 <div style="padding: 24px; border: 1px solid #e5e7eb; border-top: none; border-radius: 0 0 8px 8px;">
   <p>Runner <strong>{runner_name}</strong> went offline (was <em>{from_status}</em>).</p>
-  <p>Please check the runner status in the Oore CI dashboard.</p>
+  <p>Please check the runner status in the Oore dashboard.</p>
 </div>
-<p style="color: #9ca3af; font-size: 12px; text-align: center; margin-top: 16px;">Sent by Oore CI</p>
+<p style="color: #9ca3af; font-size: 12px; text-align: center; margin-top: 16px;">Sent by Oore</p>
 </body></html>"#
     );
 
@@ -2473,9 +2473,9 @@ fn release_email_html(payload: &serde_json::Value) -> (String, String) {
 <div style="padding: 24px; border: 1px solid #e5e7eb; border-top: none; border-radius: 0 0 8px 8px;">
   {reason}
   {console}
-  <p>Open the release in the Oore CI dashboard for details.</p>
+  <p>Open the release in the Oore dashboard for details.</p>
 </div>
-<p style="color: #9ca3af; font-size: 12px; text-align: center; margin-top: 16px;">Sent by Oore CI</p>
+<p style="color: #9ca3af; font-size: 12px; text-align: center; margin-top: 16px;">Sent by Oore</p>
 </body></html>"#
     );
 

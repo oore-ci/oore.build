@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-<h1 align="center">Oore CI</h1>
+<h1 align="center">Oore</h1>
 
 <p align="center">Self-hosted, Flutter-first mobile CI and internal app distribution platform.</p>
 
@@ -27,7 +27,7 @@
 
 ## Overview
 
-Oore CI builds Flutter apps on Macs you control and ships them to testers, Google Play, and the App Store. Builds, signing keys, and artifacts stay on your own hardware. It runs Android, iOS, and macOS builds on a macOS host.
+Oore builds Flutter apps on Macs you control and ships them to testers, Google Play, and the App Store. Builds, signing keys, and artifacts stay on your own hardware. It runs Android, iOS, and macOS builds on a macOS host.
 
 Oore has three parts:
 

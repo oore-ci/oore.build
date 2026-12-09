@@ -1,6 +1,6 @@
-# Contributing to Oore CI
+# Contributing to Oore
 
-Thank you for contributing to Oore CI.
+Thank you for contributing to Oore.
 
 ## Requirements
 
