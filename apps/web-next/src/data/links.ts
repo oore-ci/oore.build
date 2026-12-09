@@ -17,6 +17,10 @@ export const links = {
   appReleases: (projectId: string): string | undefined =>
     `/apps/${projectId}?tab=releases`,
   release: (releaseId: string): string | undefined => `/releases/${releaseId}`,
+  approvals: (): string | undefined => '/approvals',
+  approval: (approvalId: string): string | undefined =>
+    `/approvals/${approvalId}`,
+  insights: (): string | undefined => '/insights',
   /** Step 6. */
   runners: (): string | undefined => undefined,
   /** Step 6. The daemon names the page that repairs an incident. */

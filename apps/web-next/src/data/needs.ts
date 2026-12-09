@@ -2,6 +2,7 @@
 // the Home link, so the two never disagree. Everything here is a plain
 // function of answers the daemon gave; `use-needs.ts` asks the questions.
 import type {
+  ApprovalRequest,
   Build,
   FailingPipelineInsights,
   InboxItem,
@@ -326,6 +327,26 @@ export function approvalNeeds(
           ? links.build(item.build_id)
           : undefined,
       projectId: item.project_id,
+    }))
+}
+
+/** Calls from agents that this person may approve or deny. */
+export function agentNeeds(
+  requests: ReadonlyArray<ApprovalRequest>,
+  nowSeconds: number,
+): Array<Need> {
+  return requests
+    .filter((request) => request.status === 'pending' && request.can_decide)
+    .map((request) => ({
+      key: `agent-${request.id}`,
+      is: 'need',
+      title: `${request.token_name} asks: ${request.summary}`,
+      meta: [request.project_name, span(nowSeconds - request.created_at)]
+        .filter(Boolean)
+        .join(' · '),
+      verb: 'Review',
+      href: links.approval(request.id),
+      projectId: request.project_id ?? undefined,
     }))
 }
 

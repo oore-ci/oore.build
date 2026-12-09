@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'bun:test'
 
 import {
+  agentNeeds,
   approvalNeeds,
   blockedBuilds,
   blockedNeeds,
@@ -227,5 +228,37 @@ test('only approvals from the inbox need you, and broken things rank first', () 
   assert.deepEqual(
     order.map((item) => item.is),
     ['bad', 'need'],
+  )
+})
+
+test('an agent call needs you only while it waits and you may decide', () => {
+  const request = (over) => ({
+    id: 'a1',
+    status: 'pending',
+    can_decide: true,
+    summary: 'Raise a store release to 50%',
+    token_name: 'Release automation',
+    project_id: 'p1',
+    project_name: 'FlutterShop',
+    created_at: NOW - 360,
+    ...over,
+  })
+  const needs = agentNeeds(
+    [
+      request({}),
+      request({ id: 'a2', can_decide: false }),
+      request({ id: 'a3', status: 'approved' }),
+    ],
+    NOW,
+  )
+  assert.deepEqual(
+    needs.map((need) => [need.title, need.meta, need.href]),
+    [
+      [
+        'Release automation asks: Raise a store release to 50%',
+        'FlutterShop · 6m',
+        '/approvals/a1',
+      ],
+    ],
   )
 })

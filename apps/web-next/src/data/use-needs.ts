@@ -3,6 +3,7 @@
 import {
   getBuildInsightsOptions,
   getInboxOptions,
+  listApprovalRequestsOptions,
   listBuildsOptions,
   listOperatorIncidentsOptions,
   listProjectsOptions,
@@ -17,6 +18,7 @@ import { answer } from './answer'
 import { scoped } from './cache'
 import { client } from './client'
 import {
+  agentNeeds,
   approvalNeeds,
   blockedBuilds,
   blockedNeeds,
@@ -93,6 +95,14 @@ export function useNeeds(): () => Array<Need> {
   const releases = useQuery(() =>
     scoped(listReleasesOptions({ client: client(), query: { limit: 200 } })),
   )
+  const agents = useQuery(() =>
+    scoped(
+      listApprovalRequestsOptions({
+        client: client(),
+        query: { status: 'pending', limit: 20 },
+      }),
+    ),
+  )
   const feedback = useQuery(() =>
     scoped(
       listRecentFeedbackOptions({
@@ -146,6 +156,7 @@ export function useNeeds(): () => Array<Need> {
         hour,
       ),
       ...approvalNeeds(answer(inbox)?.items ?? [], now),
+      ...agentNeeds(answer(agents)?.approval_requests ?? [], now),
       ...feedbackNeeds(answer(feedback)?.feedback ?? [], now),
     ])
   }
