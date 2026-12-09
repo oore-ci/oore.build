@@ -2,7 +2,7 @@
 // and a count.
 import { Tabs as Root, TabsList, TabsPanel, TabsTab } from '@ui-sdk/solid/tabs'
 import type { JSX } from '@solidjs/web'
-import { For, Show } from 'solid-js'
+import { For, Loading, Show } from 'solid-js'
 
 export interface Tab {
   id: string
@@ -38,7 +38,14 @@ export function Tabs(props: {
         </For>
       </TabsList>
       <For each={shown()}>
-        {(tab) => <TabsPanel value={tab.id}>{tab.body()}</TabsPanel>}
+        {(tab) => (
+          <TabsPanel value={tab.id}>
+            {/* The tab opens at once and its rows follow. */}
+            <Loading fallback={<div class="skeleton" aria-busy="true" />}>
+              {tab.body()}
+            </Loading>
+          </TabsPanel>
+        )}
       </For>
     </Root>
   )
