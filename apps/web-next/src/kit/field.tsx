@@ -41,6 +41,8 @@ interface NumberField extends Common {
   kind: 'number'
   value: number
   unit?: string
+  /** What the box says at 0 when 0 means unset, such as "No limit". */
+  none?: string
   onChange: (value: number) => void
 }
 
@@ -161,7 +163,10 @@ function NumberBox(props: { field: NumberField }) {
         inputmode="numeric"
         aria-label={label()}
         aria-invalid={invalid(props.field)}
-        value={props.field.value}
+        placeholder={props.field.none}
+        value={
+          props.field.none && props.field.value === 0 ? '' : props.field.value
+        }
         onInput={(event) =>
           props.field.onChange(Number(event.currentTarget.value) || 0)
         }
