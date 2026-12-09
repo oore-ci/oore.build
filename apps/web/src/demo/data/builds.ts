@@ -127,7 +127,7 @@ export const demoBuilds: Array<Build> = [
     trigger_event: 'tag_push',
     trigger_ref: 'v2.4.0',
     commit_sha: 'c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3',
-    approval: { state: 'pending', requested_at: ago(240) },
+    approval: { state: 'pending', requested_at: ago(240), can_decide: true },
     config_snapshot: {},
     queued_at: ago(240),
     created_at: ago(240),

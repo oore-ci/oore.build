@@ -31,7 +31,7 @@ export const demoIntegrations: Array<Integration> = [
     id: INTEGRATION_IDS.gitlab,
     provider: 'gitlab',
     host_url: 'https://gitlab.com',
-    auth_mode: 'oauth_app',
+    auth_mode: 'personal_token',
     status: 'active',
     display_name: 'GitLab CI',
     created_by: USER_IDS.admin,

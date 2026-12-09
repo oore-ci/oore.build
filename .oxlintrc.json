@@ -52,7 +52,10 @@
       }
     },
     {
-      "files": ["apps/web/**/*.{js,jsx,mjs,cjs,ts,tsx}"],
+      "files": [
+        "apps/web/**/*.{js,jsx,mjs,cjs,ts,tsx}",
+        "apps/web-next/**/*.{js,jsx,mjs,cjs,ts,tsx}"
+      ],
       "rules": {
         "anti-slop/no-chained-type-assertions": "error",
         "anti-slop/no-conditional-empty-object-spread": "error",
@@ -70,6 +73,35 @@
         "anti-slop/no-widen-then-assert": "error",
         "anti-slop/require-safety-comment-for-type-assertion": "error"
       }
+    },
+    {
+      // The Solid app: no React, no Tailwind. Its one stylesheet belongs to
+      // the kit, so class names there are not utilities.
+      "files": ["apps/web-next/**/*.{js,jsx,mjs,cjs,ts,tsx}"],
+      "rules": {
+        // React Compiler's rule: a Solid component body runs once, so
+        // assigning a local from a callback is ordinary there.
+        "react/immutability": "off",
+        "tailwindcss/no-conflicting-classes": "off",
+        "tailwindcss/no-duplicate-classes": "off",
+        "tailwindcss/no-contradicting-variants": "off",
+        "tailwindcss/no-unnecessary-whitespace": "off",
+        "tailwindcss/no-deprecated-classes": "off",
+        "tailwindcss/enforce-sort-order": "off",
+        "tailwindcss/enforce-canonical": "off",
+        "tailwindcss/enforce-shorthand": "off"
+      }
+    },
+    {
+      // Screens are built from the kit: no class, no style, no HTML element
+      // but a link, no prose, at most three sections in a view.
+      "files": ["apps/web-next/**/src/screens/**/*.tsx"],
+      "rules": {
+        "kit/kit-only": "error",
+        "kit/max-sections": "error",
+        "kit/no-class": "error",
+        "kit/no-prose": "error"
+      }
     }
   ],
   "jsPlugins": [
@@ -81,6 +113,10 @@
     {
       "name": "anti-slop",
       "specifier": "./apps/web/tools/oxlint/anti-slop/index.ts"
+    },
+    {
+      "name": "kit",
+      "specifier": "./apps/web-next/tools/oxlint/kit/index.ts"
     }
   ],
   "settings": {

@@ -939,6 +939,57 @@ pub(crate) struct WorkflowBinding {
     /// An environment the build publishes to requires approval, so the
     /// build waits for one of the environment's approvers.
     pub environment_approval: bool,
+    /// The App Review settings of a file's `publish.app_store` with
+    /// destination app_store, which the release monitor follows.
+    pub app_store_review: Option<AppStoreReview>,
+}
+
+/// The App Review fields a file's `publish.app_store` sets for destination
+/// app_store. Fields left out keep the pipeline's App Store settings.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct AppStoreReview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submit_for_review: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phased_release: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_type: Option<oore_contract::AppStoreReleaseType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earliest_release_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_previous_submission: Option<bool>,
+}
+
+impl AppStoreReview {
+    pub fn from_spec(spec: &oore_contract::pipeline_config::AppStorePublishSpec) -> Option<Self> {
+        (spec.destination == oore_contract::AppStoreDestination::AppStore).then(|| Self {
+            submit_for_review: spec.submit_for_review,
+            phased_release: spec.phased_release,
+            release_type: spec.release_type,
+            earliest_release_date: spec.earliest_release_date.clone(),
+            cancel_previous_submission: spec.cancel_previous_submission,
+        })
+    }
+
+    /// Apply to a release's settings, as the runner applied them to its upload.
+    pub fn apply(&self, config: &mut oore_contract::AppStorePublishConfig) {
+        config.destination = oore_contract::AppStoreDestination::AppStore;
+        if let Some(submit) = self.submit_for_review {
+            config.submit_for_review = submit;
+        }
+        if let Some(phased) = self.phased_release {
+            config.phased_release = phased;
+        }
+        if let Some(release_type) = self.release_type {
+            config.release_type = release_type;
+        }
+        if let Some(date) = &self.earliest_release_date {
+            config.earliest_release_date = Some(date.clone());
+        }
+        if let Some(cancel) = self.cancel_previous_submission {
+            config.cancel_previous_submission = cancel;
+        }
+    }
 }
 
 impl WorkflowBinding {
@@ -972,6 +1023,9 @@ impl WorkflowBinding {
         }
         if self.environment_approval {
             snapshot["environment_approval"] = serde_json::json!(true);
+        }
+        if let Some(review) = &self.app_store_review {
+            snapshot["app_store_review"] = serde_json::json!(review);
         }
     }
 }
@@ -1548,6 +1602,23 @@ pub(crate) async fn job_testflight_groups(
         .filter(|groups| !groups.is_empty()))
 }
 
+/// The App Review settings the build's file set, from the snapshot.
+pub(crate) async fn job_app_store_review(
+    pool: &SqlitePool,
+    job_id: &str,
+) -> sqlx::Result<Option<AppStoreReview>> {
+    let review: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT json_extract(config_snapshot, '$.app_store_review') FROM builds \
+         WHERE id = ?1 AND json_valid(config_snapshot)",
+    )
+    .bind(job_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(review
+        .flatten()
+        .and_then(|json| serde_json::from_str(&json).ok()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1791,6 +1862,148 @@ mod tests {
         .execute(pool)
         .await
         .unwrap();
+    }
+
+    /// A build held for a track's approval is decided, listed and emailed
+    /// to that track's approvers: a named developer, not a maintainer.
+    #[tokio::test]
+    async fn track_approvers_decide_see_and_hear_about_held_builds() {
+        use crate::project_rbac::{EffectiveProjectRole, person_project_role};
+
+        let pool = pool().await;
+        for statement in [
+            "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
+             VALUES ('u-dev', 'dev@example.com', 'sub-dev', 'developer', 0, 0)",
+            "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
+             VALUES ('u-lead', 'maint@example.com', 'sub-lead', 'developer', 0, 0)",
+            "INSERT INTO project_members (id, project_id, user_id, role, created_by, created_at, updated_at) VALUES ('m1', 'p1', 'u-dev', 'developer', 'u1', 0, 0)",
+            "INSERT INTO project_members (id, project_id, user_id, role, created_by, created_at, updated_at) VALUES ('m2', 'p1', 'u-lead', 'maintainer', 'u1', 0, 0)",
+            "INSERT INTO project_environments (id, project_id, env_key, name, position, store, track, approval_required, policy_json, created_at, updated_at) \
+             VALUES ('e-prod', 'p1', 'production', 'Production', 1, 'google_play', 'production', 1, '{}', 0, 0)",
+            "INSERT INTO environment_approvers (environment_id, user_id, created_at) VALUES ('e-prod', 'u-dev', 0)",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+        add_build(
+            &pool,
+            "b-held",
+            1,
+            serde_json::json!({ "publish_environments": { "android": "e-prod" } }),
+        )
+        .await;
+        add_build(&pool, "b-plain", 2, serde_json::json!({})).await;
+        sqlx::query("UPDATE builds SET status = 'queued', approval_state = 'pending', approval_requested_at = 0")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let role = |user: &'static str| {
+            let pool = pool.clone();
+            async move {
+                person_project_role(&pool, user, "developer", "p1")
+                    .await
+                    .unwrap()
+            }
+        };
+        let may = |user: &'static str, build: &'static str| {
+            let pool = pool.clone();
+            async move {
+                let role = person_project_role(&pool, user, "developer", "p1")
+                    .await
+                    .unwrap();
+                crate::builds::may_decide_build_approval(&pool, "p1", build, &role, user)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert!(matches!(
+            role("u-dev").await,
+            EffectiveProjectRole::Member(_)
+        ));
+        assert!(may("u-dev", "b-held").await);
+        assert!(!may("u-lead", "b-held").await);
+        // Without a track, maintainers decide as before.
+        assert!(!may("u-dev", "b-plain").await);
+        assert!(may("u-lead", "b-plain").await);
+
+        let inbox = |user: &'static str| {
+            let pool = pool.clone();
+            async move {
+                crate::personal::inbox_for(&pool, user, "x@example.com", "developer", 0)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .filter(|item| item.id.starts_with("approval:"))
+                    .map(|item| item.id)
+                    .collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(inbox("u-dev").await, vec!["approval:b-held".to_string()]);
+        assert_eq!(inbox("u-lead").await, vec!["approval:b-plain".to_string()]);
+
+        assert!(
+            crate::builds::person_may_approve_for_environments(
+                &pool,
+                "p1",
+                "u-dev",
+                "developer",
+                &["e-prod".to_string()],
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            !crate::builds::person_may_approve_for_environments(
+                &pool,
+                "p1",
+                "u-lead",
+                "developer",
+                &["e-prod".to_string()],
+            )
+            .await
+            .unwrap()
+        );
+    }
+
+    /// A file's App Review settings reach the release monitor's settings.
+    #[tokio::test]
+    async fn app_review_settings_from_the_file_are_kept_for_the_monitor() {
+        use oore_contract::pipeline_config::AppStorePublishSpec;
+        use oore_contract::{AppStoreDestination, AppStorePublishConfig, AppStoreReleaseType};
+
+        let spec: AppStorePublishSpec = serde_json::from_value(serde_json::json!({
+            "destination": "app_store",
+            "submit_for_review": true,
+            "release_type": "manual",
+        }))
+        .unwrap();
+        let review = AppStoreReview::from_spec(&spec).unwrap();
+        let testflight: AppStorePublishSpec =
+            serde_json::from_value(serde_json::json!({ "destination": "testflight" })).unwrap();
+        assert!(AppStoreReview::from_spec(&testflight).is_none());
+
+        let pool = pool().await;
+        let mut snapshot = serde_json::json!({});
+        WorkflowBinding {
+            app_store_review: Some(review.clone()),
+            ..WorkflowBinding::default()
+        }
+        .write_to(&mut snapshot);
+        add_build(&pool, "b-review", 1, snapshot).await;
+        assert_eq!(
+            job_app_store_review(&pool, "b-review").await.unwrap(),
+            Some(review.clone())
+        );
+
+        let mut config = AppStorePublishConfig {
+            phased_release: true,
+            ..AppStorePublishConfig::default()
+        };
+        review.apply(&mut config);
+        assert_eq!(config.destination, AppStoreDestination::AppStore);
+        assert!(config.submit_for_review);
+        assert!(config.phased_release, "fields the file leaves out stay");
+        assert_eq!(config.release_type, AppStoreReleaseType::Manual);
     }
 
     /// A workflow that signs with an App Store identity from the library

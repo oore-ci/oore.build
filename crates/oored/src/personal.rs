@@ -383,24 +383,60 @@ pub async fn inbox_for(
     let mut items = Vec::new();
 
     let approvable = approvable_projects(pool, user_id, role).await?;
-    if !approvable.is_empty() {
+    if !names.is_empty() {
         let rows = sqlx::query(
             "SELECT b.id, b.project_id, b.build_number, b.branch, b.approval_requested_at, \
-                    b.created_at, pl.name AS pipeline_name \
+                    b.created_at, pl.name AS pipeline_name, \
+                    (SELECT group_concat(e.id) FROM json_each(b.config_snapshot, '$.publish_environments') j \
+                     JOIN project_environments e ON e.id = j.value AND e.project_id = b.project_id \
+                     WHERE e.approval_required = 1 AND json_valid(b.config_snapshot)) AS approval_environments \
              FROM builds b LEFT JOIN pipelines pl ON pl.id = b.pipeline_id \
              WHERE b.status = 'queued' AND b.approval_state = 'pending' \
              ORDER BY b.created_at DESC LIMIT 100",
         )
         .fetch_all(pool)
         .await?;
+        // Builds held for the same tracks share one answer.
+        let mut decided: HashMap<(String, String), bool> = HashMap::new();
         for row in rows {
             let project_id: String = row.get("project_id");
-            if !approvable.contains(&project_id) {
-                continue;
-            }
             let Some(project_name) = names.get(&project_id) else {
                 continue;
             };
+            let build_id: String = row.get("id");
+            // A build that publishes to a track with an approval rule waits
+            // for that track's approvers, not for the app's maintainers.
+            let environments: Option<String> = row.try_get("approval_environments").ok().flatten();
+            let can_decide = match environments.filter(|ids| !ids.is_empty()) {
+                None => approvable.contains(&project_id),
+                Some(ids) => {
+                    let key = (project_id.clone(), ids);
+                    match decided.get(&key) {
+                        Some(can) => *can,
+                        None => {
+                            let environment_ids: Vec<String> =
+                                key.1.split(',').map(str::to_string).collect();
+                            let can = crate::builds::person_may_approve_for_environments(
+                                pool,
+                                &project_id,
+                                user_id,
+                                role,
+                                &environment_ids,
+                            )
+                            .await
+                            .unwrap_or_else(|error| {
+                                warn!(%error, build_id, "could not check the track's approvers");
+                                false
+                            });
+                            decided.insert(key, can);
+                            can
+                        }
+                    }
+                }
+            };
+            if !can_decide {
+                continue;
+            }
             let number: i64 = row.try_get("build_number").unwrap_or_default();
             let pipeline: Option<String> = row.get("pipeline_name");
             let branch: Option<String> = row.try_get("branch").ok().flatten();
@@ -415,7 +451,7 @@ pub async fn inbox_for(
                     .join(" · "),
                 project_id,
                 project_name: project_name.clone(),
-                build_id: Some(row.get("id")),
+                build_id: Some(build_id),
                 release_id: None,
                 at: row
                     .get::<Option<i64>, _>("approval_requested_at")
@@ -831,6 +867,8 @@ pub enum Audience<'a> {
     BuildOwner { email: &'a str, status: &'a str },
     /// Everyone who can approve builds in the app.
     Approvers { project_id: &'a str },
+    /// The people who may decide one build, such as a track's approvers.
+    BuildApprovers { user_ids: &'a [String] },
     /// Everyone who pinned the app.
     Followers { project_id: &'a str },
 }
@@ -845,7 +883,7 @@ fn wants(preferences: &NotificationPreferences, audience: &Audience<'_>) -> bool
             PersonalBuildEvents::Failed => matches!(*status, "failed" | "timed_out"),
             PersonalBuildEvents::All => true,
         },
-        Audience::Approvers { .. } => preferences.approvals,
+        Audience::Approvers { .. } | Audience::BuildApprovers { .. } => preferences.approvals,
         Audience::Followers { .. } => preferences.followed_releases,
     }
 }
@@ -888,6 +926,7 @@ pub async fn queue_for_audience(
                         .await?
                             > 0)
             }
+            Audience::BuildApprovers { user_ids } => user_ids.contains(&user_id),
             Audience::Followers { project_id } => {
                 sqlx::query_scalar::<_, i64>(
                     "SELECT COUNT(*) FROM user_favorite_projects \

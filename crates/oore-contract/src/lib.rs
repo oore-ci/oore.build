@@ -1766,6 +1766,11 @@ pub struct BuildApproval {
     pub decided_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// For a pending approval on a single build: whether the caller may
+    /// approve or reject it. A build that publishes to a track with an
+    /// approval rule is decided by that track's approvers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_decide: Option<bool>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -7287,7 +7292,9 @@ pub struct PipelineAppStorePublishResponse {
     /// Whether the pipeline's iOS signing has an App Store Connect API key,
     /// its own or a shared one.
     pub has_api_key: bool,
-    /// Whether the pipeline's iOS signing exports App Store IPAs.
+    /// Whether builds can export App Store IPAs: the pipeline's iOS signing
+    /// does, or the app's signing library has an App Store distribution
+    /// identity a workflow can use.
     pub app_store_export: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<i64>,

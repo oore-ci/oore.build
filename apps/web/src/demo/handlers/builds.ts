@@ -659,6 +659,7 @@ export const buildHandlers = [
           decided_by: persona.email,
           decided_at: ago(0),
           reason,
+          can_decide: undefined,
         }
         build.updated_at = ago(0)
         if (!approved) {

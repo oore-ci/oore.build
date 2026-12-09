@@ -88,6 +88,7 @@ import {
   BUILD_IDS,
   DEMO_AUTH_EXPIRES_AT,
   DEMO_INSTANCE_ID,
+  DEMO_USER_EMAIL,
   INTEGRATION_IDS,
   PIPELINE_IDS,
   PROJECT_IDS,
@@ -125,6 +126,7 @@ export interface DemoPersona {
 interface DemoOidcSettings {
   configured: boolean
   issuer: string
+  clientId: string
   hasClientSecret: boolean
   configuredAt: number
 }
@@ -182,6 +184,8 @@ interface DemoState {
   lastCleanup: RetentionCleanupSummary | null
   projectRetentionOverrides: Partial<Record<string, ProjectRetentionOverride>>
   setupStatus: SetupStatus
+  /** The owner first setup has created, once it has. */
+  setupOwnerEmail: string | null
   androidSigning: Partial<Record<string, JsonObject>>
   iosSigning: Partial<Record<string, JsonObject>>
   iosDevices: Partial<Record<string, Array<JsonObject>>>
@@ -266,6 +270,48 @@ function clone<T>(value: T): T {
   return structuredClone(value)
 }
 
+/**
+ * The apps that fill the list past its first page, so paging, search and
+ * sorting have something believable to show.
+ */
+const GENERATED_APPS: ReadonlyArray<readonly [name: string, about: string]> = [
+  ['Rider', 'Customer app for booking and tracking rides'],
+  ['Driver', 'Driver app with trips, earnings and navigation'],
+  ['Kitchen Display', 'Order screen for restaurant kitchens'],
+  ['Merchant', 'Store owners manage menus, orders and payouts'],
+  ['Loyalty', 'Points, rewards and member offers'],
+  ['Warehouse Scanner', 'Barcode scanning for picking and stock counts'],
+  ['Field Sales', 'Visits, quotes and orders for the sales team'],
+  ['Support Chat', 'In-app chat with the support desk'],
+  ['Fleet Tracker', 'Live vehicle positions for dispatchers'],
+  ['Point of Sale', 'Tablet checkout for stores'],
+  ['Courier', 'Pickup and delivery runs for couriers'],
+  ['Inventory', 'Stock levels and transfers across stores'],
+  ['Onboarding', 'Sign-up and identity checks for new partners'],
+  ['Kiosk', 'Self-service ordering on a fixed tablet'],
+  ['Wallet', 'Balance, top-ups and payment methods'],
+  ['Partner Portal', 'Reports and settings for partner businesses'],
+  ['Bookings', 'Appointments and table reservations'],
+  ['Returns', 'Refunds and returned items'],
+  ['Staff Rota', 'Shifts, swaps and time off'],
+]
+
+/** The first generated app is number 6: five demo apps come before it. */
+const FIRST_GENERATED = 6
+
+function generatedApp(number: number) {
+  return GENERATED_APPS[number - FIRST_GENERATED]
+}
+
+/** The repository behind a demo app, named after it. */
+function generatedRepositoryName(number: number): string {
+  if (number === 4) return 'acme-corp/developer-tools'
+  if (number === 5) return 'acme-corp/workflow-discovery'
+  const app = generatedApp(number)
+  if (!app) return `acme-corp/service-${String(number).padStart(3, '0')}`
+  return `acme-corp/${app[0].toLowerCase().replaceAll(' ', '-')}`
+}
+
 function makeGeneratedRepositories(): Array<IntegrationRepository> {
   return Array.from({ length: 52 }, (_, index) => {
     const number = index + 4
@@ -274,7 +320,7 @@ function makeGeneratedRepositories(): Array<IntegrationRepository> {
       id: `repo-${suffix}`,
       installation_id: 'install-001',
       external_id: String(1_000 + number),
-      full_name: `acme-corp/mobile-service-${suffix}`,
+      full_name: generatedRepositoryName(number),
       default_branch: number % 3 === 0 ? 'develop' : 'main',
       is_private: number % 4 !== 0,
       allow_direct_macos_runner: number % 5 !== 0,
@@ -309,17 +355,17 @@ function demoWorkflowFile(
 }
 
 function makeGeneratedProjects(): Array<DemoProject> {
-  return Array.from({ length: 19 }, (_, index) => {
-    const number = index + 6
+  return GENERATED_APPS.map(([name, about], index) => {
+    const number = index + FIRST_GENERATED
     const suffix = String(number).padStart(3, '0')
     const hasSource = number !== 24
     return {
       id: `proj-demo-generated-${suffix}`,
-      name: `Mobile Service ${suffix}`,
-      description: `Generated demo project ${suffix} for collection pagination`,
+      name,
+      description: about,
       repository_id: hasSource ? `repo-${suffix}` : undefined,
       repository_full_name: hasSource
-        ? `acme-corp/mobile-service-${suffix}`
+        ? generatedRepositoryName(number)
         : undefined,
       repository_avatar_url:
         number % 2 === 0 ? GITHUB_DEMO_AVATAR_URL : GITLAB_DEMO_AVATAR_URL,
@@ -341,7 +387,7 @@ function makeExtraProjects(): Array<DemoProject> {
       description:
         'Developer-owned tooling with project-level developer access',
       repository_id: 'repo-004',
-      repository_full_name: 'acme-corp/mobile-service-004',
+      repository_full_name: generatedRepositoryName(4),
       repository_avatar_url: GITHUB_DEMO_AVATAR_URL,
       default_branch: 'main',
       settings: {},
@@ -355,7 +401,7 @@ function makeExtraProjects(): Array<DemoProject> {
       name: 'WorkflowDiscovery',
       description: 'Linked repository waiting for its first imported workflow',
       repository_id: 'repo-005',
-      repository_full_name: 'acme-corp/mobile-service-005',
+      repository_full_name: generatedRepositoryName(5),
       repository_avatar_url: GITLAB_DEMO_AVATAR_URL,
       default_branch: 'main',
       settings: {},
@@ -809,7 +855,7 @@ export function createDemoState(
       id: 'delivery-demo-pending-006',
       channel_id: notificationChannels[0].id,
       build_id: EXTRA_BUILD_IDS.scheduled,
-      event_type: 'scheduled',
+      event_type: 'timed_out',
       status: 'pending' as const,
       attempt_count: 0,
       created_at: ago(120),
@@ -1056,6 +1102,7 @@ export function createDemoState(
     oidc: {
       configured: true,
       issuer: 'https://accounts.google.com',
+      clientId: '418220617342-oore.apps.googleusercontent.com',
       hasClientSecret: false,
       configuredAt: ago(86400 * 30),
     },
@@ -1070,6 +1117,7 @@ export function createDemoState(
       setup_mode: false,
       is_configured: true,
     },
+    setupOwnerEmail: DEMO_USER_EMAIL,
     androidSigning: clone(demoAndroidSigning),
     iosSigning: {},
     iosDevices: {},
@@ -1160,6 +1208,15 @@ export function createDemoState(
       remote_auth_mode: 'oidc',
       setup_mode: true,
       is_configured: false,
+    }
+    // Nothing is stored yet: setup starts from an empty form.
+    state.setupOwnerEmail = null
+    state.oidc = {
+      configured: false,
+      issuer: '',
+      clientId: '',
+      hasClientSecret: false,
+      configuredAt: 0,
     }
     state.preferences.runtime_mode = 'local'
   }
