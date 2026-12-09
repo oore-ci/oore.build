@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  answered,
   approvalState,
   asker,
   decided,
-  jsonLines,
   ran,
+  sends,
   settled,
 } from './approvals'
 
@@ -52,12 +53,16 @@ describe('a call that waits for a person', () => {
     ).toBe('Expired 1d ago')
   })
 
-  test('what it sends, a line each', () => {
-    expect(jsonLines({ fraction: 0.5 })).toEqual([
+  test('what it sends and what it answered, a line each', () => {
+    expect(sends({ request_body: { fraction: 0.5 } })).toEqual([
       { n: 1, text: '{' },
       { n: 2, text: '  "fraction": 0.5' },
       { n: 3, text: '}' },
     ])
-    expect(jsonLines(null)).toEqual([])
+    expect(sends({ request_body: null })).toEqual([])
+    expect(answered({ result: { status: 200, body: true } })).toEqual([
+      { n: 1, text: 'true' },
+    ])
+    expect(answered({ result: null })).toEqual([])
   })
 })

@@ -36,7 +36,7 @@ const SEND = {
   resubmit: resubmitRelease,
   resume: resumeRelease,
   retry: retryRelease,
-} satisfies Record<ReleaseAction, unknown>
+}
 
 export function useReleaseAction(releaseId: () => string) {
   return useMutation(() => ({

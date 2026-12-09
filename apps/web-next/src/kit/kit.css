@@ -1201,6 +1201,7 @@
       -webkit-box-orient: vertical;
       -webkit-line-clamp: 2;
       overflow: hidden;
+      overflow-wrap: anywhere;
     }
     .row > .cell > .t + .m {
       margin-left: 0;

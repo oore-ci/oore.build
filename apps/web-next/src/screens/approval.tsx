@@ -7,10 +7,11 @@ import { useQuery } from '@tanstack/solid-query'
 import { Show } from 'solid-js'
 import {
   abilityLabel,
+  answered,
   approvalState,
   isWaiting,
-  jsonLines,
   ran,
+  sends,
   settled,
   statusLabel,
 } from '../data/approvals'
@@ -79,12 +80,12 @@ function ApprovalPage(props: { request: ApprovalRequest }) {
       action={action()}
       menu={menu()}
     >
-      <Show when={jsonLines(request().request_body).length > 0}>
+      <Show when={sends(request()).length > 0}>
         <Log
           of={`${request().id}:sends`}
           title="Sends"
           state="none"
-          lines={jsonLines(request().request_body)}
+          lines={sends(request())}
         />
       </Show>
       <Show when={request().result}>
@@ -93,7 +94,7 @@ function ApprovalPage(props: { request: ApprovalRequest }) {
             of={`${request().id}:answer`}
             title={`Answered HTTP ${result().status}`}
             state={ran(request()) ? 'ok' : 'bad'}
-            lines={jsonLines(result().body)}
+            lines={answered(request())}
           />
         )}
       </Show>

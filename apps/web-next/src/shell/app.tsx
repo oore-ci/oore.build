@@ -23,6 +23,10 @@ const Router = createRouter({
       component: lazy(() => import('../screens/build')),
     },
     {
+      path: '/insights',
+      component: lazy(() => import('../screens/insights')),
+    },
+    {
       path: '/approvals',
       component: lazy(() => import('../screens/approvals')),
     },

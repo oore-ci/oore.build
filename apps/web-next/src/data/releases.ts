@@ -218,11 +218,7 @@ export function standing(release: Release, nowSeconds: number): string {
 }
 
 /** The newest release on each track of each store, and the ones before. */
-export function byTrack(releases: ReadonlyArray<Release>): {
-  appStore: Array<Release>
-  play: Array<Release>
-  earlier: Array<Release>
-} {
+export function byTrack(releases: ReadonlyArray<Release>) {
   const newestFirst = releases.toSorted(
     (one, other) => other.created_at - one.created_at,
   )
@@ -431,10 +427,7 @@ const STOPS = new Set<ReleaseAction>([
 ])
 
 /** What the daemon allows now, in order; the first that moves it on leads. */
-export function offered(release: Release): {
-  lead: ReleaseAction | undefined
-  rest: Array<ReleaseAction>
-} {
+export function offered(release: Release) {
   const allowed = ORDER.filter((action) =>
     release.allowed_actions.includes(action),
   )

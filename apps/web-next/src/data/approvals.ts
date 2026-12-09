@@ -88,10 +88,22 @@ export function decided(request: ApprovalRequest, nowSeconds: number): string {
     : `${statusLabel(request)} ${settled(request, nowSeconds)}`
 }
 
-/** A JSON value as the lines of a log. */
-export function jsonLines(value: unknown): Array<{ n: number; text: string }> {
-  if (value === null || value === undefined) return []
-  return JSON.stringify(value, null, 2)
-    .split('\n')
-    .map((text, index) => ({ n: index + 1, text }))
+function lines(json: string): Array<{ n: number; text: string }> {
+  return json.split('\n').map((text, index) => ({ n: index + 1, text }))
+}
+
+/** What the call would send, as the lines of a log. */
+export function sends(request: Pick<ApprovalRequest, 'request_body'>) {
+  const body = request.request_body
+  return body === null || body === undefined
+    ? []
+    : lines(JSON.stringify(body, null, 2))
+}
+
+/** What the call answered once it ran, as the lines of a log. */
+export function answered(request: Pick<ApprovalRequest, 'result'>) {
+  const body = request.result?.body
+  return body === null || body === undefined
+    ? []
+    : lines(JSON.stringify(body, null, 2))
 }
