@@ -1,5 +1,5 @@
 // Home: what needs you, what is moving, and how every app is doing.
-import { For, Show } from 'solid-js'
+import { For, lazy, Show } from 'solid-js'
 import {
   buildState,
   buildTitle,
@@ -8,6 +8,8 @@ import {
   workload,
 } from '../data/builds'
 import { links } from '../data/links'
+import { isTester } from '../data/permissions'
+import { session } from '../data/session'
 import { nowSeconds } from '../data/time'
 import { answer } from '../data/answer'
 import { appLines } from '../data/apps'
@@ -18,7 +20,18 @@ import { AppTable } from './app-table'
 /** Home shows the apps built last; the Apps screen lists every one. */
 const HOME_APPS = 8
 
+// A tester has their own Home: what to install, not what to fix.
+const TesterHome = lazy(() => import('./tester-home'))
+
 export default function Home() {
+  return (
+    <Show when={isTester(session().role)} fallback={<TeamHome />}>
+      <TesterHome />
+    </Show>
+  )
+}
+
+function TeamHome() {
   const needs = useNeeds()
   const { builds, insights, projects, runners, seesRunners } = homeQueries()
 

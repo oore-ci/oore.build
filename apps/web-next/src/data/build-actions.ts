@@ -3,6 +3,7 @@
 import {
   approveBuild,
   cancelBuild,
+  createArtifactInstallLink,
   generateDownloadLink,
   rejectBuild,
   rerunBuild,
@@ -56,4 +57,16 @@ export async function downloadAddress(artifactId: string): Promise<string> {
     path: { artifact_id: artifactId },
   })
   return new URL(link.download_url, session().instance.baseUrl).href
+}
+
+/**
+ * A short-lived address that installs the file on the phone that opens it:
+ * the download on Android, the install prompt on an iPhone.
+ */
+export async function installAddress(artifactId: string): Promise<string> {
+  const link = await createArtifactInstallLink({
+    client: client(),
+    path: { artifact_id: artifactId },
+  })
+  return new URL(link.install_url, session().instance.baseUrl).href
 }

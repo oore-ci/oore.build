@@ -46,3 +46,8 @@ export function buildsIn(role: ProjectRole): boolean {
 export function manages(role: ProjectRole): boolean {
   return role === 'maintainer'
 }
+
+/** A tester is here to install builds and say what they found. */
+export function isTester(role: UserRole | undefined): boolean {
+  return role === 'qa_viewer'
+}

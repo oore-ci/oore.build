@@ -9,12 +9,13 @@ import { createEffect, Errored, For, lazy, Loading, Show } from 'solid-js'
 import { personName } from '../data/account'
 import { scoped } from '../data/cache'
 import { client } from '../data/client'
+import { isTester } from '../data/permissions'
 import { session } from '../data/session'
 import { signInHref, standsAlone } from '../data/sign-in'
 import { Notice, type Blocker } from '../kit/notice'
 import { Pending } from '../kit/pending'
 import { Failed } from './failed'
-import { places, settingsFor } from './places'
+import { placesFor, settingsFor } from './places'
 import { Search } from './search'
 import { Wordmark } from './wordmark'
 
@@ -128,11 +129,11 @@ function Sidebar() {
       </a>
       <Search />
       <nav class="nav" aria-label="Workspace">
-        <For each={places}>
+        <For each={placesFor(session().role)}>
           {(place) => (
             <a href={place.href}>
               <span>{place.title}</span>
-              <Show when={place.href === '/'}>
+              <Show when={place.href === '/' && !isTester(session().role)}>
                 <Errored fallback={() => undefined}>
                   <Loading>
                     <NeedsDot />

@@ -10,9 +10,14 @@ import {
 import { useNavigate, useParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
 import { createMemo, createSignal, For, Show } from 'solid-js'
-import { downloadAddress, useBuildActions } from '../data/build-actions'
+import {
+  downloadAddress,
+  installAddress,
+  useBuildActions,
+} from '../data/build-actions'
 import { useBuildLog } from '../data/build-log'
 import { inWords, isGoing, verdict } from '../data/builds'
+import { installDevice, installFor } from '../data/installs'
 import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
 import { copyText, fileSize, saveText } from '../data/files'
@@ -112,6 +117,16 @@ function Files(props: { files: Array<Artifact> }) {
       overlays.notify(`Could not download ${file.name}`)
     }
   }
+  // On a phone, the file made for it installs instead of downloading.
+  const mine = () =>
+    installFor(props.files, installDevice(navigator.userAgent), nowSeconds())
+  const install = async (file: Artifact) => {
+    try {
+      location.assign(await installAddress(file.id))
+    } catch {
+      overlays.notify(`Could not install ${file.name}`)
+    }
+  }
   return (
     <Show when={props.files.length > 0}>
       <Section title="Files">
@@ -121,7 +136,18 @@ function Files(props: { files: Array<Artifact> }) {
               title={file().name}
               meta={file().file_size ? fileSize(file().file_size ?? 0) : ''}
             >
-              <Button onClick={() => void download(file())}>Download</Button>
+              <Show
+                when={mine()?.id === file().id}
+                fallback={
+                  <Button onClick={() => void download(file())}>
+                    Download
+                  </Button>
+                }
+              >
+                <Button primary onClick={() => void install(file())}>
+                  Install
+                </Button>
+              </Show>
             </Row>
           )}
         </For>

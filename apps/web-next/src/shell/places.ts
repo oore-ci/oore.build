@@ -1,20 +1,28 @@
 // Every place the sidebar and the search can take you. A place appears here
 // in the same change that adds its screen, so no link leads to nothing.
 import type { UserRole } from '@oore/client/models'
+import { isTester } from '../data/permissions'
 
 export interface Place {
   title: string
   href: string
 }
 
-export const places: Array<Place> = [
+const PLACES: Array<Place & { team?: boolean }> = [
   { title: 'Home', href: '/' },
   { title: 'Apps', href: '/apps' },
   { title: 'Builds', href: '/builds' },
-  { title: 'Insights', href: '/insights' },
-  { title: 'Approvals', href: '/approvals' },
-  ...(import.meta.env.DEV ? [{ title: 'Kit', href: '/kit' }] : []),
+  { title: 'Insights', href: '/insights', team: true },
+  { title: 'Approvals', href: '/approvals', team: true },
+  ...(import.meta.env.DEV ? [{ title: 'Kit', href: '/kit', team: true }] : []),
 ]
+
+/** A tester installs builds; how the team is doing is not their page. */
+export function placesFor(role: UserRole | undefined): Array<Place> {
+  return PLACES.filter((place) => !place.team || !isTester(role)).map(
+    ({ title, href }) => ({ title, href }),
+  )
+}
 
 /** Who a settings page is for: people who run builds, or who run Oore. */
 type Audience = 'operators' | 'admins'
