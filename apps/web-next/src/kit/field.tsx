@@ -1,0 +1,262 @@
+// Kit: Field. One labelled setting on one row. The label is the only text a
+// field has; an error line appears when the daemon rejects the value.
+import { Checkbox, CheckboxIndicator } from '@ui-sdk/solid/checkbox'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@ui-sdk/solid/select'
+import { Switch, SwitchThumb } from '@ui-sdk/solid/switch'
+import type { JSX } from '@solidjs/web'
+import { For, Show } from 'solid-js'
+
+export interface Option {
+  id: string
+  title: string
+}
+
+interface Common {
+  label: string
+  error?: string
+}
+
+interface TextField extends Common {
+  kind: 'text' | 'code'
+  value: string
+  placeholder?: string
+  onChange: (value: string) => void
+}
+
+interface SecretField extends Common {
+  kind: 'secret'
+  value: string
+  /** A value is already stored; it is never sent back to the browser. */
+  stored?: boolean
+  onChange: (value: string) => void
+}
+
+interface NumberField extends Common {
+  kind: 'number'
+  value: number
+  unit?: string
+  onChange: (value: number) => void
+}
+
+interface SelectField extends Common {
+  kind: 'select'
+  value: string
+  options: Array<Option>
+  onChange: (value: string) => void
+}
+
+interface ToggleField extends Common {
+  kind: 'toggle'
+  value: boolean
+  onChange: (value: boolean) => void
+}
+
+interface ChecksField extends Common {
+  kind: 'checks'
+  value: Array<string>
+  options: Array<Option>
+  onChange: (value: Array<string>) => void
+}
+
+export type FieldProps =
+  | TextField
+  | SecretField
+  | NumberField
+  | SelectField
+  | ToggleField
+  | ChecksField
+
+const invalid = (field: Common) => (field.error ? 'true' : undefined)
+
+function TextBox(props: { field: TextField }) {
+  return (
+    <input
+      class={['in w', { mono: props.field.kind === 'code' }]}
+      aria-label={props.field.label}
+      aria-invalid={invalid(props.field)}
+      spellcheck={props.field.kind === 'code' ? 'false' : undefined}
+      placeholder={props.field.placeholder}
+      value={props.field.value}
+      onInput={(event) => props.field.onChange(event.currentTarget.value)}
+    />
+  )
+}
+
+function SecretBox(props: { field: SecretField }) {
+  return (
+    <input
+      class="in w mono"
+      type="password"
+      autocomplete="off"
+      aria-label={props.field.label}
+      aria-invalid={invalid(props.field)}
+      placeholder={props.field.stored ? '••••••••' : undefined}
+      value={props.field.value}
+      onInput={(event) => props.field.onChange(event.currentTarget.value)}
+    />
+  )
+}
+
+function NumberBox(props: { field: NumberField }) {
+  const label = () =>
+    props.field.unit
+      ? `${props.field.label}, ${props.field.unit}`
+      : props.field.label
+  return (
+    <>
+      <input
+        class="in num"
+        inputmode="numeric"
+        aria-label={label()}
+        aria-invalid={invalid(props.field)}
+        value={props.field.value}
+        onInput={(event) =>
+          props.field.onChange(Number(event.currentTarget.value) || 0)
+        }
+      />
+      <Show when={props.field.unit}>
+        <span>{props.field.unit}</span>
+      </Show>
+    </>
+  )
+}
+
+function Chevron() {
+  return (
+    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+      <path
+        d="M2.5 4l2.5 2.5L7.5 4"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.4"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+  )
+}
+
+function Pick(props: { field: SelectField }) {
+  const items = () =>
+    props.field.options.map((option) => ({
+      value: option.id,
+      label: option.title,
+    }))
+  return (
+    <Select
+      items={items()}
+      value={props.field.value}
+      onValueChange={(next) => {
+        if (next) props.field.onChange(String(next))
+      }}
+    >
+      <SelectTrigger
+        class="in w sel"
+        aria-label={props.field.label}
+        aria-invalid={invalid(props.field)}
+      >
+        <SelectValue />
+        <Chevron />
+      </SelectTrigger>
+      <SelectContent sideOffset={4}>
+        <For each={props.field.options}>
+          {(option) => (
+            <SelectItem value={option.id}>{option.title}</SelectItem>
+          )}
+        </For>
+      </SelectContent>
+    </Select>
+  )
+}
+
+function Toggle(props: { field: ToggleField }) {
+  return (
+    <Switch
+      aria-label={props.field.label}
+      checked={props.field.value}
+      onCheckedChange={(next) => props.field.onChange(next)}
+    >
+      <SwitchThumb />
+    </Switch>
+  )
+}
+
+function Checks(props: { field: ChecksField }) {
+  const set = (id: string, on: boolean) =>
+    props.field.onChange(
+      props.field.options
+        .map((option) => option.id)
+        .filter((other) =>
+          other === id ? on : props.field.value.includes(other),
+        ),
+    )
+  return (
+    <For each={props.field.options}>
+      {(option) => (
+        <label class="ck">
+          <Checkbox
+            checked={props.field.value.includes(option.id)}
+            onCheckedChange={(next) => set(option.id, next === true)}
+          >
+            <CheckboxIndicator>
+              <svg
+                width="11"
+                height="11"
+                viewBox="0 0 14 14"
+                aria-hidden="true"
+              >
+                <path
+                  d="M3 7.4l2.6 2.6L11 4.6"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </CheckboxIndicator>
+          </Checkbox>
+          {option.title}
+        </label>
+      )}
+    </For>
+  )
+}
+
+function control(field: FieldProps): JSX.Element {
+  switch (field.kind) {
+    case 'text':
+    case 'code':
+      return <TextBox field={field} />
+    case 'secret':
+      return <SecretBox field={field} />
+    case 'number':
+      return <NumberBox field={field} />
+    case 'select':
+      return <Pick field={field} />
+    case 'toggle':
+      return <Toggle field={field} />
+    case 'checks':
+      return <Checks field={field} />
+  }
+}
+
+export function Field(props: FieldProps) {
+  return (
+    <div class="row set">
+      <div class="cell">{props.label}</div>
+      <div class="r">{control(props)}</div>
+      <Show when={props.error}>
+        <div class="err bad" role="alert">
+          {props.error}
+        </div>
+      </Show>
+    </div>
+  )
+}

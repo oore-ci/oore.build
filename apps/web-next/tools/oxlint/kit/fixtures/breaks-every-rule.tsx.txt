@@ -1,0 +1,30 @@
+// `kit-rules.test.js` lints a copy of this file and expects every kit rule to fire.
+import { Select } from '@ui-sdk/solid/select'
+import { Page, Row, Section } from '../kit'
+import { Button } from '../kit/button'
+
+export default function BreaksEveryRule() {
+  return (
+    <Page title="Probe">
+      <div class="box" style={{ color: 'red' }}>
+        <Select items={[]} />
+      </div>
+      <Row
+        title="Row"
+        meta="This helper sentence explains at length what the row is supposed to do"
+      />
+      <Section title="One">
+        <Button>One</Button>
+      </Section>
+      <Section title="Two">
+        <a href="/">A link is fine</a>
+      </Section>
+      <Section title="Three">
+        <Row title="Three" />
+      </Section>
+      <Section title="Four">
+        <Row title="Four" />
+      </Section>
+    </Page>
+  )
+}
