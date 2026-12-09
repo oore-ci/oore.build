@@ -97,6 +97,13 @@ export function Shell(props: { children: JSX.Element }) {
               </a>
             )}
           </For>
+          <Show when={settingsFor(session().role)[0]}>
+            {(first) => (
+              <a class="po" href={first().href}>
+                <span>Settings</span>
+              </a>
+            )}
+          </Show>
         </nav>
         <Show when={settingsFor(session().role).length > 0}>
           <nav class="nav s" aria-labelledby="nav-settings">

@@ -142,6 +142,9 @@
   .nav a[data-active] {
     font-weight: 500;
   }
+  .nav a.po {
+    display: none;
+  }
   .nav .n {
     font-weight: 400;
     color: var(--muted);
@@ -1232,8 +1235,11 @@
     }
     .who,
     .navh,
-    .nav.s {
+    .nav.s:not(:has(a[data-active])) {
       display: none;
+    }
+    .nav a.po {
+      display: flex;
     }
     .nav {
       flex-direction: row;
@@ -1263,15 +1269,27 @@
       margin-left: 0;
     }
     /* What a row says on its right goes under the title. A button stays. */
-    .row:not(:has(> .r .btn)) {
+    .row:not(.set):not(:has(> .r .btn)),
+    .row:has(> .r > [data-slot='menu-trigger']) {
       grid-template-columns: 16px minmax(0, 1fr);
       row-gap: 2px;
     }
-    .row:not(:has(> .r .btn)) > .r {
+    .row:not(.set):not(:has(> .r .btn)) > .r,
+    .row:has(> .r > [data-slot='menu-trigger']) > .r {
       grid-column: 2;
       flex-wrap: wrap;
       gap: 2px 8px;
       white-space: normal;
+    }
+    /* A row's menu keeps its corner. */
+    .row:has(> .r > [data-slot='menu-trigger']) {
+      position: relative;
+      padding-right: 40px;
+    }
+    .row > .r > [data-slot='menu-trigger'] {
+      position: absolute;
+      top: 6px;
+      right: 0;
     }
     .row > .r:empty {
       display: none;
