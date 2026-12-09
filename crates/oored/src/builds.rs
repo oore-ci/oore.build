@@ -11,7 +11,7 @@ use oore_contract::{
     CancelBuildResponse, ConcurrencyPolicy, CreateBuildRequest, CreateBuildResponse,
     DEFAULT_BUILD_TIMEOUT_MINUTES, ListBuildActorsResponse, ListBuildsResponse,
     PipelineExecutionConfig, RepositoryConfig, RerunBuildResponse, RunnerPolicyBlockReason,
-    ScheduleTrigger, TriggerConfig, TriggerEvent, TriggerSpec, scheduling_labels,
+    ScheduleTrigger, TriggerConfig, TriggerEvent, TriggerSpec, build_scheduling_labels,
 };
 use serde::Deserialize;
 use sqlx::Row;
@@ -414,7 +414,7 @@ fn create_config_snapshot(
         "config_path_explicit": pipeline_config_path.trim() != ".oore.yaml",
         "ui_execution_config": ui_execution_config_json,
         "artifact_patterns": ui_execution_config.artifact_patterns,
-        "runs_on": scheduling_labels(&ui_execution_config.runs_on),
+        "runs_on": build_scheduling_labels(ui_execution_config),
         "trigger_type": trigger_type,
         "timeout_secs": i64::from(timeout_minutes) * 60,
         "commit_sha": commit_sha,
@@ -1434,17 +1434,24 @@ async fn workflow_binding(
     pipeline_id: &str,
     file: Option<&RepositoryConfig>,
     workflow: Option<&str>,
+    selected_platforms: Option<&[BuildPlatform]>,
 ) -> Result<crate::signing_identities::WorkflowBinding, String> {
     let plan = file.and_then(|config| {
         config
             .plan(oore_contract::PlanRequest {
                 workflow,
+                selected_platforms,
                 ..oore_contract::PlanRequest::default()
             })
             .ok()
     });
-    let (signing, app_store) =
-        plan.map_or_default(|plan| (plan.signing, plan.publish.needs_app_store_export()));
+    let (signing, app_store, environments) = plan.map_or_default(|plan| {
+        (
+            plan.signing,
+            plan.publish.needs_app_store_export(),
+            plan.publish.environments,
+        )
+    });
     crate::signing_identities::resolve_workflow_binding(
         pool,
         project_id,
@@ -1452,6 +1459,7 @@ async fn workflow_binding(
         workflow,
         &signing,
         app_store,
+        &environments,
     )
     .await
 }
@@ -1621,6 +1629,7 @@ pub async fn create_build(
         &req.pipeline_id,
         file.as_deref(),
         workflow.as_deref(),
+        selected_platforms.as_deref(),
     )
     .await
     .map_err(|message| api_err(StatusCode::BAD_REQUEST, "invalid_signing", message))?;
@@ -2480,7 +2489,43 @@ async fn decide_build_approval(
         &auth.0.auth_source,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::ApproveBuild)?;
+    // A build that publishes to an environment with an approval rule is
+    // decided by that environment's approvers, as a promotion would be.
+    let environments = crate::signing_identities::job_approval_environments(pool, build_id)
+        .await
+        .map_err(|e| {
+            error!(error = %e, "failed to load the build's environments");
+            api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "store_error",
+                "Failed to fetch build",
+            )
+        })?;
+    if environments.is_empty() {
+        require_project_permission(&effective, ProjectPermission::ApproveBuild)?;
+    } else {
+        crate::environments::check_build_approver(
+            pool,
+            &project_id,
+            &effective,
+            Some(&auth.0.user_id),
+            &environments,
+        )
+        .await
+        .map_err(|error| match error {
+            crate::environments::EnvironmentError::Forbidden(message) => {
+                api_err(StatusCode::FORBIDDEN, "forbidden", message)
+            }
+            other => {
+                error!(error = ?other, "failed to check the environment's approvers");
+                api_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "store_error",
+                    "Failed to check who may approve this build",
+                )
+            }
+        })?;
+    }
 
     let now = now_unix();
     let (to_status, event_reason) = record_build_approval(
@@ -2740,11 +2785,16 @@ pub(crate) async fn queue_rerun(
     // when a pending build ends without a decision.
     // A store upload retried on its own stays gated whenever its source
     // was, since that gate may have come from the workflow rather than the
-    // pipeline (a rehearsal's release goes through here).
+    // pipeline (a rehearsal's release goes through here). An environment's
+    // approval rule follows the build into its rerun.
     let source_gated = source_row
         .get::<Option<i64>, _>("approval_requested_at")
         .is_some();
     let approval_required = approval_policy.applies_to("manual")
+        || config_snapshot
+            .get("environment_approval")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
         || (source_gated && (approval_policy.required || retry_steps.is_some()));
     if let Some(snapshot) = config_snapshot.as_object_mut() {
         snapshot.insert(
@@ -3297,6 +3347,7 @@ pub async fn trigger_build_from_webhook(
                     &pipeline_id,
                     file,
                     workflow.as_deref(),
+                    None,
                 )
                 .await
                 {
@@ -3530,6 +3581,7 @@ pub async fn create_scheduled_build(
         pipeline_id,
         file.as_deref(),
         workflow.as_deref(),
+        None,
     )
     .await
     {
@@ -3618,12 +3670,7 @@ mod tests {
         approval_policy: &str,
         timeout_minutes: i64,
     ) -> sqlx::SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::store::test_db::pool().await;
         for statement in [
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u1', 'lead@example.com', 'sub', 'owner', 0, 0)",
@@ -4658,12 +4705,7 @@ mod tests {
     }
 
     async fn local_pool(repo: &std::path::Path) -> sqlx::SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::store::test_db::pool().await;
         let repo = repo.to_str().unwrap();
         for statement in [
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \

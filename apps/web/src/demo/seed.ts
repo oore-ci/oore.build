@@ -67,6 +67,7 @@ export const BUILD_IDS = {
 export const RUNNER_IDS = {
   macStudio: 'runner-demo-001',
   macMini: 'runner-demo-002',
+  linuxBuilder: 'runner-demo-003',
 } as const
 
 // ── Integration IDs ───────────────────────────────────────────────

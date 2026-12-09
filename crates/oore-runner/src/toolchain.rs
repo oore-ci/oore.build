@@ -57,9 +57,12 @@ async fn command_version(program: impl AsRef<std::ffi::OsStr>, args: &[&str]) ->
         .ok()?
         .lines()
         .map(str::trim)
-        .find(|line| !line.is_empty())
+        // The JVM prints this before its version when JAVA_TOOL_OPTIONS is set.
+        .find(|line| !line.is_empty() && !line.starts_with("Picked up "))
         .map(str::to_string)
 }
+
+const IS_MACOS: bool = cfg!(target_os = "macos");
 
 /// Whether a command exits 0.
 async fn command_succeeds(program: &str, args: &[&str]) -> bool {
@@ -101,7 +104,9 @@ pub fn android_sdk_root() -> Option<PathBuf> {
         .filter_map(|key| std::env::var_os(key).map(PathBuf::from))
         .collect::<Vec<_>>();
     if let Some(home) = std::env::var_os("HOME") {
-        roots.push(PathBuf::from(home).join("Library/Android/sdk"));
+        // Android Studio's default SDK folder on macOS and on Linux.
+        roots.push(PathBuf::from(&home).join("Library/Android/sdk"));
+        roots.push(PathBuf::from(home).join("Android/Sdk"));
     }
     roots
         .into_iter()
@@ -132,10 +137,30 @@ async fn java_home() -> Option<PathBuf> {
             }
         }
     }
-    let path = command_version("/usr/libexec/java_home", &[])
-        .await
-        .map(PathBuf::from)?;
-    java_home_has_java(&path).then_some(path)
+    if IS_MACOS {
+        let path = command_version("/usr/libexec/java_home", &[])
+            .await
+            .map(PathBuf::from)?;
+        return java_home_has_java(&path).then_some(path);
+    }
+    java_home_from_path()
+}
+
+/// The JDK the `java` on the PATH belongs to, such as
+/// /usr/lib/jvm/java-17-openjdk-amd64 behind /usr/bin/java. Signing uses the
+/// same JDK, so a runner that shows Java as found can sign.
+pub(crate) fn java_home_from_path() -> Option<PathBuf> {
+    let java = std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|dir| dir.join("java"))
+            .find(|path| path.is_file())
+    })?;
+    let home = std::fs::canonicalize(java)
+        .ok()?
+        .parent()?
+        .parent()?
+        .to_path_buf();
+    java_home_has_java(&home).then_some(home)
 }
 
 async fn check_all() -> Vec<RunnerToolchainCheck> {
@@ -152,7 +177,11 @@ async fn check_all() -> Vec<RunnerToolchainCheck> {
             &[],
             Missing,
             None,
-            Some("xcode-select --install"),
+            Some(if IS_MACOS {
+                "xcode-select --install"
+            } else {
+                "Install Git with the system package manager, such as: sudo apt-get install git"
+            }),
         ),
     });
 
@@ -163,8 +192,16 @@ async fn check_all() -> Vec<RunnerToolchainCheck> {
             "Flutter",
             &[],
             Warning,
-            Some("Not on the runner's PATH. Builds on this Mac need it; VM builds use the image's.".to_string()),
-            Some("Install Flutter (https://docs.flutter.dev/get-started/install/macos) and add it to the PATH of the account the runner runs as."),
+            Some(if IS_MACOS {
+                "Not on the runner's PATH. Builds on this Mac need it; VM builds use the image's.".to_string()
+            } else {
+                "Not on the runner's PATH. Builds on this runner need it.".to_string()
+            }),
+            Some(if IS_MACOS {
+                "Install Flutter (https://docs.flutter.dev/get-started/install/macos) and add it to the PATH of the account the runner runs as."
+            } else {
+                "Install Flutter (https://docs.flutter.dev/get-started/install/linux) and add it to the PATH of the account the runner runs as."
+            }),
         ),
     });
 
@@ -189,7 +226,11 @@ async fn check_all() -> Vec<RunnerToolchainCheck> {
             ANDROID,
             Missing,
             None,
-            Some("Install Android Studio, or a JDK 17 with: brew install openjdk@17, then set JAVA_HOME."),
+            Some(if IS_MACOS {
+                "Install Android Studio, or a JDK 17 with: brew install openjdk@17, then set JAVA_HOME."
+            } else {
+                "Install a JDK 17, such as: sudo apt-get install openjdk-17-jdk-headless, or set JAVA_HOME."
+            }),
         )),
     }
 
@@ -208,11 +249,15 @@ async fn check_all() -> Vec<RunnerToolchainCheck> {
             ANDROID,
             Missing,
             None,
-            Some("Install Android Studio and its SDK Platform-Tools, or set ANDROID_HOME to an SDK that has them."),
+            Some(if IS_MACOS {
+                "Install Android Studio and its SDK Platform-Tools, or set ANDROID_HOME to an SDK that has them."
+            } else {
+                "Install the Android command-line tools and run: sdkmanager platform-tools, or set ANDROID_HOME to an SDK that has them."
+            }),
         ),
     });
 
-    if std::env::consts::OS != "macos" {
+    if !IS_MACOS {
         checks.push(check(
             "xcode",
             "Xcode",

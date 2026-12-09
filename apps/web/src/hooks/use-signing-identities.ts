@@ -3,10 +3,8 @@ import {
   useQueries,
   useQuery,
   useQueryClient,
-  type Query,
   type QueryClient,
 } from '@tanstack/react-query'
-import * as z from 'zod'
 
 import type {
   CreateSigningIdentityRequest,
@@ -26,7 +24,10 @@ import {
   listSigningIdentitiesOptions,
 } from '@oore/client/react-query'
 import { useApiContext } from '@/hooks/use-api-context'
-import { scopeOoreQueryOptions } from '@/lib/api-client/client'
+import {
+  matchesOperationIds,
+  scopeOoreQueryOptions,
+} from '@/lib/api-client/client'
 
 export type {
   PipelineWorkflowSettings,
@@ -45,14 +46,7 @@ const SIGNING_OPERATIONS = new Set([
   'getProject',
 ])
 
-const generatedQueryKeySchema = z.object({ _id: z.string() })
-
-function isSigningQuery(query: Query) {
-  return query.queryKey.some((part) => {
-    const operation = generatedQueryKeySchema.safeParse(part).data?._id
-    return !!operation && SIGNING_OPERATIONS.has(operation)
-  })
-}
+const isSigningQuery = matchesOperationIds(SIGNING_OPERATIONS)
 
 /** Refresh everything that shows or names signing identities. */
 export function invalidateSigningQueries(queryClient: QueryClient) {

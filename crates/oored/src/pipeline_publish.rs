@@ -6,8 +6,9 @@ use axum::http::{HeaderMap, StatusCode};
 use oore_contract::{
     ApiError, GooglePlayCredentialsTestRequest, GooglePlayCredentialsTestResponse,
     GooglePlayPublishConfig, GooglePlayReleaseNotesSource, OkResponse,
-    PipelineGooglePlayPublishResponse, PublishStore, ReleaseState, ReleaseStore, RunnerPublishPlan,
-    RunnerPublishResult, RunnerRehearsalPlan, validate_google_play_publish_config,
+    PipelineGooglePlayPublishResponse, ProjectEnvironment, PublishStore, ReleaseState,
+    ReleaseStore, RunnerPublishPlan, RunnerPublishResult, RunnerRehearsalPlan,
+    validate_google_play_publish_config,
 };
 use sqlx::{Row, SqlitePool};
 use tracing::{error, info, warn};
@@ -32,10 +33,7 @@ pub(crate) const PLAY_API_BASE: &str =
     "https://androidpublisher.googleapis.com/androidpublisher/v3/applications";
 pub(crate) const PLAY_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-fn store_error(context: &str, e: impl std::fmt::Display) -> ApiFailure {
-    error!(error = %e, "{context}");
-    api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", context)
-}
+use crate::util::store_error;
 
 /// The pipeline's Google Play settings as uploads use them: an empty service
 /// account secret or a missing package is filled in from the app's Google
@@ -520,6 +518,89 @@ fn require_runner(runner_auth: &RunnerAuth, runner_id: &str) -> Result<(), ApiFa
     Ok(())
 }
 
+/// The environment a build's `publish.environment` names for `platform`,
+/// read now so its current track and policy apply: `None` when it names
+/// none, `Some(None)` when the environment was deleted since, so the upload
+/// fails its publish step instead of falling back to the pipeline's settings.
+pub(crate) async fn job_environment(
+    pool: &SqlitePool,
+    job_id: &str,
+    platform: &str,
+) -> anyhow::Result<Option<Option<ProjectEnvironment>>> {
+    let Some(environment_id) =
+        crate::signing_identities::job_publish_environment(pool, job_id, platform).await?
+    else {
+        return Ok(None);
+    };
+    let project_id: String = sqlx::query_scalar("SELECT project_id FROM builds WHERE id = ?1")
+        .bind(job_id)
+        .fetch_one(pool)
+        .await?;
+    match crate::environments::load_environment(pool, &project_id, &environment_id).await {
+        Ok(environment) => Ok(Some(Some(environment))),
+        Err(crate::environments::EnvironmentError::NotFound(_)) => Ok(Some(None)),
+        Err(error) => Err(anyhow::anyhow!("{error:?}")),
+    }
+}
+
+/// Google Play settings for an upload to `environment`: its track and
+/// rollout policy over the pipeline's Google Play settings, or the file
+/// defaults with the app's Google Play connection. `None` without a service
+/// account to upload with.
+pub(crate) async fn environment_google_play(
+    pool: &SqlitePool,
+    pipeline_id: &str,
+    environment: &ProjectEnvironment,
+) -> anyhow::Result<Option<GooglePlayPublishConfig>> {
+    let mut config = match load_google_play(pool, pipeline_id).await? {
+        Some((config, _)) => config,
+        None => {
+            let mut config = GooglePlayPublishConfig::from_file_defaults();
+            if let Some(connection) =
+                crate::store_connections::pipeline_google_play_connection(pool, pipeline_id).await?
+            {
+                config.service_account_secret = connection.service_account_secret;
+                config.package_name = connection.package_name;
+            }
+            config
+        }
+    };
+    if config.service_account_secret.trim().is_empty() {
+        return Ok(None);
+    }
+    let policy = &environment.rollout_policy;
+    config.enabled = true;
+    config.track = environment.track.clone();
+    config.draft = false;
+    config.rollout_percent = policy
+        .steps
+        .first()
+        .copied()
+        .filter(|first| *first < 1.0 && crate::environments::play_track_stages(&environment.track))
+        .map(oore_contract::pipeline_config::play_rollout_percent);
+    config.rollout_policy = Some(policy.clone());
+    Ok(Some(config))
+}
+
+/// An upload to an App Store environment: the `app_store` track attaches
+/// the build to the App Store version, with the environment's review and
+/// phased release choices; another track is a TestFlight group.
+pub(crate) fn apply_app_store_environment(
+    config: &mut oore_contract::AppStorePublishConfig,
+    environment: &ProjectEnvironment,
+) {
+    if environment.track == "app_store" {
+        config.destination = oore_contract::AppStoreDestination::AppStore;
+        config.submit_for_review = environment.submit_for_review;
+        config.phased_release = environment.rollout_policy.steps.len() > 1;
+    } else {
+        config.destination = oore_contract::AppStoreDestination::Testflight;
+        config.testflight_groups = vec![environment.track.clone()];
+        config.submit_for_review = false;
+        config.phased_release = false;
+    }
+}
+
 /// `GET /v1/runners/{runner_id}/jobs/{job_id}/publish` — publish work for an
 /// active job.
 pub async fn get_job_publish_plan(
@@ -538,15 +619,29 @@ pub async fn get_job_publish_plan(
     let version_notes = crate::version_notes::sendable_for_build(&state.db, &job_id)
         .await
         .map_err(|e| store_error("Failed to load the release notes", e))?;
-    let google_play = load_google_play(&state.db, &pipeline_id)
+    let android_environment = job_environment(&state.db, &job_id, "android")
         .await
-        .map_err(|e| store_error("Failed to load publish settings", e))?
-        .map(|(config, _)| config)
-        .filter(|config| config.enabled);
+        .map_err(|e| store_error("Failed to load the build's environment", e))?;
+    let ios_environment = job_environment(&state.db, &job_id, "ios")
+        .await
+        .map_err(|e| store_error("Failed to load the build's environment", e))?;
+    let google_play = match &android_environment {
+        Some(Some(environment)) => environment_google_play(&state.db, &pipeline_id, environment)
+            .await
+            .map_err(|e| store_error("Failed to load publish settings", e))?,
+        Some(None) => None,
+        None => load_google_play(&state.db, &pipeline_id)
+            .await
+            .map_err(|e| store_error("Failed to load publish settings", e))?
+            .map(|(config, _)| config)
+            .filter(|config| config.enabled),
+    };
 
-    let job_app_store = crate::signing_identities::job_app_store(&state.db, &job_id)
+    let mut job_app_store = crate::signing_identities::job_app_store(&state.db, &job_id)
         .await
         .map_err(|e| store_error("Failed to load App Store publish settings", e))?;
+    // An environment upload runs whatever the pipeline's App Store settings say.
+    job_app_store.file_upload |= ios_environment.is_some();
     let mut app_store = crate::app_store_publish::runner_plan(
         &state.db,
         &state.encryption_key,
@@ -555,6 +650,15 @@ pub async fn get_job_publish_plan(
     )
     .await
     .map_err(|e| store_error("Failed to load App Store publish settings", e))?;
+    match &ios_environment {
+        Some(Some(environment)) => {
+            if let Some(plan) = app_store.as_mut() {
+                apply_app_store_environment(&mut plan.config, environment);
+            }
+        }
+        Some(None) => app_store = None,
+        None => {}
+    }
     // The runner gets a decided pre-flight level, not `auto`.
     let mut google_play = google_play;
     if let Some(config) = google_play.as_mut() {
@@ -583,7 +687,9 @@ pub async fn get_job_publish_plan(
         .await
         .map_err(|e| store_error("Failed to load publish settings", e))?;
     if let Some(plan) = app_store.as_mut() {
-        if let Some(groups) = workflow_groups
+        // An environment's TestFlight group is its track; workflow groups
+        // apply to the pipeline's own uploads.
+        if let Some(groups) = workflow_groups.filter(|_| ios_environment.is_none())
             && plan.config.destination == oore_contract::AppStoreDestination::Testflight
         {
             plan.config.testflight_groups = groups;
@@ -741,10 +847,16 @@ async fn record_play_release(
         .bind(build_id)
         .fetch_one(deps.pool)
         .await?;
-    let policy = load_google_play(deps.pool, pipeline_id)
+    let environment = job_environment(deps.pool, build_id, "android")
         .await?
-        .and_then(|(config, _)| config.rollout_policy)
-        .unwrap_or_default();
+        .flatten();
+    let policy = match &environment {
+        Some(environment) => environment.rollout_policy.clone(),
+        None => load_google_play(deps.pool, pipeline_id)
+            .await?
+            .and_then(|(config, _)| config.rollout_policy)
+            .unwrap_or_default(),
+    };
     let (release_state, rollout_fraction) = match result.status.as_str() {
         // Play Console keeps the change unsent: nothing reaches users until
         // someone presses "Send for review", so the release is blocked.
@@ -787,6 +899,7 @@ async fn record_play_release(
             state: release_state,
             rollout_fraction,
             policy,
+            environment_id: environment.map(|environment| environment.id),
             ..NewRelease::uploaded(project_id, build_id.to_string())
         },
         &ReleaseActor::System,

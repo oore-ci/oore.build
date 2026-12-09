@@ -40,12 +40,7 @@ const EMAIL_MAX_ATTEMPTS: i64 = 5;
 /// The digest goes out on Monday from this hour (UTC).
 const DIGEST_HOUR_UTC: i64 = 8;
 
-fn store_error(message: &'static str) -> impl FnOnce(sqlx::Error) -> (StatusCode, Json<ApiError>) {
-    move |e| {
-        error!(error = %e, "{message}");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
-    }
-}
+use crate::util::map_store_error as store_error;
 
 fn is_admin(role: &str) -> bool {
     role == "owner" || role == "admin"
@@ -1097,12 +1092,7 @@ mod tests {
     }
 
     async fn seeded() -> SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::store::test_db::pool().await;
         let now = now_unix();
         for statement in [
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \

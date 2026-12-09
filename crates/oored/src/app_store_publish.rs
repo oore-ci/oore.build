@@ -688,9 +688,18 @@ pub(crate) async fn record_upload(
     } else {
         crate::version_notes::sendable_for_build(deps.pool, build_id).await?
     };
-    let workflow_groups =
-        crate::signing_identities::job_testflight_groups(deps.pool, build_id).await?;
-    let config = build_overrides(config, version_notes.as_ref(), workflow_groups);
+    let environment = crate::pipeline_publish::job_environment(deps.pool, build_id, "ios")
+        .await?
+        .flatten();
+    // An environment's destination wins, and its group is its track.
+    let workflow_groups = match &environment {
+        Some(_) => None,
+        None => crate::signing_identities::job_testflight_groups(deps.pool, build_id).await?,
+    };
+    let mut config = build_overrides(config, version_notes.as_ref(), workflow_groups);
+    if let Some(environment) = &environment {
+        crate::pipeline_publish::apply_app_store_environment(&mut config, environment);
+    }
     let ipa = load_uploaded_ipa(deps.pool, build_id).await?;
     let track = settings_track(&config);
     let config_json = serde_json::to_string(&config)?;
@@ -713,6 +722,7 @@ pub(crate) async fn record_upload(
             version_code: ipa.build_number.parse().ok(),
             state: ReleaseState::Processing,
             rollout_fraction: 0.0,
+            environment_id: environment.map(|environment| environment.id),
             ..NewRelease::uploaded(project_id, build_id.to_string())
         },
         &ReleaseActor::System,

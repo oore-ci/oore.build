@@ -1,4 +1,5 @@
 import { RunnerToolchainCell } from '@/components/runner-toolchain'
+import { runnerHostLabel } from '@/lib/runner-toolchain'
 import * as z from 'zod'
 import { useMemo } from 'react'
 import type { Runner } from '@oore/client/models'
@@ -135,6 +136,9 @@ function getRunnerColumns({
       cell: ({ row }) => (
         <>
           <p className="font-medium">{row.original.name}</p>
+          {runnerHostLabel(row.original) ? (
+            <Text variant="caption">{runnerHostLabel(row.original)}</Text>
+          ) : null}
           {(row.original.max_concurrent_builds ?? 1) > 1 ? (
             <Text variant="caption">
               {row.original.max_concurrent_builds} builds at once

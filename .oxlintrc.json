@@ -29,15 +29,10 @@
     "**/snap/**",
     "**/vite.config.*.timestamp-*.*",
     "**/tools/oxlint/anti-slop/**",
-    "**/generated/**"
+    "**/generated/**",
+    "**/routeTree.gen.ts"
   ],
   "overrides": [
-    {
-      "files": ["apps/site/tests/**/*.mjs"],
-      "rules": {
-        "typescript/no-floating-promises": "off"
-      }
-    },
     {
       "files": ["apps/web/src/**/*.{ts,tsx}"],
       "rules": {

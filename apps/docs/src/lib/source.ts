@@ -233,6 +233,10 @@ export const source = loader(
   },
 )
 
+export const serializedPageTree = await source.serializePageTree(
+  source.getPageTree(),
+)
+
 export type DocsPage = (typeof source)['$inferPage']
 
 export function isAuthoredPage(

@@ -89,6 +89,7 @@ export const demoPipelines: Array<Pipeline> = [
     execution_config: {
       platforms: ['android'],
       flutter_version: '3.24.3',
+      runs_on: ['linux'],
       commands: {
         pre_build: ['flutter pub get'],
         build: ['flutter build apk --debug'],

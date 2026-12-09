@@ -166,6 +166,11 @@
             "preflight": { "$ref": "#/$defs/preflight" }
           }
         },
+        "environment": {
+          "description": "Key of an environment of the app, such as `beta`. The upload goes to the environment's store and track with its rollout policy, and an environment that requires approval holds the build for its approvers. Not with `play`, `testflight` or `app_store`. Android and iOS targets only.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,31}$"
+        },
         "testflight": {
           "description": "Upload to TestFlight. Same as `app_store: { destination: testflight, groups: [group] }`. iOS targets only.",
           "type": "object",

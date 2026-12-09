@@ -19,8 +19,8 @@ use oore_contract::{
     pipeline_config::select_v1_platforms,
     pipeline_export::{FormSettings, export_form_settings},
     pipeline_import::{ImportContext, import_form_settings},
-    plan_execution_config, secret_expression_errors, validate_artifact_pattern,
-    validate_build_number_offset, validate_repository_config_path,
+    plan_execution_config, runs_on_host_conflict, secret_expression_errors,
+    validate_artifact_pattern, validate_build_number_offset, validate_repository_config_path,
 };
 use serde::Deserialize;
 use sqlx::Row;
@@ -173,6 +173,10 @@ fn validate_execution_config(cfg: &PipelineExecutionConfig) -> Vec<String> {
 
     if let Err(error) = normalize_runner_labels(&cfg.runs_on) {
         errors.push(format!("execution_config.runs_on {error}"));
+    } else if let Some(conflict) =
+        runs_on_host_conflict(&cfg.runs_on, &cfg.platforms, cfg.isolation)
+    {
+        errors.push(format!("execution_config.runs_on {conflict}"));
     }
 
     if cfg.artifact_patterns.len() > MAX_ARTIFACT_PATTERNS {
@@ -549,6 +553,7 @@ pub(crate) async fn insert_pipeline_for_file(
     project_id: &str,
     name: &str,
     config_path: &str,
+    execution_config: &PipelineExecutionConfig,
 ) -> Result<String, sqlx::Error> {
     let now = now_unix();
     let pipeline_id = Uuid::new_v4().to_string();
@@ -561,7 +566,7 @@ pub(crate) async fn insert_pipeline_for_file(
     .bind(project_id)
     .bind(name)
     .bind(config_path)
-    .bind(json(serde_json::to_string(&PipelineExecutionConfig::default())))
+    .bind(json(serde_json::to_string(execution_config)))
     .bind(json(serde_json::to_string(&TriggerConfig::default())))
     .bind(json(serde_json::to_string(&ConcurrencyPolicy::default())))
     .bind(DEFAULT_BUILD_TIMEOUT_MINUTES)

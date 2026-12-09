@@ -12,6 +12,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use base64::Engine;
+use oore_contract::pipeline_config::{EnvironmentPublishSpec, PlannedPublish};
 use oore_contract::{
     AndroidKeystoreInput, AndroidSigningBuildType, ApiError, CreateSigningIdentityRequest,
     IosDistributionInput, IosExportMethod, IosSigningMode, ListPipelineWorkflowSettingsResponse,
@@ -46,10 +47,7 @@ const MAX_P12_BYTES: usize = 256 * 1024;
 const MAX_PROFILE_BYTES: usize = 256 * 1024;
 const MAX_PROFILES: usize = 32;
 
-fn store_error(context: &'static str, e: impl std::fmt::Display) -> ApiFailure {
-    error!(error = %e, "{context}");
-    api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", context)
-}
+use crate::util::store_error;
 
 fn invalid(message: impl Into<String>) -> ApiFailure {
     api_err(StatusCode::BAD_REQUEST, "invalid_input", message)
@@ -935,6 +933,12 @@ pub(crate) struct WorkflowBinding {
     /// The file names an App Store Connect upload for this workflow, so the
     /// upload runs even when the pipeline's App Store settings are off.
     pub app_store_upload: bool,
+    /// Environments the file's `publish.environment` names, by platform
+    /// (`android` or `ios`) to environment id.
+    pub publish_environments: Vec<(String, String)>,
+    /// An environment the build publishes to requires approval, so the
+    /// build waits for one of the environment's approvers.
+    pub environment_approval: bool,
 }
 
 impl WorkflowBinding {
@@ -957,6 +961,17 @@ impl WorkflowBinding {
         }
         if self.app_store_upload {
             snapshot["app_store_upload"] = serde_json::json!(true);
+        }
+        if !self.publish_environments.is_empty() {
+            snapshot["publish_environments"] = serde_json::Value::Object(
+                self.publish_environments
+                    .iter()
+                    .map(|(platform, id)| (platform.clone(), serde_json::json!(id)))
+                    .collect(),
+            );
+        }
+        if self.environment_approval {
+            snapshot["environment_approval"] = serde_json::json!(true);
         }
     }
 }
@@ -1008,6 +1023,7 @@ pub(crate) async fn resolve_workflow_binding(
     workflow: Option<&str>,
     file_signing: &SigningSpec,
     needs_app_store_export: bool,
+    environments: &[PlannedPublish<EnvironmentPublishSpec>],
 ) -> Result<WorkflowBinding, String> {
     let settings = match workflow {
         Some(workflow) => load_workflow_settings(pool, pipeline_id, workflow)
@@ -1030,6 +1046,55 @@ pub(crate) async fn resolve_workflow_binding(
         ..WorkflowBinding::default()
     };
     binding.app_store_upload = needs_app_store_export && !binding.publish_disabled;
+    // A key that fails the file's own checks fails the publish step instead.
+    for planned in environments
+        .iter()
+        .filter(|planned| planned.error.is_none())
+    {
+        let key = &planned.spec.environment;
+        let platform = oore_contract::pipeline_config::platform_key(&planned.spec.platform);
+        let row: Option<(String, String, i64)> = sqlx::query_as(
+            "SELECT id, store, approval_required FROM project_environments \
+             WHERE project_id = ?1 AND env_key = ?2",
+        )
+        .bind(project_id)
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| {
+            error!(error = %e, "failed to load an environment");
+            "Failed to load the app's environments".to_string()
+        })?;
+        let Some((id, store, approval_required)) = row else {
+            return Err(format!(
+                "{scope} publishes {platform} to the environment '{key}', which this app does not have; add it as a track on the app's Stores tab, or fix {}",
+                planned.source
+            ));
+        };
+        let expected = match planned.spec.platform {
+            oore_contract::BuildPlatform::Ios => "app_store",
+            _ => "google_play",
+        };
+        if store != expected {
+            return Err(format!(
+                "{scope} publishes {platform} to the environment '{key}', which releases to {}; pick an environment on {} for {}",
+                store_label(&store),
+                store_label(expected),
+                planned.source
+            ));
+        }
+        if binding.publish_disabled {
+            continue;
+        }
+        if approval_required != 0 {
+            binding.environment_approval = true;
+            // The environment's rule holds whatever the workflow settings say.
+            binding.approval_required = Some(true);
+        }
+        binding
+            .publish_environments
+            .push((platform.to_string(), id));
+    }
     for (platform, kind, picked, named) in [
         (
             "android",
@@ -1374,6 +1439,48 @@ pub(crate) async fn job_publish_disabled(
     Ok(disabled.unwrap_or(0) != 0)
 }
 
+fn store_label(store: &str) -> &'static str {
+    match store {
+        "app_store" => "the App Store",
+        _ => "Google Play",
+    }
+}
+
+/// The environment a build's `publish.environment` names for `platform`
+/// (`android` or `ios`), if any.
+pub(crate) async fn job_publish_environment(
+    pool: &SqlitePool,
+    job_id: &str,
+    platform: &str,
+) -> sqlx::Result<Option<String>> {
+    let id: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT json_extract(config_snapshot, '$.publish_environments.' || ?2) FROM builds WHERE id = ?1",
+    )
+    .bind(job_id)
+    .bind(platform)
+    .fetch_optional(pool)
+    .await?;
+    Ok(id.flatten())
+}
+
+/// Environments with an approval rule that a build publishes to.
+pub(crate) async fn job_approval_environments(
+    pool: &SqlitePool,
+    job_id: &str,
+) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(
+        "SELECT e.id FROM builds b, json_each(b.config_snapshot, '$.publish_environments') j \
+         JOIN project_environments e ON e.id = j.value AND e.project_id = b.project_id \
+         WHERE b.id = ?1 AND e.approval_required = 1 \
+           AND json_valid(b.config_snapshot) \
+           AND json_type(b.config_snapshot, '$.publish_environments') = 'object' \
+         ORDER BY e.position",
+    )
+    .bind(job_id)
+    .fetch_all(pool)
+    .await
+}
+
 /// What App Store publishing needs to know about a build.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(crate) struct JobAppStore {
@@ -1461,12 +1568,7 @@ mod tests {
     }
 
     async fn pool() -> SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let pool = crate::store::test_db::pool().await;
         for statement in [
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u1', 'lead@example.com', 'sub', 'owner', 0, 0)",
@@ -1582,9 +1684,10 @@ mod tests {
             android: Some("coin-upload".into()),
             ios: Some("coin-store".into()),
         };
-        let binding = resolve_workflow_binding(&pool, "p1", "pl1", Some("release"), &named, true)
-            .await
-            .unwrap();
+        let binding =
+            resolve_workflow_binding(&pool, "p1", "pl1", Some("release"), &named, true, &[])
+                .await
+                .unwrap();
         assert_eq!(binding.android_identity_id.as_deref(), Some("a1"));
         assert_eq!(binding.ios_identity_id.as_deref(), Some("i-store"));
         assert!(!binding.publish_disabled);
@@ -1595,9 +1698,10 @@ mod tests {
             android: Some("elsewhere".into()),
             ios: None,
         };
-        let error = resolve_workflow_binding(&pool, "p1", "pl1", Some("release"), &foreign, false)
-            .await
-            .unwrap_err();
+        let error =
+            resolve_workflow_binding(&pool, "p1", "pl1", Some("release"), &foreign, false, &[])
+                .await
+                .unwrap_err();
         assert!(
             error.contains("'elsewhere', which is not in the project's signing identities"),
             "{error}"
@@ -1608,9 +1712,10 @@ mod tests {
             android: None,
             ios: Some("coin-adhoc".into()),
         };
-        let error = resolve_workflow_binding(&pool, "p1", "pl1", Some("release"), &adhoc, true)
-            .await
-            .unwrap_err();
+        let error =
+            resolve_workflow_binding(&pool, "p1", "pl1", Some("release"), &adhoc, true, &[])
+                .await
+                .unwrap_err();
         assert!(error.contains("holds ad hoc profiles"), "{error}");
         // A kind mismatch is named.
         let wrong = SigningSpec {
@@ -1618,7 +1723,7 @@ mod tests {
             ios: None,
         };
         assert!(
-            resolve_workflow_binding(&pool, "p1", "pl1", None, &wrong, false)
+            resolve_workflow_binding(&pool, "p1", "pl1", None, &wrong, false, &[])
                 .await
                 .unwrap_err()
                 .contains("ios_distribution identity")
@@ -1632,9 +1737,10 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let binding = resolve_workflow_binding(&pool, "p1", "pl1", Some("adhoc"), &named, true)
-            .await
-            .unwrap();
+        let binding =
+            resolve_workflow_binding(&pool, "p1", "pl1", Some("adhoc"), &named, true, &[])
+                .await
+                .unwrap();
         assert_eq!(binding.ios_identity_id.as_deref(), Some("i-adhoc"));
         assert!(binding.publish_disabled);
         assert!(!binding.app_store_upload);
@@ -1648,6 +1754,7 @@ mod tests {
             approval_required: None,
             testflight_groups: Some(vec!["QA".into()]),
             app_store_upload: false,
+            ..WorkflowBinding::default()
         }
         .write_to(&mut snapshot);
         sqlx::query(
@@ -1788,5 +1895,169 @@ mod tests {
         assert!(plan("b-plain").await.is_none());
         assert!(!publishing_enabled(&pool, "pl1", "b-plain").await.unwrap());
         assert!(plan("b-adhoc").await.is_none());
+    }
+
+    /// `publish.environment` resolves to the app's environment of the right
+    /// store, its approval rule holds the build, and the publish plan takes
+    /// the environment's track and policy.
+    #[tokio::test]
+    async fn publish_environments_bind_and_resolve() {
+        use oore_contract::BuildPlatform;
+        use oore_contract::pipeline_config::{EnvironmentPublishSpec, PlannedPublish};
+
+        let pool = pool().await;
+        for statement in [
+            "INSERT INTO project_environments (id, project_id, env_key, name, position, store, track, approval_required, policy_json, created_at, updated_at) \
+             VALUES ('e-beta', 'p1', 'beta', 'Beta', 1, 'google_play', 'beta', 0, '{\"steps\":[0.1,0.5,1.0]}', 0, 0)",
+            "INSERT INTO project_environments (id, project_id, env_key, name, position, store, track, approval_required, policy_json, created_at, updated_at) \
+             VALUES ('e-prod', 'p1', 'production', 'Production', 2, 'google_play', 'production', 1, '{}', 0, 0)",
+            "INSERT INTO project_environments (id, project_id, env_key, name, position, store, track, approval_required, submit_for_review, policy_json, created_at, updated_at) \
+             VALUES ('e-store', 'p1', 'store', 'App Store', 3, 'app_store', 'app_store', 0, 1, '{\"steps\":[0.5,1.0]}', 0, 0)",
+            "INSERT INTO project_environments (id, project_id, env_key, name, position, store, track, approval_required, policy_json, created_at, updated_at) \
+             VALUES ('e-qa', 'p1', 'qa', 'QA', 4, 'app_store', 'QA testers', 0, '{}', 0, 0)",
+            "INSERT INTO pipeline_workflow_settings (pipeline_id, workflow, approval_required, updated_at) \
+             VALUES ('pl1', 'release', 0, 0)",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+        let env = |platform: BuildPlatform, key: &str| PlannedPublish {
+            spec: EnvironmentPublishSpec {
+                environment: key.into(),
+                platform,
+            },
+            source: "targets.x.publish.environment".into(),
+            error: None,
+        };
+        let none = SigningSpec::default();
+        let bind = |envs: Vec<PlannedPublish<EnvironmentPublishSpec>>| {
+            let pool = pool.clone();
+            let none = none.clone();
+            async move {
+                resolve_workflow_binding(&pool, "p1", "pl1", Some("release"), &none, false, &envs)
+                    .await
+            }
+        };
+
+        let binding = bind(vec![env(BuildPlatform::Android, "beta")])
+            .await
+            .unwrap();
+        assert_eq!(
+            binding.publish_environments,
+            vec![("android".to_string(), "e-beta".to_string())]
+        );
+        assert_eq!(binding.approval_required, Some(false));
+        assert!(!binding.environment_approval);
+
+        // An approval rule holds the build, though the workflow says no.
+        let binding = bind(vec![env(BuildPlatform::Android, "production")])
+            .await
+            .unwrap();
+        assert_eq!(binding.approval_required, Some(true));
+        assert!(binding.environment_approval);
+
+        assert!(
+            bind(vec![env(BuildPlatform::Android, "staging")])
+                .await
+                .unwrap_err()
+                .contains("'staging', which this app does not have")
+        );
+        assert!(
+            bind(vec![env(BuildPlatform::Ios, "beta")])
+                .await
+                .unwrap_err()
+                .contains("which releases to Google Play; pick an environment on the App Store")
+        );
+
+        let mut snapshot = serde_json::json!({});
+        bind(vec![
+            env(BuildPlatform::Android, "production"),
+            env(BuildPlatform::Ios, "store"),
+        ])
+        .await
+        .unwrap()
+        .write_to(&mut snapshot);
+        add_build(&pool, "b-env", 1, snapshot).await;
+        assert_eq!(
+            job_publish_environment(&pool, "b-env", "ios")
+                .await
+                .unwrap(),
+            Some("e-store".to_string())
+        );
+        assert_eq!(
+            job_approval_environments(&pool, "b-env").await.unwrap(),
+            vec!["e-prod".to_string()]
+        );
+        add_build(&pool, "b-none", 2, serde_json::json!({})).await;
+        // A deleted environment never falls back to the pipeline's settings.
+        add_build(
+            &pool,
+            "b-gone",
+            3,
+            serde_json::json!({ "publish_environments": { "android": "e-gone" } }),
+        )
+        .await;
+        assert!(matches!(
+            crate::pipeline_publish::job_environment(&pool, "b-gone", "android")
+                .await
+                .unwrap(),
+            Some(None)
+        ));
+        assert!(
+            crate::pipeline_publish::job_environment(&pool, "b-none", "android")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            job_approval_environments(&pool, "b-none")
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // Google Play: the environment's track and first step, with the
+        // app's connection when the pipeline has no Google Play settings.
+        sqlx::query(
+            "INSERT INTO project_store_connections (id, project_id, store, service_account_secret, app_identifier, created_at, updated_at) \
+             VALUES ('c1', 'p1', 'google_play', 'PLAY_KEY', 'com.example.coin', 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let beta = crate::environments::load_environment(&pool, "p1", "e-beta")
+            .await
+            .unwrap();
+        let play = crate::pipeline_publish::environment_google_play(&pool, "pl1", &beta)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(play.enabled);
+        assert_eq!(play.track, "beta");
+        assert_eq!(play.rollout_percent, Some(10.0));
+        assert_eq!(play.service_account_secret, "PLAY_KEY");
+        assert_eq!(play.package_name.as_deref(), Some("com.example.coin"));
+
+        // App Store: the app_store track submits as the environment says;
+        // another track is a TestFlight group.
+        let mut config = oore_contract::AppStorePublishConfig::default();
+        let store = crate::environments::load_environment(&pool, "p1", "e-store")
+            .await
+            .unwrap();
+        crate::pipeline_publish::apply_app_store_environment(&mut config, &store);
+        assert_eq!(
+            config.destination,
+            oore_contract::AppStoreDestination::AppStore
+        );
+        assert!(config.submit_for_review && config.phased_release);
+        let qa = crate::environments::load_environment(&pool, "p1", "e-qa")
+            .await
+            .unwrap();
+        crate::pipeline_publish::apply_app_store_environment(&mut config, &qa);
+        assert_eq!(
+            config.destination,
+            oore_contract::AppStoreDestination::Testflight
+        );
+        assert_eq!(config.testflight_groups, vec!["QA testers"]);
+        assert!(!config.submit_for_review && !config.phased_release);
     }
 }
