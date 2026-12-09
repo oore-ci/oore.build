@@ -22,6 +22,10 @@ const Router = createRouter({
       path: '/builds/:buildId',
       component: lazy(() => import('../screens/build')),
     },
+    {
+      path: '/releases/:releaseId',
+      component: lazy(() => import('../screens/release')),
+    },
     // The kit gallery is a reference for people building screens.
     ...(import.meta.env.DEV
       ? [{ path: '/kit', component: lazy(() => import('../screens/kit')) }]
