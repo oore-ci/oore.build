@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::require_remote_mode;
 use crate::AppState;
 use crate::crypto;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, constant_time_eq, log_api_err, map_store_error, now_unix};
 
 /// Maximum webhook body size (1 MB).
 const MAX_WEBHOOK_BODY_SIZE: usize = 1_048_576;
@@ -354,14 +354,11 @@ pub async fn github_webhook(
         .to_string();
 
     // Parse payload to extract repository info for integration resolution
-    let payload: serde_json::Value = serde_json::from_slice(&body).map_err(|e| {
-        error!(error = %e, "failed to parse GitHub webhook payload");
-        api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_payload",
-            "Invalid JSON payload",
-        )
-    })?;
+    let payload: serde_json::Value = serde_json::from_slice(&body).map_err(log_api_err(
+        StatusCode::BAD_REQUEST,
+        "invalid_payload",
+        "Invalid JSON payload",
+    ))?;
 
     let pool = state.db.clone();
     require_remote_mode(&pool).await?;
@@ -406,14 +403,7 @@ pub async fn github_webhook(
         .bind(&delivery_id)
         .fetch_optional(&pool)
         .await
-        .map_err(|error| {
-            error!(%error, "failed to check GitHub webhook idempotency");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to check webhook delivery",
-            )
-        })?;
+        .map_err(map_store_error("Failed to check webhook delivery"))?;
 
         if existing.is_some() {
             wake_webhook_processor(&state)?;
@@ -441,10 +431,7 @@ pub async fn github_webhook(
     .bind(now)
     .execute(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to store webhook record");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to store webhook")
-    })?;
+    .map_err(map_store_error("Failed to store webhook"))?;
 
     wake_webhook_processor(&state)?;
 
@@ -639,14 +626,11 @@ pub async fn gitlab_webhook(
         .to_string();
 
     // Parse payload
-    let payload: serde_json::Value = serde_json::from_slice(&body).map_err(|e| {
-        error!(error = %e, "failed to parse GitLab webhook payload");
-        api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_payload",
-            "Invalid JSON payload",
-        )
-    })?;
+    let payload: serde_json::Value = serde_json::from_slice(&body).map_err(log_api_err(
+        StatusCode::BAD_REQUEST,
+        "invalid_payload",
+        "Invalid JSON payload",
+    ))?;
 
     let pool = state.db.clone();
     require_remote_mode(&pool).await?;
@@ -740,14 +724,7 @@ pub async fn gitlab_webhook(
     .bind(&event_uuid)
     .fetch_optional(&pool)
     .await
-    .map_err(|error| {
-        error!(%error, "failed to check GitLab webhook idempotency");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to check webhook delivery",
-        )
-    })?;
+    .map_err(map_store_error("Failed to check webhook delivery"))?;
 
     if existing.is_some() {
         wake_webhook_processor(&state)?;
@@ -794,10 +771,7 @@ pub async fn gitlab_webhook(
     .bind(now)
     .execute(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to store webhook record");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to store webhook")
-    })?;
+    .map_err(map_store_error("Failed to store webhook"))?;
 
     wake_webhook_processor(&state)?;
 
@@ -813,17 +787,6 @@ pub async fn gitlab_webhook(
         ok: true,
         duplicate: None,
     }))
-}
-
-/// Constant-time byte comparison.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter()
-        .zip(b.iter())
-        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
-        == 0
 }
 
 fn normalize_gitlab_event(

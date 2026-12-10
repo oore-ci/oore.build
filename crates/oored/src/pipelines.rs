@@ -35,7 +35,7 @@ use crate::project_rbac::{
 };
 use crate::rbac::check_permission;
 use crate::store::write_audit_log;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 const REDACTED_ENV_VALUE: &str = "[REDACTED]";
@@ -854,10 +854,7 @@ pub async fn create_pipeline(
     .bind(serde_json::to_string(&size_budget).unwrap_or_default())
     .execute(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to create pipeline");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to create pipeline")
-    })?;
+    .map_err(map_store_error("Failed to create pipeline"))?;
 
     let details = serde_json::json!({
         "project_id": project_id,
@@ -973,14 +970,7 @@ pub async fn list_pipelines(
         .bind(offset)
         .fetch_all(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to list pipelines");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to list pipelines",
-            )
-        })?;
+        .map_err(map_store_error("Failed to list pipelines"))?;
         (total, rows)
     } else {
         let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pipelines WHERE project_id = ?1")
@@ -997,14 +987,7 @@ pub async fn list_pipelines(
         .bind(offset)
         .fetch_all(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to list pipelines");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to list pipelines",
-            )
-        })?;
+        .map_err(map_store_error("Failed to list pipelines"))?;
         (total, rows)
     };
 
@@ -1120,14 +1103,10 @@ pub async fn list_all_pipelines(
     for bind in &binds {
         query = query.bind(bind);
     }
-    let rows = query.fetch_all(pool).await.map_err(|e| {
-        error!(error = %e, "failed to list pipelines");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to list pipelines",
-        )
-    })?;
+    let rows = query
+        .fetch_all(pool)
+        .await
+        .map_err(map_store_error("Failed to list pipelines"))?;
 
     // Each app's role decides whether its pipelines show and whether their
     // env values are redacted; it also applies limits on the caller's token.
@@ -1194,14 +1173,7 @@ pub async fn get_pipeline(
         .bind(&pipeline_id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to fetch pipeline");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch pipeline",
-            )
-        })?
+        .map_err(map_store_error("Failed to fetch pipeline"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Pipeline not found"))?;
 
     let project_id: String = pipeline_row.get("project_id");
@@ -1297,14 +1269,7 @@ pub async fn list_pipeline_workflows(
         .bind(&pipeline_id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to fetch pipeline");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch pipeline",
-            )
-        })?
+        .map_err(map_store_error("Failed to fetch pipeline"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Pipeline not found"))?;
     let project_id: String = row.get("project_id");
     let effective = resolve_effective_project_role(
@@ -1388,14 +1353,7 @@ pub async fn update_pipeline(
         .bind(&pipeline_id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to fetch pipeline");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch pipeline",
-            )
-        })?
+        .map_err(map_store_error("Failed to fetch pipeline"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Pipeline not found"))?;
 
     if req.name.is_none()
@@ -1574,14 +1532,7 @@ pub async fn update_pipeline(
     .bind(serde_json::to_string(&pipeline.size_budget).unwrap_or_default())
     .execute(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to update pipeline");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to update pipeline",
-        )
-    })?;
+    .map_err(map_store_error("Failed to update pipeline"))?;
 
     let details = serde_json::json!({
         "updated_by": auth.0.email,
@@ -1603,14 +1554,7 @@ pub async fn update_pipeline(
         .bind(&pipeline_id)
         .fetch_one(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to reload pipeline");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to reload pipeline",
-            )
-        })?;
+        .map_err(map_store_error("Failed to reload pipeline"))?;
 
     let mut pipeline = row_to_pipeline(&row);
     crate::repository_config_files::attach_health(
@@ -1685,14 +1629,10 @@ async fn delete_pipeline_rows(
     // and pipeline delete are atomic (prevents race with concurrent build creation).
     // IMMEDIATE takes the write lock up front, so a concurrent write cannot
     // make the later upgrade fail with SQLITE_BUSY.
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(|e| {
-        error!(error = %e, "failed to begin transaction");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to delete pipeline",
-        )
-    })?;
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(map_store_error("Failed to delete pipeline"))?;
 
     // Verify pipeline exists
     let exists: bool = sqlx::query_scalar("SELECT COUNT(*) > 0 FROM pipelines WHERE id = ?1")
@@ -1736,14 +1676,7 @@ async fn delete_pipeline_rows(
     .bind(pipeline_id)
     .fetch_one(&mut *tx)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to check releases for pipeline");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to delete pipeline",
-        )
-    })?;
+    .map_err(map_store_error("Failed to delete pipeline"))?;
     if releases_in_progress > 0 {
         return Err(api_err(
             StatusCode::CONFLICT,
@@ -1762,27 +1695,13 @@ async fn delete_pipeline_rows(
     .bind(pipeline_id)
     .fetch_all(&mut *tx)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to list artifacts for pipeline");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to delete pipeline",
-        )
-    })?;
+    .map_err(map_store_error("Failed to delete pipeline"))?;
 
     // Feedback rows go with their builds too.
     let screenshot_keys =
         crate::build_feedback::screenshot_keys_for_pipeline(&mut *tx, pipeline_id)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to list feedback screenshots for pipeline");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to delete pipeline",
-                )
-            })?;
+            .map_err(map_store_error("Failed to delete pipeline"))?;
 
     // Delete terminal builds first (non-cascading FK on builds.pipeline_id)
     sqlx::query(
@@ -1792,49 +1711,23 @@ async fn delete_pipeline_rows(
     .bind(pipeline_id)
     .execute(&mut *tx)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to clean up builds for pipeline");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to delete pipeline",
-        )
-    })?;
+    .map_err(map_store_error("Failed to delete pipeline"))?;
 
     sqlx::query("DELETE FROM pipeline_schedule_runs WHERE pipeline_id = ?1")
         .bind(pipeline_id)
         .execute(&mut *tx)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to delete pipeline schedules");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to delete pipeline",
-            )
-        })?;
+        .map_err(map_store_error("Failed to delete pipeline"))?;
 
     sqlx::query("DELETE FROM pipelines WHERE id = ?1")
         .bind(pipeline_id)
         .execute(&mut *tx)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to delete pipeline");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to delete pipeline",
-            )
-        })?;
+        .map_err(map_store_error("Failed to delete pipeline"))?;
 
-    tx.commit().await.map_err(|e| {
-        error!(error = %e, "failed to commit delete transaction");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to delete pipeline",
-        )
-    })?;
+    tx.commit()
+        .await
+        .map_err(map_store_error("Failed to delete pipeline"))?;
     Ok(DeletedPipelineFiles {
         artifact_paths,
         screenshot_keys,

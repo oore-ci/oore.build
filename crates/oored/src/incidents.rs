@@ -6,13 +6,12 @@ use axum::http::StatusCode;
 use oore_contract::{ApiError, ListOperatorIncidentsResponse, OperatorIncident};
 use serde::Deserialize;
 use sqlx::{Row, SqlitePool};
-use tracing::error;
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -165,14 +164,7 @@ pub async fn list_incidents(
     .bind(query.resource_id)
     .fetch_all(&state.db)
     .await
-    .map_err(|error| {
-        error!(%error, "failed to list operator incidents");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load operator incidents",
-        )
-    })?;
+    .map_err(map_store_error("Failed to load operator incidents"))?;
     Ok(Json(ListOperatorIncidentsResponse {
         incidents: rows.iter().map(row_to_incident).collect(),
     }))
@@ -193,14 +185,7 @@ pub async fn mark_incident_read(
     .bind(&auth.0.user_id)
     .execute(&state.db)
     .await
-    .map_err(|error| {
-        error!(%error, "failed to mark operator incident read");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to update notification",
-        )
-    })?;
+    .map_err(map_store_error("Failed to update notification"))?;
     let row = sqlx::query(
         "SELECT i.*, n.read_at FROM operator_incidents i \
          JOIN operator_incident_notifications n ON n.incident_id = i.id \
@@ -210,14 +195,7 @@ pub async fn mark_incident_read(
     .bind(&auth.0.user_id)
     .fetch_optional(&state.db)
     .await
-    .map_err(|error| {
-        error!(%error, "failed to load operator incident");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load notification",
-        )
-    })?
+    .map_err(map_store_error("Failed to load notification"))?
     .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Notification not found"))?;
     Ok(Json(row_to_incident(&row)))
 }

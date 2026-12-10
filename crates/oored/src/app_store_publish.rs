@@ -38,7 +38,7 @@ use crate::releases::{
 use crate::signing_identities::JobAppStore;
 use crate::store::write_audit_log;
 use crate::store_readiness;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -342,26 +342,15 @@ async fn build_response(
     })
 }
 
-fn store_error(error: sqlx::Error) -> (StatusCode, Json<ApiError>) {
-    error!(%error, "App Store publish settings store error");
-    api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "store_error",
-        "Failed to load App Store publish settings",
-    )
-}
-
 async fn ensure_pipeline_exists(
     pool: &SqlitePool,
     pipeline_id: &str,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
-    let exists: Option<String> = sqlx::query_scalar("SELECT id FROM pipelines WHERE id = ?1")
-        .bind(pipeline_id)
-        .fetch_optional(pool)
+    let exists = crate::util::pipeline_exists(pool, pipeline_id)
         .await
-        .map_err(store_error)?;
+        .map_err(map_store_error("Failed to load App Store publish settings"))?;
     exists
-        .map(|_| ())
+        .then_some(())
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Pipeline not found"))
 }
 
@@ -383,7 +372,7 @@ pub async fn get_pipeline_app_store_publish(
     Ok(Json(
         build_response(&state.db, &pipeline_id)
             .await
-            .map_err(store_error)?,
+            .map_err(map_store_error("Failed to load App Store publish settings"))?,
     ))
 }
 
@@ -418,7 +407,7 @@ pub async fn update_pipeline_app_store_publish(
             Some(config.upload_with_signing_key),
         )
         .await
-        .map_err(store_error)?;
+        .map_err(map_store_error("Failed to load App Store publish settings"))?;
         let pipeline_exports = signing.as_ref().is_some_and(|row| {
             row.enabled != 0
                 && IosExportMethod::from_stored(&row.export_method) == IosExportMethod::AppStore
@@ -428,7 +417,7 @@ pub async fn update_pipeline_app_store_publish(
         if !pipeline_exports
             && !app_has_app_store_identity(&state.db, &pipeline_id)
                 .await
-                .map_err(store_error)?
+                .map_err(map_store_error("Failed to load App Store publish settings"))?
         {
             return Err(api_err(
                 StatusCode::BAD_REQUEST,
@@ -449,14 +438,8 @@ pub async fn update_pipeline_app_store_publish(
     }
 
     let now = now_unix();
-    let config_json = serde_json::to_string(&config).map_err(|error| {
-        error!(%error, "failed to serialize App Store publish config");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to save App Store publish settings",
-        )
-    })?;
+    let config_json = serde_json::to_string(&config)
+        .map_err(map_store_error("Failed to save App Store publish settings"))?;
     sqlx::query(
         "INSERT INTO pipeline_publish_targets (
             id, pipeline_id, store, enabled, config, created_by, updated_by, created_at, updated_at
@@ -476,7 +459,7 @@ pub async fn update_pipeline_app_store_publish(
     .bind(now)
     .execute(&state.db)
     .await
-    .map_err(store_error)?;
+    .map_err(map_store_error("Failed to load App Store publish settings"))?;
 
     let details = serde_json::json!({
         "pipeline_id": &pipeline_id,
@@ -500,7 +483,7 @@ pub async fn update_pipeline_app_store_publish(
     Ok(Json(
         build_response(&state.db, &pipeline_id)
             .await
-            .map_err(store_error)?,
+            .map_err(map_store_error("Failed to load App Store publish settings"))?,
     ))
 }
 

@@ -41,7 +41,7 @@ const AGENTS_END: &str = "<!-- oore:end -->";
 /// published at https://docs.oore.build/build/automate/agent-instructions.
 pub const AGENT_INSTRUCTIONS: &str = include_str!("agent_instructions.md");
 
-const SKILL_HEADER: &str = "---\nname: oore\ndescription: Build, test and ship this Flutter app on Oore CI with the oore CLI. Use when asked to build the app, check a failed build, change .oore.yaml, or share a build with testers.\n---\n\n";
+const SKILL_HEADER: &str = "---\nname: oore\ndescription: Build, test and ship this Flutter app on Oore with the oore CLI. Use when asked to build the app, check a failed build, change .oore.yaml, or share a build with testers.\n---\n\n";
 
 /// `existing` with the Oore section replaced, or added at the end.
 pub fn merge_agents_section(existing: &str) -> String {

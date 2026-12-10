@@ -24,14 +24,14 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::artifact_tokens::ValidatedDownloadToken;
 use crate::extractors::AuthUser;
-use crate::personal::{html_escape, queue_email, visible_projects};
+use crate::personal::{queue_email, visible_projects};
 use crate::project_rbac::{
     ProjectPermission, require_pipeline_project_permission, require_project_permission,
     resolve_effective_project_role,
 };
 use crate::store::write_audit_log;
 use crate::token::{generate_token, hash_token};
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, html_escape, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 type ApiErr = (StatusCode, Json<ApiError>);
@@ -40,7 +40,7 @@ const MAX_GROUP_NAME: usize = 80;
 const MAX_SHARE_MESSAGE: usize = 1000;
 const MAX_BRANCH: usize = 255;
 
-use crate::util::map_store_error as store_error;
+use map_store_error as store_error;
 
 fn is_admin(role: &str) -> bool {
     role == "owner" || role == "admin"

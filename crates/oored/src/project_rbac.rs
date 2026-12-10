@@ -2,13 +2,12 @@ use axum::Json;
 use axum::http::StatusCode;
 use oore_contract::{ApiError, ProjectRole};
 use sqlx::Row;
-use tracing::error;
 
 use crate::session::{
     Ability, AbilityCheck, AuthSource, GateCheck, current_ability_check, current_allows_project,
     last_project, note_project, record_gated,
 };
-use crate::util::api_err;
+use crate::util::{api_err, map_store_error};
 
 // ── Effective project role ──────────────────────────────────────
 
@@ -142,14 +141,7 @@ pub async fn resolve_effective_project_role(
             .bind(user_id)
             .fetch_optional(pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to query project membership");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to check project membership",
-                )
-            })?;
+            .map_err(map_store_error("Failed to check project membership"))?;
 
     if let Some(row) = row {
         let role_str: String = row.get("role");
@@ -296,14 +288,7 @@ pub async fn require_pipeline_project_permission(
         .bind(pipeline_id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to query pipeline project");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to check pipeline access",
-            )
-        })?
+        .map_err(map_store_error("Failed to check pipeline access"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Pipeline not found"))?;
 
     let effective =

@@ -11,7 +11,7 @@ use oore_contract::ApiError;
 use crate::AppState;
 use crate::session::SessionInfo;
 use crate::token::hash_token;
-use crate::util::{api_err, extract_bearer};
+use crate::util::{api_err, extract_bearer, log_api_err};
 
 /// Axum extractor that validates the bearer token and returns session info.
 ///
@@ -81,14 +81,15 @@ pub async fn authenticate_bearer(
     state: &AppState,
     token: &str,
 ) -> Result<Option<SessionInfo>, (StatusCode, Json<ApiError>)> {
-    let session_result = state.sessions.validate_session(token).await.map_err(|e| {
-        tracing::error!(error = %e, "session validation failed");
-        api_err(
+    let session_result = state
+        .sessions
+        .validate_session(token)
+        .await
+        .map_err(log_api_err(
             StatusCode::INTERNAL_SERVER_ERROR,
             "session_error",
             "Session validation failed",
-        )
-    })?;
+        ))?;
     if let Some(session) = session_result {
         return Ok(Some(session));
     }
@@ -96,14 +97,11 @@ pub async fn authenticate_bearer(
     let pool = state.db.clone();
     let api_token_result = crate::api_tokens::validate_api_token(&pool, token)
         .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "API token validation failed");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "token_error",
-                "Token validation failed",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "token_error",
+            "Token validation failed",
+        ))?;
     if api_token_result.is_some() {
         // Fire-and-forget last_used update
         let hash = hash_token(token);

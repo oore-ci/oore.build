@@ -24,7 +24,7 @@ use crate::project_rbac::{
 };
 use crate::rbac::check_permission;
 use crate::store::write_audit_log;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -127,14 +127,7 @@ async fn inspect_local_repo_for_project(
         })
     })
     .await
-    .map_err(|e| {
-        error!(error = %e, "local repository inspection task panicked or was cancelled");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to inspect local repository",
-        )
-    })?
+    .map_err(map_store_error("Failed to inspect local repository"))?
 }
 
 async fn ensure_local_repository_for_project(
@@ -156,14 +149,9 @@ async fn ensure_local_repository_for_project(
     .bind(&canonical_str)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to query existing local repository mapping");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to check existing repository mappings",
-        )
-    })?;
+    .map_err(map_store_error(
+        "Failed to check existing repository mappings",
+    ))?;
 
     if let Some(row) = existing {
         let repository_id: String = row.get("repository_id");
@@ -188,14 +176,7 @@ async fn ensure_local_repository_for_project(
     .bind(now)
     .execute(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to create local integration during project create");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to register local repository",
-        )
-    })?;
+    .map_err(map_store_error("Failed to register local repository"))?;
 
     sqlx::query(
         "INSERT INTO integration_installations (id, integration_id, external_id, account_name, account_type, permissions, created_at, updated_at) \
@@ -207,14 +188,7 @@ async fn ensure_local_repository_for_project(
     .bind(now)
     .execute(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to create local installation during project create");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to register local repository",
-        )
-    })?;
+    .map_err(map_store_error("Failed to register local repository"))?;
 
     sqlx::query(
         "INSERT INTO integration_repositories (id, installation_id, external_id, full_name, default_branch, is_private, html_url, created_at, updated_at) \
@@ -229,14 +203,7 @@ async fn ensure_local_repository_for_project(
     .bind(now)
     .execute(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to create local repository during project create");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to register local repository",
-        )
-    })?;
+    .map_err(map_store_error("Failed to register local repository"))?;
 
     Ok((repository_id, default_branch))
 }
@@ -253,14 +220,7 @@ async fn require_repository_attachable(
     .bind(repository_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to authorize repository attachment");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to validate repository",
-        )
-    })?
+    .map_err(map_store_error("Failed to validate repository"))?
     .ok_or_else(|| {
         api_err(
             StatusCode::BAD_REQUEST,
@@ -273,14 +233,7 @@ async fn require_repository_attachable(
     if provider == "local_git"
         && crate::instance_settings::load_runtime_mode(pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to load runtime mode");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to determine runtime mode",
-                )
-            })?
+            .map_err(map_store_error("Failed to determine runtime mode"))?
             != RuntimeMode::Local
     {
         return Err(api_err(
@@ -414,14 +367,7 @@ pub async fn create_project(
         check_permission(&state.enforcer, &auth.0.role, "integrations", "write").await?;
         if crate::instance_settings::load_runtime_mode(&pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to load runtime mode");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to determine runtime mode",
-                )
-            })?
+            .map_err(map_store_error("Failed to determine runtime mode"))?
             != RuntimeMode::Local
         {
             return Err(api_err(
@@ -480,10 +426,7 @@ pub async fn create_project(
     .bind(auto_add_pipelines)
     .execute(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to create project");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to create project")
-    })?;
+    .map_err(map_store_error("Failed to create project"))?;
 
     let details = serde_json::json!({
         "project_name": name,
@@ -515,10 +458,7 @@ pub async fn create_project(
         .bind(now)
         .execute(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to auto-add creator as project maintainer");
-            api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to add creator as project member")
-        })?;
+        .map_err(map_store_error("Failed to add creator as project member"))?;
     }
 
     let effective = resolve_effective_project_role(
@@ -606,14 +546,7 @@ pub async fn list_projects(
         .build_query_scalar()
         .fetch_one(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to count projects");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to list projects",
-            )
-        })?;
+        .map_err(map_store_error("Failed to list projects"))?;
 
     let mut projects_query = QueryBuilder::<Sqlite>::new(if is_admin {
         PROJECT_SELECT
@@ -640,14 +573,11 @@ pub async fn list_projects(
         .push_bind(limit)
         .push(" OFFSET ")
         .push_bind(offset);
-    let rows = projects_query.build().fetch_all(pool).await.map_err(|e| {
-        error!(error = %e, "failed to list projects");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to list projects",
-        )
-    })?;
+    let rows = projects_query
+        .build()
+        .fetch_all(pool)
+        .await
+        .map_err(map_store_error("Failed to list projects"))?;
 
     let projects = if is_admin {
         rows.iter()
@@ -674,14 +604,7 @@ pub async fn list_projects(
     let mut projects = projects;
     crate::personal::decorate_projects(pool, &auth.0.user_id, &mut projects)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to describe projects");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to list projects",
-            )
-        })?;
+        .map_err(map_store_error("Failed to list projects"))?;
     Ok(Json(ListProjectsResponse { projects, total }))
 }
 
@@ -709,14 +632,7 @@ pub async fn get_project(
     .bind(&project_id)
     .fetch_optional(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to fetch project");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to fetch project",
-        )
-    })?
+    .map_err(map_store_error("Failed to fetch project"))?
     .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Project not found"))?;
 
     let current_user_role = project_role_for_response(&effective)?;
@@ -880,14 +796,7 @@ pub async fn update_project(
         .bind(&project_id)
         .fetch_one(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to fetch project");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch project",
-            )
-        })?;
+        .map_err(map_store_error("Failed to fetch project"))?;
         return Ok(Json(CreateProjectResponse {
             project: row_to_project(&row, current_user_role)?,
         }));
@@ -1020,14 +929,10 @@ pub async fn update_project(
         })?;
     }
 
-    let update_result = q.execute(&mut *tx).await.map_err(|e| {
-        error!(error = %e, "failed to update project");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to update project",
-        )
-    })?;
+    let update_result = q
+        .execute(&mut *tx)
+        .await
+        .map_err(map_store_error("Failed to update project"))?;
     if update_result.rows_affected() != 1 {
         return Err(api_err(
             StatusCode::NOT_FOUND,
@@ -1074,14 +979,7 @@ pub async fn update_project(
     .bind(&project_id)
     .fetch_one(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to reload project");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to reload project",
-        )
-    })?;
+    .map_err(map_store_error("Failed to reload project"))?;
 
     Ok(Json(CreateProjectResponse {
         project: row_to_project(&row, current_user_role)?,
@@ -1108,14 +1006,10 @@ pub async fn delete_project(
 
     // Use a transaction so the active-build check, terminal-build cleanup,
     // and project delete are atomic (prevents race with concurrent build creation).
-    let mut tx = pool.begin().await.map_err(|e| {
-        error!(error = %e, "failed to begin transaction");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to delete project",
-        )
-    })?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(map_store_error("Failed to delete project"))?;
 
     // Verify project exists
     let exists: bool = sqlx::query_scalar("SELECT COUNT(*) > 0 FROM projects WHERE id = ?1")
@@ -1157,14 +1051,7 @@ pub async fn delete_project(
     .bind(&project_id)
     .fetch_all(&mut *tx)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to load project artifacts");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to delete project",
-        )
-    })?;
+    .map_err(map_store_error("Failed to delete project"))?;
 
     {
         let storage = state.storage.read().await.clone();
@@ -1193,14 +1080,7 @@ pub async fn delete_project(
     // the commit, best effort, since a stray screenshot is harmless.
     let screenshot_keys = crate::build_feedback::screenshot_keys_for_project(&mut *tx, &project_id)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load project feedback screenshots");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to delete project",
-            )
-        })?;
+        .map_err(map_store_error("Failed to delete project"))?;
 
     // Delete terminal builds first (non-cascading FK on builds.project_id)
     sqlx::query(
@@ -1210,36 +1090,17 @@ pub async fn delete_project(
     .bind(&project_id)
     .execute(&mut *tx)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to clean up builds for project");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to delete project",
-        )
-    })?;
+    .map_err(map_store_error("Failed to delete project"))?;
 
     sqlx::query("DELETE FROM projects WHERE id = ?1")
         .bind(&project_id)
         .execute(&mut *tx)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to delete project");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to delete project",
-            )
-        })?;
+        .map_err(map_store_error("Failed to delete project"))?;
 
-    tx.commit().await.map_err(|e| {
-        error!(error = %e, "failed to commit delete transaction");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to delete project",
-        )
-    })?;
+    tx.commit()
+        .await
+        .map_err(map_store_error("Failed to delete project"))?;
 
     if !screenshot_keys.is_empty() {
         let storage = state.storage.read().await.clone();

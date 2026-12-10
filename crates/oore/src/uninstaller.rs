@@ -556,20 +556,20 @@ fn preflight_services(
     Ok(present)
 }
 
-fn preflight_path_edits(root: &Path, shell_path_files: &[String]) -> anyhow::Result<Vec<PathEdit>> {
+fn preflight_path_edits_for_files<I, S>(
+    names: I,
+    expected_export: &str,
+    remover: fn(&str, &str, &Path) -> anyhow::Result<Option<String>>,
+) -> anyhow::Result<Vec<PathEdit>>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
     let home = dirs::home_dir().context("could not determine the home directory")?;
-    let expected_export = format!(
-        "export PATH=\"{}:$PATH\"",
-        escape_double_quoted(&root.join("bin").to_string_lossy())
-    );
     let mut edits = Vec::new();
 
-    for name in shell_path_files {
-        anyhow::ensure!(
-            matches!(name.as_str(), ".zshrc" | ".bashrc" | ".bash_profile"),
-            "unsupported shell PATH file {name}"
-        );
-        let path = home.join(name);
+    for name in names {
+        let path = home.join(name.as_ref());
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -595,7 +595,7 @@ fn preflight_path_edits(root: &Path, shell_path_files: &[String]) -> anyhow::Res
             .with_context(|| format!("failed to read {}", path.display()))?;
         let contents = std::str::from_utf8(&original)
             .with_context(|| format!("shell configuration is not UTF-8: {}", path.display()))?;
-        let Some(updated) = remove_exact_path_block(contents, &expected_export, &path)? else {
+        let Some(updated) = remover(contents, expected_export, &path)? else {
             continue;
         };
         edits.push(PathEdit {
@@ -610,52 +610,27 @@ fn preflight_path_edits(root: &Path, shell_path_files: &[String]) -> anyhow::Res
     Ok(edits)
 }
 
-fn preflight_legacy_path_edits(root: &Path) -> anyhow::Result<Vec<PathEdit>> {
-    let home = dirs::home_dir().context("could not determine the home directory")?;
-    let expected_export = format!("export PATH=\"{}:$PATH\"", root.join("bin").display());
-    let mut edits = Vec::new();
-
-    for name in [".zshrc", ".bashrc", ".bash_profile", ".profile"] {
-        let path = home.join(name);
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                return Err(error).with_context(|| format!("failed to inspect {}", path.display()));
-            }
-        };
-        validate_owned_regular_metadata(&path, &metadata, "shell configuration")?;
+fn preflight_path_edits(root: &Path, shell_path_files: &[String]) -> anyhow::Result<Vec<PathEdit>> {
+    let expected_export = format!(
+        "export PATH=\"{}:$PATH\"",
+        escape_double_quoted(&root.join("bin").to_string_lossy())
+    );
+    for name in shell_path_files {
         anyhow::ensure!(
-            metadata.permissions().mode() & 0o022 == 0,
-            "shell configuration is writable by another user: {}",
-            path.display()
+            matches!(name.as_str(), ".zshrc" | ".bashrc" | ".bash_profile"),
+            "unsupported shell PATH file {name}"
         );
-        anyhow::ensure!(
-            metadata.len() <= MAX_SHELL_CONFIG_BYTES,
-            "shell configuration is too large to edit safely: {}",
-            path.display()
-        );
-        validate_writable_parent(&path)?;
-        let mut file = open_owned_file(&path, &metadata, "shell configuration")?;
-        let mut original = Vec::with_capacity(metadata.len() as usize);
-        file.read_to_end(&mut original)
-            .with_context(|| format!("failed to read {}", path.display()))?;
-        let contents = std::str::from_utf8(&original)
-            .with_context(|| format!("shell configuration is not UTF-8: {}", path.display()))?;
-        let Some(updated) = remove_exact_legacy_path_block(contents, &expected_export, &path)?
-        else {
-            continue;
-        };
-        edits.push(PathEdit {
-            path,
-            original,
-            updated: updated.into_bytes(),
-            mode: metadata.permissions().mode(),
-            identity: identity(&metadata),
-            published_identity: None,
-        });
     }
-    Ok(edits)
+    preflight_path_edits_for_files(shell_path_files, &expected_export, remove_exact_path_block)
+}
+
+fn preflight_legacy_path_edits(root: &Path) -> anyhow::Result<Vec<PathEdit>> {
+    let expected_export = format!("export PATH=\"{}:$PATH\"", root.join("bin").display());
+    preflight_path_edits_for_files(
+        [".zshrc", ".bashrc", ".bash_profile", ".profile"],
+        &expected_export,
+        remove_exact_legacy_path_block,
+    )
 }
 
 fn remove_exact_legacy_path_block(

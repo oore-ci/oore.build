@@ -20,7 +20,7 @@ use crate::extractors::AuthUser;
 use crate::project_rbac::{ProjectPermission, require_pipeline_project_permission};
 use crate::runners::{RunnerAuth, require_active_job_signing_grant};
 use crate::store::write_audit_log;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, log_api_err, map_store_error, now_unix, trim_opt};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -31,17 +31,6 @@ fn build_type_str(build_type: AndroidSigningBuildType) -> &'static str {
         AndroidSigningBuildType::Debug => "debug",
         AndroidSigningBuildType::Release => "release",
     }
-}
-
-fn trim_opt(value: Option<String>) -> Option<String> {
-    value.and_then(|raw| {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        }
-    })
 }
 
 fn empty_profile(build_type: AndroidSigningBuildType) -> AndroidSigningProfile {
@@ -61,11 +50,7 @@ fn empty_profile(build_type: AndroidSigningBuildType) -> AndroidSigningProfile {
 }
 
 async fn ensure_pipeline_exists(pool: &SqlitePool, pipeline_id: &str) -> anyhow::Result<bool> {
-    let exists: Option<String> = sqlx::query_scalar("SELECT id FROM pipelines WHERE id = ?1")
-        .bind(pipeline_id)
-        .fetch_optional(pool)
-        .await?;
-    Ok(exists.is_some())
+    Ok(crate::util::pipeline_exists(pool, pipeline_id).await?)
 }
 
 fn decode_b64(value: &str) -> anyhow::Result<Vec<u8>> {
@@ -211,10 +196,7 @@ async fn upsert_profile(
     .bind(build_type_label)
     .fetch_optional(&mut *connection)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to load android signing profile");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to update Android signing profile")
-    })?;
+    .map_err(map_store_error("Failed to update Android signing profile"))?;
 
     let keystore_filename_input = trim_opt(input.keystore_filename);
     let keystore_payload_input = trim_opt(input.keystore_base64);
@@ -286,14 +268,12 @@ async fn upsert_profile(
 
         let canonical_b64 = base64::engine::general_purpose::STANDARD.encode(&keystore_bytes);
         let checksum = hex::encode(Sha256::digest(&keystore_bytes));
-        keystore_encrypted = encrypt_opt(Some(canonical_b64), encryption_key).map_err(|e| {
-            error!(error = %e, "failed to encrypt keystore payload");
-            api_err(
+        keystore_encrypted =
+            encrypt_opt(Some(canonical_b64), encryption_key).map_err(log_api_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "encryption_error",
                 "Failed to encrypt Android keystore",
-            )
-        })?;
+            ))?;
         keystore_checksum = Some(checksum);
         keystore_filename = keystore_filename_input
             .or_else(|| keystore_filename.clone())
@@ -303,34 +283,26 @@ async fn upsert_profile(
     }
 
     if let Some(value) = store_password_input {
-        store_password_encrypted = encrypt_opt(Some(value), encryption_key).map_err(|e| {
-            error!(error = %e, "failed to encrypt Android store password");
-            api_err(
+        store_password_encrypted =
+            encrypt_opt(Some(value), encryption_key).map_err(log_api_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "encryption_error",
                 "Failed to encrypt Android signing password",
-            )
-        })?;
+            ))?;
     }
     if let Some(value) = key_alias_input {
-        key_alias_encrypted = encrypt_opt(Some(value), encryption_key).map_err(|e| {
-            error!(error = %e, "failed to encrypt Android key alias");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "encryption_error",
-                "Failed to encrypt Android key alias",
-            )
-        })?;
+        key_alias_encrypted = encrypt_opt(Some(value), encryption_key).map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "encryption_error",
+            "Failed to encrypt Android key alias",
+        ))?;
     }
     if let Some(value) = key_password_input {
-        key_password_encrypted = encrypt_opt(Some(value), encryption_key).map_err(|e| {
-            error!(error = %e, "failed to encrypt Android key password");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "encryption_error",
-                "Failed to encrypt Android key password",
-            )
-        })?;
+        key_password_encrypted = encrypt_opt(Some(value), encryption_key).map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "encryption_error",
+            "Failed to encrypt Android key password",
+        ))?;
     }
 
     if input.enabled
@@ -379,14 +351,7 @@ async fn upsert_profile(
         .bind(&identity_id)
         .execute(&mut *connection)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to update Android signing profile");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to update Android signing profile",
-            )
-        })?;
+        .map_err(map_store_error("Failed to update Android signing profile"))?;
     } else {
         sqlx::query(
             "INSERT INTO pipeline_android_signing_profiles (
@@ -416,14 +381,7 @@ async fn upsert_profile(
         .bind(&identity_id)
         .execute(&mut *connection)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to insert Android signing profile");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to save Android signing profile",
-            )
-        })?;
+        .map_err(map_store_error("Failed to save Android signing profile"))?;
     }
 
     Ok(())
@@ -485,14 +443,7 @@ pub async fn get_pipeline_android_signing(
 
     if !ensure_pipeline_exists(&pool, &pipeline_id)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to verify pipeline");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load Android signing settings",
-            )
-        })?
+        .map_err(map_store_error("Failed to load Android signing settings"))?
     {
         return Err(api_err(
             StatusCode::NOT_FOUND,
@@ -501,41 +452,30 @@ pub async fn get_pipeline_android_signing(
         ));
     }
 
-    let (debug_row, release_row) = load_profile_rows(&pool, &pipeline_id).await.map_err(|e| {
-        error!(error = %e, "failed to query Android signing profiles");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load Android signing settings",
-        )
-    })?;
+    let (debug_row, release_row) = load_profile_rows(&pool, &pipeline_id)
+        .await
+        .map_err(map_store_error("Failed to load Android signing settings"))?;
 
     let debug = row_to_public_profile(
         debug_row.as_ref(),
         &state.encryption_key,
         AndroidSigningBuildType::Debug,
     )
-    .map_err(|e| {
-        error!(error = %e, "failed to decode debug Android signing profile");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "decryption_error",
-            "Failed to load Android signing settings",
-        )
-    })?;
+    .map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "decryption_error",
+        "Failed to load Android signing settings",
+    ))?;
     let release = row_to_public_profile(
         release_row.as_ref(),
         &state.encryption_key,
         AndroidSigningBuildType::Release,
     )
-    .map_err(|e| {
-        error!(error = %e, "failed to decode release Android signing profile");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "decryption_error",
-            "Failed to load Android signing settings",
-        )
-    })?;
+    .map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "decryption_error",
+        "Failed to load Android signing settings",
+    ))?;
 
     let mut debug = debug;
     let mut release = release;
@@ -543,14 +483,7 @@ pub async fn get_pipeline_android_signing(
         profile.identity_name =
             crate::signing_identities::identity_name(&pool, profile.identity_id.as_deref())
                 .await
-                .map_err(|e| {
-                    error!(error = %e, "failed to load Android signing identity name");
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "store_error",
-                        "Failed to load Android signing settings",
-                    )
-                })?;
+                .map_err(map_store_error("Failed to load Android signing settings"))?;
     }
 
     Ok(Json(PipelineAndroidSigningResponse {
@@ -587,14 +520,7 @@ pub async fn update_pipeline_android_signing(
 
     if !ensure_pipeline_exists(&pool, &pipeline_id)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to verify pipeline");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to save Android signing settings",
-            )
-        })?
+        .map_err(map_store_error("Failed to save Android signing settings"))?
     {
         return Err(api_err(
             StatusCode::NOT_FOUND,
@@ -702,41 +628,30 @@ pub(crate) async fn job_android_signing(
     pipeline_id: &str,
     job_id: &str,
 ) -> Result<RunnerAndroidSigningResponse, (StatusCode, Json<ApiError>)> {
-    let (debug_row, release_row) = load_profile_rows(pool, pipeline_id).await.map_err(|e| {
-        error!(error = %e, "failed to query Android signing profiles for job");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load build signing settings",
-        )
-    })?;
+    let (debug_row, release_row) = load_profile_rows(pool, pipeline_id)
+        .await
+        .map_err(map_store_error("Failed to load build signing settings"))?;
 
     let debug = row_to_runner_profile(
         debug_row.as_ref(),
         encryption_key,
         AndroidSigningBuildType::Debug,
     )
-    .map_err(|e| {
-        error!(error = %e, "failed to decode debug signing profile for runner");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "decryption_error",
-            "Failed to load debug signing profile",
-        )
-    })?;
+    .map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "decryption_error",
+        "Failed to load debug signing profile",
+    ))?;
     let release = row_to_runner_profile(
         release_row.as_ref(),
         encryption_key,
         AndroidSigningBuildType::Release,
     )
-    .map_err(|e| {
-        error!(error = %e, "failed to decode release signing profile for runner");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "decryption_error",
-            "Failed to load release signing profile",
-        )
-    })?;
+    .map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "decryption_error",
+        "Failed to load release signing profile",
+    ))?;
 
     // A build type that picks a library identity signs with it.
     let mut profiles = [debug, release];

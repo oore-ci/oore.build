@@ -74,7 +74,7 @@ const CLIENT_CONTROLLED_IDENTITY_HEADERS = [
 ]
 
 function printHelp() {
-  console.log(`oore-web - local self-hosted Oore CI frontend launcher
+  console.log(`oore-web - local self-hosted Oore frontend launcher
 
 Usage:
   oore-web [serve] [--listen <host:port>] [--backend-url <url>] [--dist-dir <path>]

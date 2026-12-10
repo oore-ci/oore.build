@@ -426,8 +426,7 @@ mod tests {
     const KEY: [u8; 32] = [7u8; 32];
 
     async fn pool() -> SqlitePool {
-        let pool = crate::store::test_db::pool().await;
-        for statement in [
+        crate::store::test_db::pool_with_sql(&[
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u1', 'lead@example.com', 'sub', 'owner', 0, 0)",
             "INSERT INTO projects (id, name, created_by, created_at, updated_at) VALUES \
@@ -437,10 +436,8 @@ mod tests {
              ('pl2', 'p1', 'Coin Nightly', '{}', 2, 2), \
              ('pl3', 'p2', 'Other Release', '{}', 3, 3), \
              ('pl4', 'p2', 'Other Old', '{}', 4, 4)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
-        pool
+        ])
+        .await
     }
 
     fn enc(value: &str) -> String {

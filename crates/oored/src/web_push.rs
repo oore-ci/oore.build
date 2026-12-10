@@ -21,13 +21,13 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use ring::{aead, agreement, hkdf};
 use serde::Deserialize;
 use sqlx::{Row, SqlitePool};
-use tracing::{debug, error, warn};
+use tracing::{debug, warn};
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::crypto;
 use crate::extractors::AuthUser;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, log_api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 type ApiErr = (StatusCode, Json<ApiError>);
@@ -50,7 +50,7 @@ pub struct PushMessage {
     pub url: String,
 }
 
-use crate::util::map_store_error as store_error;
+use map_store_error as store_error;
 
 // ── Keys ────────────────────────────────────────────────────────
 
@@ -421,14 +421,11 @@ pub async fn get_config(
 ) -> ApiResult<WebPushConfig> {
     let key = vapid_key(&state.db, &state.encryption_key)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load the VAPID key");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "web_push_unavailable",
-                "Push notifications are not available",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "web_push_unavailable",
+            "Push notifications are not available",
+        ))?;
     let subscribed = match query.endpoint {
         Some(endpoint) => sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM web_push_subscriptions WHERE endpoint = ?1 AND user_id = ?2)",

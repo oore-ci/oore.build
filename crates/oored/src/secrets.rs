@@ -25,7 +25,7 @@ use crate::project_rbac::{
 use crate::rbac::check_permission;
 use crate::runners::{RunnerAuth, require_active_job_signing_grant};
 use crate::store::write_audit_log;
-use crate::util::{api_err, is_unique_violation, now_unix};
+use crate::util::{api_err, is_unique_violation, log_api_err, now_unix};
 
 type ApiFailure = (StatusCode, Json<ApiError>);
 type ApiResult<T> = Result<Json<T>, ApiFailure>;
@@ -187,14 +187,11 @@ async fn create_for_target(
         return Err(secret_exists(&name));
     }
 
-    let encrypted = crypto::encrypt(&req.value, &state.encryption_key).map_err(|e| {
-        error!(error = %e, "failed to encrypt secret");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "encryption_error",
-            "Failed to encrypt secret",
-        )
-    })?;
+    let encrypted = crypto::encrypt(&req.value, &state.encryption_key).map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "encryption_error",
+        "Failed to encrypt secret",
+    ))?;
     insert_secret(&state.db, &target, &name, &encrypted, &auth.0.user_id).await?;
 
     audit(&state.db, auth, "secret_created", &target, &name).await;
@@ -249,14 +246,11 @@ async fn rotate_for_target(
     req: RotateSecretRequest,
 ) -> ApiResult<SecretResponse> {
     validate_value(&req.value)?;
-    let encrypted = crypto::encrypt(&req.value, &state.encryption_key).map_err(|e| {
-        error!(error = %e, "failed to encrypt secret");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "encryption_error",
-            "Failed to encrypt secret",
-        )
-    })?;
+    let encrypted = crypto::encrypt(&req.value, &state.encryption_key).map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "encryption_error",
+        "Failed to encrypt secret",
+    ))?;
     let result = sqlx::query(
         "UPDATE secrets SET value_encrypted = ?5, updated_by = ?6, updated_at = ?7 \
          WHERE scope = ?1 AND project_id IS ?2 AND pipeline_id IS ?3 AND name = ?4",

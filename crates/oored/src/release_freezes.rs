@@ -9,7 +9,6 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use oore_contract::{ApiError, ListReleaseFreezesResponse, ReleaseFreeze, SetReleaseFreezeRequest};
 use sqlx::{Row, SqlitePool};
-use tracing::error;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -17,19 +16,12 @@ use crate::extractors::AuthUser;
 use crate::project_rbac::{ProjectPermission, require_project_permission};
 use crate::releases::project_role;
 use crate::store::write_audit_log;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, map_store_error as store_err, now_unix};
 
 type ApiFailure = (StatusCode, Json<ApiError>);
 type ApiResult<T> = Result<Json<T>, ApiFailure>;
 
 const MAX_REASON_CHARS: usize = 500;
-
-fn store_err(message: &'static str) -> impl FnOnce(sqlx::Error) -> ApiFailure {
-    move |e| {
-        error!(error = %e, "{message}");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
-    }
-}
 
 const SELECT: &str = "SELECT f.id, f.project_id, p.name AS project_name, f.reason, \
      u.email AS created_by_email, f.created_at \
@@ -260,16 +252,13 @@ mod tests {
     use super::*;
 
     async fn pool() -> SqlitePool {
-        let pool = crate::store::test_db::pool().await;
-        for statement in [
+        crate::store::test_db::pool_with_sql(&[
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u1', 'a@example.com', 's1', 'owner', 0, 0)",
             "INSERT INTO projects (id, name, created_by, created_at, updated_at) \
              VALUES ('p1', 'Shop', 'u1', 0, 0), ('p2', 'Pay', 'u1', 0, 0)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
-        pool
+        ])
+        .await
     }
 
     async fn freeze(pool: &SqlitePool, project_id: Option<&str>, reason: &str) {

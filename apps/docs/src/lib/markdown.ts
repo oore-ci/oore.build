@@ -22,7 +22,7 @@ export const openAPIDocument = JSON.parse(
 ) as OpenAPIDocumentLike
 
 export const siteSummary =
-  'Oore CI is a self-hosted, Flutter-first mobile CI and internal app distribution platform. One Mac (or a Linux web node plus Mac runners) builds Flutter apps for Android and iOS, signs them, hands builds to testers and publishes to Google Play and the App Store. Everything the web UI does goes through a documented HTTP API, and the `oore` CLI covers the daily build loop.'
+  'Oore is a self-hosted, Flutter-first mobile CI and internal app distribution platform. One Mac (or a Linux web node plus Mac runners) builds Flutter apps for Android and iOS, signs them, hands builds to testers and publishes to Google Play and the App Store. Everything the web UI does goes through a documented HTTP API, and the `oore` CLI covers the daily build loop.'
 
 export function pageMarkdown(page: DocsPage) {
   if (isAuthoredPage(page)) {
@@ -140,7 +140,7 @@ function agentLines() {
 
 function preamble() {
   return [
-    '# Oore CI documentation',
+    '# Oore documentation',
     '',
     `> ${siteSummary}`,
     '',

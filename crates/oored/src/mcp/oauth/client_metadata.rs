@@ -194,19 +194,6 @@ fn https_url(value: Option<&Value>) -> Option<String> {
         .then(|| url.to_string())
 }
 
-/// Printable text only, trimmed and cut to `max` characters.
-fn clean_text(raw: &str, max: usize) -> String {
-    raw.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(max)
-        .collect()
-}
-
 /// Checks a fetched document against the URL it came from.
 pub fn validate_document(client_id: &str, body: &[u8]) -> Result<ClientMetadata, ClientError> {
     let doc: Value = serde_json::from_slice(body)
@@ -239,7 +226,7 @@ pub fn validate_document(client_id: &str, body: &[u8]) -> Result<ClientMetadata,
     let client_name = doc
         .get("client_name")
         .and_then(Value::as_str)
-        .map(|name| clean_text(name, MAX_CLIENT_NAME_CHARS))
+        .map(|name| crate::util::clean_text(name, MAX_CLIENT_NAME_CHARS))
         .filter(|name| !name.is_empty())
         .ok_or_else(|| ClientError::new("The app's metadata document has no client_name."))?;
     let listed = doc

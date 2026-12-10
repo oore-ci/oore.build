@@ -52,28 +52,15 @@ fn key_differences(docs: &Value, code: &Value, at: &str, out: &mut Vec<String>) 
 }
 
 async fn build_payload(event_type: &str, to_status: &str) -> Value {
-    let pool = crate::store::test_db::pool().await;
-    sqlx::query(
+    let pool = crate::store::test_db::pool_with_sql(&[
         "INSERT INTO users (id, email, oidc_subject, created_at, updated_at) \
          VALUES ('u1', 'dev@example.com', 'sub', 0, 0)",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
         "INSERT INTO projects (id, name, created_by, created_at, updated_at) \
          VALUES ('p1', 'FlutterShop', 'u1', 0, 0)",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
         "INSERT INTO pipelines (id, project_id, name, created_at, updated_at) \
          VALUES ('pl1', 'p1', 'Release', 0, 0)",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    ])
+    .await;
     sqlx::query(
         "INSERT INTO builds (id, project_id, pipeline_id, build_number, status, trigger_type, \
              trigger_actor, branch, commit_sha, config_snapshot, queued_at, created_at, updated_at) \

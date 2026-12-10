@@ -407,50 +407,20 @@ fn legacy_component_artifact_exists(
     install_root: &Path,
     component: install_manifest::InstallComponent,
 ) -> anyhow::Result<bool> {
-    let (paths, service_label) = match component {
-        install_manifest::InstallComponent::Cli => return Ok(false),
-        install_manifest::InstallComponent::ControlPlane => (
-            vec![
-                install_root.join("bin/oored"),
-                PathBuf::from("/Library/LaunchDaemons/build.oore.oore-updater.plist"),
-            ],
-            DAEMON_SERVICE_LABEL,
-        ),
-        install_manifest::InstallComponent::Runner => (
-            vec![
-                install_root.join("runner.json"),
-                install_root.join("managed-runner.json"),
-                install_root.join(oore_runner::RUNNER_RELEASE_MARKER_FILE),
-            ],
-            RUNNER_SERVICE_LABEL,
-        ),
-        install_manifest::InstallComponent::Web => (
-            vec![
-                install_root.join("bin/oore-web"),
-                install_root.join("web-dist"),
-                install_root.join("WEB_VERSION"),
-            ],
-            WEB_SERVICE_LABEL,
-        ),
-    };
-
-    for path in paths {
-        if path_entry_exists(&path)? {
-            return Ok(true);
-        }
-    }
-    if component == install_manifest::InstallComponent::ControlPlane
-        && cfg!(target_os = "macos")
-        && managed_services::launchd_job_exists(UPDATER_SERVICE_LABEL)?
-    {
-        return Ok(true);
-    }
-    legacy_service_artifact_exists(service_label)
+    legacy_component_artifact_exists_inner(install_root, component, true)
 }
 
 fn legacy_live_component_artifact_exists(
     install_root: &Path,
     component: install_manifest::InstallComponent,
+) -> anyhow::Result<bool> {
+    legacy_component_artifact_exists_inner(install_root, component, false)
+}
+
+fn legacy_component_artifact_exists_inner(
+    install_root: &Path,
+    component: install_manifest::InstallComponent,
+    include_runner_files: bool,
 ) -> anyhow::Result<bool> {
     let (paths, service_label) = match component {
         install_manifest::InstallComponent::Cli => return Ok(false),
@@ -461,7 +431,18 @@ fn legacy_live_component_artifact_exists(
             ],
             DAEMON_SERVICE_LABEL,
         ),
-        install_manifest::InstallComponent::Runner => (Vec::new(), RUNNER_SERVICE_LABEL),
+        install_manifest::InstallComponent::Runner => (
+            if include_runner_files {
+                vec![
+                    install_root.join("runner.json"),
+                    install_root.join("managed-runner.json"),
+                    install_root.join(oore_runner::RUNNER_RELEASE_MARKER_FILE),
+                ]
+            } else {
+                Vec::new()
+            },
+            RUNNER_SERVICE_LABEL,
+        ),
         install_manifest::InstallComponent::Web => (
             vec![
                 install_root.join("bin/oore-web"),
@@ -9937,15 +9918,13 @@ async fn handle_runner_install_service_inner(
     }
 
     let install_result = async {
-        let (config, runner, enrolled, enrollment_snapshot) =
-            ensure_runner_service_config(
-                &args,
-                requested_config.clone(),
-                existing_managed_config.is_some()
-                    || (args.managed_local && previous_config.is_some()),
-                &credential_action,
-            )
-            .await?;
+        let (config, runner, enrolled, enrollment_snapshot) = ensure_runner_service_config(
+            &args,
+            requested_config.clone(),
+            existing_managed_config.is_some() || (args.managed_local && previous_config.is_some()),
+            &credential_action,
+        )
+        .await?;
         let enrollment = enrollment_snapshot
             .as_ref()
             .map(|snapshot| (snapshot, runner.runner_id.as_str()));
@@ -9987,28 +9966,36 @@ async fn handle_runner_install_service_inner(
             }
         };
 
-        let transition = publish_runner_release_marker(&working_dir)
-            .and_then(|()| stop_user_launchd_service(&service))
-            .and_then(|()| stop_system_launchd_service(&system_service))
-            .and_then(|()| start_system_runner_service(&plist, &system_service, true))
-            .and_then(|()| {
-                if legacy_plist.exists() {
-                    fs::remove_file(&legacy_plist).with_context(|| {
-                        format!(
-                            "failed to remove legacy runner service {}",
-                            legacy_plist.display()
-                        )
-                    })?;
-                }
-                Ok(())
-            })
-            .and_then(|()| {
-                if let Some(existing_config) = existing_managed_config.as_deref() {
-                    remove_migrated_managed_runner_config(existing_config, &requested_config)?;
-                }
-                Ok(())
-            });
-        if let Err(error) = transition {
+        let activation: anyhow::Result<()> = async {
+            publish_runner_release_marker(&working_dir)?;
+            stop_user_launchd_service(&service)?;
+            stop_system_launchd_service(&system_service)?;
+            start_system_runner_service(&plist, &system_service, true)?;
+            if legacy_plist.exists() {
+                fs::remove_file(&legacy_plist).with_context(|| {
+                    format!(
+                        "failed to remove legacy runner service {}",
+                        legacy_plist.display()
+                    )
+                })?;
+            }
+            if let Some(existing_config) = existing_managed_config.as_deref() {
+                remove_migrated_managed_runner_config(existing_config, &requested_config)?;
+            }
+            if let Some((_database, installed_version, restored_version)) = update_ack {
+                let ack = prepare_runner_update_ack(
+                    &runner.daemon_url,
+                    args.state_file.as_deref(),
+                    installed_version,
+                    restored_version,
+                )
+                .await?;
+                ack.wait_for(ReleaseActivation::Installed).await?;
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(error) = activation {
             let rollback = rollback_runner_service_install(
                 &working_dir,
                 &requested_config,
@@ -10037,49 +10024,6 @@ async fn handle_runner_install_service_inner(
                 );
             }
             return Err(error);
-        }
-        if let Some((_database, installed_version, restored_version)) = update_ack {
-            let acknowledgement = async {
-                let ack = prepare_runner_update_ack(
-                    &runner.daemon_url,
-                    args.state_file.as_deref(),
-                    installed_version,
-                    restored_version,
-                )
-                .await?;
-                ack.wait_for(ReleaseActivation::Installed).await
-            }
-            .await;
-            if let Err(error) = acknowledgement {
-                let rollback = rollback_runner_service_install(
-                    &working_dir,
-                    &requested_config,
-                    previous_config.as_ref(),
-                    existing_managed_config
-                        .as_deref()
-                        .zip(previous_migrated_config.as_ref()),
-                    previous_system_contents
-                        .as_deref()
-                        .map(|contents| (contents, system_was_loaded)),
-                    previous_legacy_contents.as_deref().map(|contents| {
-                        (
-                            legacy_plist.as_path(),
-                            contents,
-                            domain.as_str(),
-                            service.as_str(),
-                            legacy_was_loaded,
-                        )
-                    }),
-                    enrollment,
-                )
-                .await;
-                if let Err(rollback_error) = rollback {
-                    anyhow::bail!(
-                        "{error}; restoring the previous runner service also failed: {rollback_error}"
-                    );
-                }
-                return Err(error);
-            }
         }
         Ok((runner, enrolled, plist))
     }
