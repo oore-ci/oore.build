@@ -102,34 +102,36 @@ export function usePromotion(release: () => Release) {
       <Show when={rows().length > 0}>
         <Section title="Promotions">
           <For each={rows()} keyed={(row) => row.id}>
-            {(row) => (
-              <Row
-                state={row().state}
-                title={row().title}
-                meta={row().meta}
-                href={
-                  row().releaseId
-                    ? links.release(row().releaseId ?? '')
-                    : undefined
-                }
-              >
-                <Show when={row().decides} fallback={since(row().at)}>
-                  <Button
-                    pending={actions.decide.isPending}
-                    onClick={() => void decide(row().id, false)}
-                  >
-                    Reject
-                  </Button>
-                  <Button
-                    primary
-                    pending={actions.decide.isPending}
-                    onClick={() => void decide(row().id, true)}
-                  >
-                    Approve
-                  </Button>
-                </Show>
-              </Row>
-            )}
+            {(row) => {
+              const href = () => {
+                const releaseId = row().releaseId
+                return releaseId ? links.release(releaseId) : undefined
+              }
+              return (
+                <Row
+                  state={row().state}
+                  title={row().title}
+                  meta={row().meta}
+                  href={href()}
+                >
+                  <Show when={row().decides} fallback={since(row().at)}>
+                    <Button
+                      pending={actions.decide.isPending}
+                      onClick={() => void decide(row().id, false)}
+                    >
+                      Reject
+                    </Button>
+                    <Button
+                      primary
+                      pending={actions.decide.isPending}
+                      onClick={() => void decide(row().id, true)}
+                    >
+                      Approve
+                    </Button>
+                  </Show>
+                </Row>
+              )
+            }}
           </For>
         </Section>
       </Show>

@@ -16,99 +16,100 @@ import {
   listPipelineSecretsOptions,
   listProjectSecretsOptions,
 } from '@oore/client/solid-query'
-import { useMutation, useQuery } from '@tanstack/solid-query'
+import { useQuery } from '@tanstack/solid-query'
 import { scoped } from './cache'
 import { client } from './client'
-import { refresh } from './refresh'
+import { mutateAction } from './refresh'
 
 export type SecretScope =
   | 'instance'
   | { projectId: string }
   | { pipelineId: string }
 
+function byScope<Made>(
+  where: SecretScope,
+  onInstance: () => Made,
+  onProject: (projectId: string) => Made,
+  onPipeline: (pipelineId: string) => Made,
+): Made {
+  if (where === 'instance') return onInstance()
+  return 'projectId' in where
+    ? onProject(where.projectId)
+    : onPipeline(where.pipelineId)
+}
+
 export function useSecrets(scope: () => SecretScope) {
-  const changed = () => refresh('Secrets')
-  const listed = useQuery(() => {
-    const where = scope()
-    if (where === 'instance') {
-      return scoped(listInstanceSecretsOptions({ client: client() }))
-    }
-    return 'projectId' in where
-      ? scoped(
-          listProjectSecretsOptions({
-            client: client(),
-            path: { project_id: where.projectId },
-          }),
-        )
-      : scoped(
+  const listed = useQuery(() =>
+    byScope(
+      scope(),
+      () => scoped(listInstanceSecretsOptions({ client: client() })),
+      (project_id) =>
+        scoped(
+          listProjectSecretsOptions({ client: client(), path: { project_id } }),
+        ),
+      (pipeline_id) =>
+        scoped(
           listPipelineSecretsOptions({
             client: client(),
-            path: { pipeline_id: where.pipelineId },
+            path: { pipeline_id },
           }),
-        )
-  })
-  const add = useMutation(() => ({
-    mutationFn: (body: { name: string; value: string }) => {
-      const where = scope()
-      if (where === 'instance') {
-        return createInstanceSecret({ client: client(), body })
-      }
-      return 'projectId' in where
-        ? createProjectSecret({
+        ),
+    ),
+  )
+  const add = mutateAction(
+    (body: { name: string; value: string }) =>
+      byScope(
+        scope(),
+        () => createInstanceSecret({ client: client(), body }),
+        (project_id) =>
+          createProjectSecret({ client: client(), path: { project_id }, body }),
+        (pipeline_id) =>
+          createPipelineSecret({
             client: client(),
-            path: { project_id: where.projectId },
+            path: { pipeline_id },
             body,
-          })
-        : createPipelineSecret({
-            client: client(),
-            path: { pipeline_id: where.pipelineId },
-            body,
-          })
-    },
-    onSuccess: changed,
-  }))
-  const replace = useMutation(() => ({
-    mutationFn: (sent: { name: string; value: string }) => {
-      const where = scope()
-      const body = { value: sent.value }
-      if (where === 'instance') {
-        return rotateInstanceSecret({
+          }),
+      ),
+    'Secrets',
+  )
+  const replace = mutateAction((sent: { name: string; value: string }) => {
+    const body = { value: sent.value }
+    return byScope(
+      scope(),
+      () =>
+        rotateInstanceSecret({
           client: client(),
           path: { name: sent.name },
           body,
-        })
-      }
-      return 'projectId' in where
-        ? rotateProjectSecret({
+        }),
+      (project_id) =>
+        rotateProjectSecret({
+          client: client(),
+          path: { project_id, name: sent.name },
+          body,
+        }),
+      (pipeline_id) =>
+        rotatePipelineSecret({
+          client: client(),
+          path: { pipeline_id, name: sent.name },
+          body,
+        }),
+    )
+  }, 'Secrets')
+  const remove = mutateAction(
+    (name: string) =>
+      byScope(
+        scope(),
+        () => deleteInstanceSecret({ client: client(), path: { name } }),
+        (project_id) =>
+          deleteProjectSecret({ client: client(), path: { project_id, name } }),
+        (pipeline_id) =>
+          deletePipelineSecret({
             client: client(),
-            path: { project_id: where.projectId, name: sent.name },
-            body,
-          })
-        : rotatePipelineSecret({
-            client: client(),
-            path: { pipeline_id: where.pipelineId, name: sent.name },
-            body,
-          })
-    },
-    onSuccess: changed,
-  }))
-  const remove = useMutation(() => ({
-    mutationFn: (name: string) => {
-      const where = scope()
-      if (where === 'instance') {
-        return deleteInstanceSecret({ client: client(), path: { name } })
-      }
-      return 'projectId' in where
-        ? deleteProjectSecret({
-            client: client(),
-            path: { project_id: where.projectId, name },
-          })
-        : deletePipelineSecret({
-            client: client(),
-            path: { pipeline_id: where.pipelineId, name },
-          })
-    },
-    onSuccess: changed,
-  }))
+            path: { pipeline_id, name },
+          }),
+      ),
+    'Secrets',
+  )
   return { add, listed, remove, replace }
 }

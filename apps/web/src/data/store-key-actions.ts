@@ -6,16 +6,16 @@ import {
   rotateInstanceSecret,
   updateAppStoreConnectKey,
 } from '@oore/client/operations'
-import { useMutation } from '@tanstack/solid-query'
 import { client } from './client'
 import { base64 } from './files'
-import { refresh } from './refresh'
+import { mutateAction } from './refresh'
 import { PLAY_SECRET, type KeyEdit } from './store-keys'
 
+const STALE = ['Store Credentials', 'Secrets', 'Pipelines']
+
 export function useStoreKeyActions() {
-  const changed = () => refresh('Store Credentials', 'Secrets', 'Pipelines')
-  const save = useMutation(() => ({
-    mutationFn: async (sent: { edit: KeyEdit; playStored: boolean }) => {
+  const save = mutateAction(
+    async (sent: { edit: KeyEdit; playStored: boolean }) => {
       const { edit } = sent
       const file = edit.files.at(0)
       if (edit.store === 'google_play') {
@@ -54,12 +54,12 @@ export function useStoreKeyActions() {
         },
       })
     },
-    onSuccess: changed,
-  }))
-  const remove = useMutation(() => ({
-    mutationFn: (id: string) =>
+    ...STALE,
+  )
+  const remove = mutateAction(
+    (id: string) =>
       deleteAppStoreConnectKey({ client: client(), path: { id } }),
-    onSuccess: changed,
-  }))
+    ...STALE,
+  )
   return { remove, save }
 }

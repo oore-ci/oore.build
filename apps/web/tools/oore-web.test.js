@@ -5,18 +5,24 @@ import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { test } from 'bun:test'
 import {
+  clearWebUpdateStatusCache,
   evaluateSystemdWebUnit,
+  getWebUpdateStatus,
   isEventStreamRequest,
   ownerCheckFailureReason,
+  parseCommand,
   parseSavedWebUpdateState,
   parseSystemctlShow,
   parseUpdateArgs,
   parseVersion,
   pinnedReleaseManifest,
   releasesSinceInstalled,
+  resolveAssetPath,
   restoreWebUpdateState,
+  serveSpa,
   spaFileResponse,
   validateManagedUpdateTransition,
+  webUpdateConflictReason,
 } from './oore-web.js'
 
 test('static assets negotiate gzip without changing bytes, type or cache policy', async () => {
@@ -323,4 +329,113 @@ test('a pinned release must be on the requested channel', () => {
     /not on the stable channel/,
   )
   assert.throws(() => pinnedReleaseManifest('alpha', REPO, 'latest'))
+})
+
+test('parseCommand handles top-level version and help flags before serve defaults', () => {
+  assert.deepEqual(parseCommand(['--version']), {
+    command: 'version',
+    args: [],
+  })
+  assert.deepEqual(parseCommand(['-V']), { command: 'version', args: [] })
+  assert.deepEqual(parseCommand(['--help']), { command: 'help', args: [] })
+  assert.deepEqual(parseCommand(['-h']), { command: 'help', args: [] })
+  assert.deepEqual(parseCommand(['--listen', '127.0.0.1:4173']), {
+    command: 'serve',
+    args: ['--listen', '127.0.0.1:4173'],
+  })
+  assert.deepEqual(parseCommand(['status', '--json']), {
+    command: 'status',
+    args: ['--json'],
+  })
+})
+
+test('resolveAssetPath and serveSpa return 404 instead of crashing on malformed percent-encoding', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'oore-spa-malformed-'))
+  try {
+    writeFileSync(join(directory, 'index.html'), '<!doctype html>')
+    assert.equal(resolveAssetPath(directory, '/%E0%A4%A'), null)
+    const response = serveSpa(directory, '/%E0%A4%A', 'text/html', '')
+    assert.equal(response.status, 404)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('getWebUpdateStatus caches release checks for 30s and resets on clearWebUpdateStatusCache', async () => {
+  clearWebUpdateStatusCache()
+  try {
+    let nowMs = 1_000_000
+    let releaseCalls = 0
+    let historyCalls = 0
+    const deps = {
+      now: () => nowMs,
+      fetchRelease: async () => {
+        releaseCalls += 1
+        return {
+          release: {
+            tag: 'v0.1.47-alpha.1',
+            release_name: 'v0.1.47-alpha.1',
+            release_notes: 'Notes',
+            release_url: `https://github.com/${REPO}/releases/tag/v0.1.47-alpha.1`,
+          },
+          latest: parseVersion('0.1.47-alpha.1'),
+        }
+      },
+      fetchHistory: async () => {
+        historyCalls += 1
+        return { schema_version: 1, channel: 'alpha', releases: [] }
+      },
+    }
+    const query = new URLSearchParams(
+      `current=0.1.46&channel=alpha&repo=${REPO}`,
+    )
+
+    const first = await getWebUpdateStatus(
+      { phase: 'idle', error: null, log_path: null },
+      query,
+      deps,
+    )
+    assert.equal(first.update_available, true)
+    assert.equal(first.latest_version, '0.1.47-alpha.1')
+    assert.equal(releaseCalls, 1)
+    assert.equal(historyCalls, 1)
+
+    nowMs += 10_000
+    const cached = await getWebUpdateStatus(
+      { phase: 'failed', error: 'stale attempt', log_path: null },
+      query,
+      deps,
+    )
+    assert.equal(cached.phase, 'failed')
+    assert.equal(cached.error, 'stale attempt')
+    assert.equal(releaseCalls, 1)
+    assert.equal(historyCalls, 1)
+
+    nowMs += 25_000
+    await getWebUpdateStatus(
+      { phase: 'idle', error: null, log_path: null },
+      query,
+      deps,
+    )
+    assert.equal(releaseCalls, 2)
+    assert.equal(historyCalls, 2)
+
+    clearWebUpdateStatusCache()
+    await getWebUpdateStatus(
+      { phase: 'idle', error: null, log_path: null },
+      query,
+      deps,
+    )
+    assert.equal(releaseCalls, 3)
+    assert.equal(historyCalls, 3)
+  } finally {
+    clearWebUpdateStatusCache()
+  }
+})
+
+test('webUpdateConflictReason blocks concurrent updates and pending restarts', () => {
+  assert.ok(webUpdateConflictReason('updating'))
+  assert.ok(webUpdateConflictReason('restarting'))
+  assert.equal(webUpdateConflictReason('idle'), null)
+  assert.equal(webUpdateConflictReason('failed'), null)
 })

@@ -28,9 +28,8 @@ function ApprovalPage(props: { request: ApprovalRequest }) {
   const decides = () => isWaiting(request()) && request().can_decide === true
 
   const facts = (): Array<Fact> => {
-    const app = request().project_id
-      ? links.app(request().project_id ?? '')
-      : undefined
+    const appId = request().project_id
+    const app = appId ? links.app(appId) : undefined
     return [
       { label: 'Needs', value: abilityLabel(request()) },
       { label: 'Token', value: request().token_name },

@@ -10,50 +10,82 @@ const probe = `${here}.probe/src/screens`
 // `sdk-controls` applies to the whole app, the kit included.
 const kitProbe = `${here}.probe/src/kit`
 
+const rootDir = fileURLToPath(new URL('../../../../../', import.meta.url))
+const oxlintBin = fileURLToPath(
+  new URL('../../../../../node_modules/.bin/oxlint', import.meta.url),
+)
+let screenDiagnostics = []
+let kitDiagnostics = []
+
 beforeAll(() => {
   mkdirSync(probe, { recursive: true })
   mkdirSync(kitProbe, { recursive: true })
   cpSync(`${here}fixtures/breaks-every-rule.tsx.txt`, `${probe}/probe.tsx`)
   cpSync(`${here}fixtures/native-controls.tsx.txt`, `${kitProbe}/probe.tsx`)
-})
 
-const lint = (file) =>
-  spawnSync('bunx', ['oxlint', file], {
-    cwd: fileURLToPath(new URL('../../../../../', import.meta.url)),
-    encoding: 'utf8',
-  })
+  const run = spawnSync(
+    oxlintBin,
+    ['-f', 'json', `${probe}/probe.tsx`, `${kitProbe}/probe.tsx`],
+    {
+      cwd: rootDir,
+      encoding: 'utf8',
+    },
+  )
+  assert.equal(run.error, undefined, run.error?.message)
+  const parsed = JSON.parse(run.stdout)
+  screenDiagnostics = parsed.diagnostics.filter(
+    (entry) =>
+      entry.filename.endsWith('src/screens/probe.tsx') &&
+      entry.code?.startsWith('kit('),
+  )
+  kitDiagnostics = parsed.diagnostics.filter(
+    (entry) =>
+      entry.filename.endsWith('src/kit/probe.tsx') &&
+      entry.code?.startsWith('kit('),
+  )
+})
 
 afterAll(() => {
   rmSync(`${here}.probe`, { recursive: true, force: true })
 })
 
 test('every kit rule fires on a screen that breaks it', () => {
-  const run = lint(`${probe}/probe.tsx`)
-  const report = run.stdout.replaceAll(/\s+/g, ' ')
   const found = (rule, text) =>
-    new RegExp(`kit\\(${rule}\\)[^×]*${text}`).test(report)
+    screenDiagnostics.some(
+      (entry) => entry.code === `kit(${rule})` && entry.message.includes(text),
+    )
 
-  assert.ok(found('no-class', '`class`'), run.stdout)
-  assert.ok(found('no-class', '`style`'), run.stdout)
-  assert.ok(found('kit-only', '<div>'), run.stdout)
-  assert.ok(found('kit-only', '"@ui-sdk/solid/select"'), run.stdout)
-  assert.ok(found('kit-only', '"../kit/button"'), run.stdout)
-  assert.ok(found('no-prose', '13 words'), run.stdout)
-  assert.ok(found('max-sections', '4 sections'), run.stdout)
+  assert.ok(found('no-class', '`class`'), JSON.stringify(screenDiagnostics))
+  assert.ok(found('no-class', '`style`'), JSON.stringify(screenDiagnostics))
+  assert.ok(found('kit-only', '<div>'), JSON.stringify(screenDiagnostics))
+  assert.ok(
+    found('kit-only', '"@ui-sdk/solid/select"'),
+    JSON.stringify(screenDiagnostics),
+  )
+  assert.ok(
+    found('kit-only', '"../kit/button"'),
+    JSON.stringify(screenDiagnostics),
+  )
+  assert.ok(found('no-prose', '13 words'), JSON.stringify(screenDiagnostics))
+  assert.ok(
+    found('max-sections', '4 sections'),
+    JSON.stringify(screenDiagnostics),
+  )
   // The link, the kit import and the short strings are all allowed.
-  assert.equal(report.match(/kit\(/g)?.length, 7, run.stdout)
+  assert.equal(screenDiagnostics.length, 7, JSON.stringify(screenDiagnostics))
 })
 
 test('sdk-controls fires on native controls and widget roles anywhere in the app', () => {
-  const run = lint(`${kitProbe}/probe.tsx`)
-  const report = run.stdout.replaceAll(/\s+/g, ' ')
   const found = (text) =>
-    new RegExp(`kit\\(sdk-controls\\)[^×]*${text}`).test(report)
+    kitDiagnostics.some(
+      (entry) =>
+        entry.code === 'kit(sdk-controls)' && entry.message.includes(text),
+    )
 
-  assert.ok(found('<label>'), run.stdout)
-  assert.ok(found('<input>'), run.stdout)
-  assert.ok(found('<button>'), run.stdout)
-  assert.ok(found('role="switch"'), run.stdout)
+  assert.ok(found('<label>'), JSON.stringify(kitDiagnostics))
+  assert.ok(found('<input>'), JSON.stringify(kitDiagnostics))
+  assert.ok(found('<button>'), JSON.stringify(kitDiagnostics))
+  assert.ok(found('role="switch"'), JSON.stringify(kitDiagnostics))
   // The form, the group role and the UI SDK's Button are allowed.
-  assert.equal(report.match(/kit\(/g)?.length, 4, run.stdout)
+  assert.equal(kitDiagnostics.length, 4, JSON.stringify(kitDiagnostics))
 })

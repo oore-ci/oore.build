@@ -17,11 +17,6 @@ import { endSession, session } from './session'
 
 const [connected, setConnected] = createSignal(false)
 
-/** How often a live query polls: rarely while events arrive, else `ms`. */
-export function pollEvery(ms: number): number {
-  return connected() ? LIVE_FALLBACK_POLL_MS : ms
-}
-
 /**
  * The same, for a `refetchInterval` function: the cache calls it before each
  * wait, outside any tracking, and wants the answer as it is then.

@@ -5,9 +5,8 @@ import {
   purgeRunnerCaches,
   updateRunner,
 } from '@oore/client/operations'
-import { useMutation } from '@tanstack/solid-query'
 import { client } from './client'
-import { refresh } from './refresh'
+import { mutateAction } from './refresh'
 
 export interface RunnerEdit {
   name: string
@@ -18,22 +17,22 @@ export interface RunnerEdit {
 
 export function useRunnerActions(runnerId: () => string) {
   const path = () => ({ runner_id: runnerId() })
-  const changed = () => refresh('Runners')
-  const update = useMutation(() => ({
-    mutationFn: (body: {
-      name: string
-      custom_labels: Array<string>
-      max_concurrent_builds: number
-    }) => updateRunner({ client: client(), path: path(), body }),
-    onSuccess: changed,
-  }))
-  const purge = useMutation(() => ({
-    mutationFn: () => purgeRunnerCaches({ client: client(), path: path() }),
-    onSuccess: changed,
-  }))
-  const remove = useMutation(() => ({
-    mutationFn: () => deleteRunner({ client: client(), path: path() }),
-    onSuccess: changed,
-  }))
-  return { purge, remove, update }
+  return {
+    purge: mutateAction(
+      () => purgeRunnerCaches({ client: client(), path: path() }),
+      'Runners',
+    ),
+    remove: mutateAction(
+      () => deleteRunner({ client: client(), path: path() }),
+      'Runners',
+    ),
+    update: mutateAction(
+      (body: {
+        name: string
+        custom_labels: Array<string>
+        max_concurrent_builds: number
+      }) => updateRunner({ client: client(), path: path(), body }),
+      'Runners',
+    ),
+  }
 }

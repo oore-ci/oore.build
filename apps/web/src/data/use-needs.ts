@@ -14,8 +14,9 @@ import {
   listRunnersOptions,
 } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
+import { createMemo } from 'solid-js'
 import { answer } from './answer'
-import { cache, scoped, spared } from './cache'
+import { cache, scoped, spared, when } from './cache'
 import { client } from './client'
 import {
   agentNeeds,
@@ -58,9 +59,9 @@ async function signingOf(api: OoreClient, projectId: string) {
 }
 
 /** What Home itself lists. "Needs you" reads the same answers. */
-export function homeQueries() {
+export function homeQueries(includeRunners = true) {
   const role = () => session().role
-  const seesRunners = () => can(role(), 'runners:read')
+  const seesRunners = () => includeRunners && can(role(), 'runners:read')
   const builds = useQuery(() =>
     scoped(listBuildsOptions({ client: client(), query: { limit: 50 } })),
   )
@@ -77,15 +78,14 @@ export function homeQueries() {
   const projects = useQuery(() =>
     scoped(listProjectsOptions({ client: client(), query: { limit: 100 } })),
   )
-  const runners = useQuery(() => {
-    const options = spared(
-      scoped(listRunnersOptions({ client: client(), query: { limit: 1 } })),
-    )
-    return {
-      ...options,
-      enabled: options.enabled && seesRunners(),
-    }
-  })
+  const runners = useQuery(() =>
+    when(
+      spared(
+        scoped(listRunnersOptions({ client: client(), query: { limit: 1 } })),
+      ),
+      seesRunners(),
+    ),
+  )
   return { builds, insights, projects, runners, seesRunners }
 }
 
@@ -93,23 +93,28 @@ export function homeQueries() {
  * Everything that needs someone now, broken things first. Reading it waits
  * for the answers, so read it under `<Loading>`.
  */
-export function useNeeds(): () => Array<Need> {
+export function useNeeds(
+  sharedHome?: ReturnType<typeof homeQueries>,
+): () => Array<Need> {
   const role = () => session().role
   const repairs = () => can(role(), 'integrations:write')
   const seesSigning = () => seesEveryApp(role())
 
-  const { builds, insights, projects, runners, seesRunners } = homeQueries()
-  const incidents = useQuery(() => {
-    const options = spared(
-      scoped(
-        listOperatorIncidentsOptions({
-          client: client(),
-          query: { status: 'open' },
-        }),
+  const { builds, insights, projects, runners, seesRunners } =
+    sharedHome ?? homeQueries()
+  const incidents = useQuery(() =>
+    when(
+      spared(
+        scoped(
+          listOperatorIncidentsOptions({
+            client: client(),
+            query: { status: 'open' },
+          }),
+        ),
       ),
-    )
-    return { ...options, enabled: options.enabled && repairs() }
-  })
+      repairs(),
+    ),
+  )
   const inbox = useQuery(() =>
     spared(scoped(getInboxOptions({ client: client() }))),
   )
@@ -165,7 +170,7 @@ export function useNeeds(): () => Array<Need> {
     }
   })
 
-  return () => {
+  return createMemo(() => {
     const now = nowSeconds()
     // Expiry moves by the day; the hour keeps the list still between ticks.
     const hour = Math.floor(now / HOUR) * HOUR
@@ -188,5 +193,5 @@ export function useNeeds(): () => Array<Need> {
       ...agentNeeds(answer(agents)?.approval_requests ?? [], now),
       ...feedbackNeeds(answer(feedback)?.feedback ?? [], now),
     ])
-  }
+  })
 }

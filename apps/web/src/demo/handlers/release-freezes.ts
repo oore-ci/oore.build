@@ -13,6 +13,7 @@ import { getDemoPersonaFromRequest, getDemoProjectRole } from '../personas'
 import { BUILD_IDS, PIPELINE_IDS, PROJECT_IDS, ago } from '../seed'
 import { demoState } from '../state'
 import { demoRehearsals } from '../data/rehearsals'
+import { demoNotFound } from './helpers'
 
 const DAY = 86_400
 
@@ -28,11 +29,9 @@ const recordSchema = z.object({
   version_code: z.number().nullish(),
 })
 
-const freezes = new Map<string, ReleaseFreeze>()
-
 /** The freeze that holds an app's releases, for the release handlers. */
 export function demoActiveFreeze(projectId: string): ReleaseFreeze | null {
-  const all = [...freezes.values()]
+  const all = [...demoState.releaseFreezes.values()]
   return (
     all.find((freeze) => freeze.project_id === projectId) ??
     all.find((freeze) => !freeze.project_id) ??
@@ -117,7 +116,7 @@ export const releaseFreezeHandlers = [
     await delay(100)
     const persona = getDemoPersonaFromRequest(request)
     return HttpResponse.json({
-      freezes: [...freezes.values()].filter(
+      freezes: [...demoState.releaseFreezes.values()].filter(
         (freeze) =>
           !freeze.project_id || getDemoProjectRole(persona, freeze.project_id),
       ),
@@ -146,13 +145,15 @@ export const releaseFreezeHandlers = [
       created_by_email: getDemoPersonaFromRequest(request).email,
       created_at: ago(0),
     }
-    freezes.set(scope, freeze)
+    demoState.releaseFreezes.set(scope, freeze)
     return HttpResponse.json(freeze)
   }),
 
   demoApi.deleteReleaseFreeze(({ params }) => {
-    for (const [scope, freeze] of freezes) {
-      if (freeze.id === params.freeze_id) freezes.delete(scope)
+    for (const [scope, freeze] of demoState.releaseFreezes) {
+      if (freeze.id === params.freeze_id) {
+        demoState.releaseFreezes.delete(scope)
+      }
     }
     return new HttpResponse(null, { status: 204 })
   }),
@@ -161,12 +162,7 @@ export const releaseFreezeHandlers = [
     await delay(200)
     const body = recordSchema.parse(await request.json())
     const build = demoState.builds.find((b) => b.id === body.build_id)
-    if (!build) {
-      return HttpResponse.json(
-        { error: 'Build not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    if (!build) return demoNotFound('Build')
     const forbidden = requireDemoProjectPermission(
       request,
       build.project_id,

@@ -11,6 +11,7 @@ import { demoRepositoryConfigFiles } from '../repository-config-files'
 import { demoState } from '../state'
 import { demoAppStorePublishEnabled, demoPipelineIosSigning } from './pipelines'
 import { demoPlayPublishEnabled } from './secrets'
+import { deleteBuildsFor, findRepository } from './helpers'
 import { parseDemoJsonObject } from '../request'
 import type {
   AddProjectMemberRequest,
@@ -109,14 +110,6 @@ function decorateProject<T extends DemoProject>(project: T, userId: string) {
 
 function hasProjectMembership(projectId: string, userId: string): boolean {
   return !!demoState.projectRoles[projectId]?.[userId]
-}
-
-function findRepository(repositoryId: string) {
-  for (const repositories of Object.values(demoState.repositories)) {
-    const repository = repositories?.find(({ id }) => id === repositoryId)
-    if (repository) return repository
-  }
-  return undefined
 }
 
 export const projectHandlers = [
@@ -566,25 +559,13 @@ export const projectHandlers = [
     )
     if (forbidden) return forbidden
     const projectId = String(params.project_id)
-    const buildIds = new Set(
-      demoState.builds
-        .filter((build) => build.project_id === projectId)
-        .map((build) => build.id),
-    )
     demoState.projects = demoState.projects.filter(
       (project) => project.id !== projectId,
     )
     demoState.pipelines = demoState.pipelines.filter(
       (pipeline) => pipeline.project_id !== projectId,
     )
-    demoState.builds = demoState.builds.filter(
-      (build) => build.project_id !== projectId,
-    )
-    for (const buildId of buildIds) {
-      delete demoState.buildEvents[buildId]
-      delete demoState.buildLogs[buildId]
-      delete demoState.artifacts[buildId]
-    }
+    deleteBuildsFor((build) => build.project_id === projectId)
     delete demoState.projectRoles[projectId]
     delete demoState.repositoryWorkflows[projectId]
     delete demoState.repositoryWorkflowBranches[projectId]

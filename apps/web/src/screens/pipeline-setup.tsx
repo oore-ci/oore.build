@@ -12,7 +12,7 @@ import {
   listSigningIdentitiesOptions,
 } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
-import { createSignal, Match, Show, Switch } from 'solid-js'
+import { createMemo, createSignal, Match, Show, Switch } from 'solid-js'
 import { answer } from '../data/answer'
 import {
   type AppleSigning,
@@ -21,7 +21,7 @@ import {
   appleSigningRequest,
   DISTRIBUTIONS,
 } from '../data/apple-signing'
-import { scoped, spared } from '../data/cache'
+import { scoped, spared, when } from '../data/cache'
 import { client } from '../data/client'
 import { usePipelineActions } from '../data/pipeline-actions'
 import {
@@ -87,14 +87,9 @@ export function PipelineSetup(props: {
   const actions = usePipelineActions(() => props.pipeline.id)
   const builds = (platform: 'android' | 'ios') =>
     props.pipeline.execution_config.platforms.includes(platform)
-  /** A part of the setup, asked for only when the pipeline builds for it. */
-  const part = <Options extends { enabled?: boolean }>(
-    options: Options,
-    wanted: boolean,
-  ) => ({ ...options, enabled: options.enabled !== false && wanted })
 
   const ios = useQuery(() =>
-    part(
+    when(
       spared(
         scoped(
           getPipelineIosSigningOptions({ client: client(), path: path() }),
@@ -104,7 +99,7 @@ export function PipelineSetup(props: {
     ),
   )
   const android = useQuery(() =>
-    part(
+    when(
       spared(
         scoped(
           getPipelineAndroidSigningOptions({ client: client(), path: path() }),
@@ -114,7 +109,7 @@ export function PipelineSetup(props: {
     ),
   )
   const appStore = useQuery(() =>
-    part(
+    when(
       spared(
         scoped(
           getPipelineAppStorePublishOptions({ client: client(), path: path() }),
@@ -124,7 +119,7 @@ export function PipelineSetup(props: {
     ),
   )
   const play = useQuery(() =>
-    part(
+    when(
       spared(
         scoped(
           getPipelineGooglePlayPublishOptions({
@@ -142,7 +137,7 @@ export function PipelineSetup(props: {
     ),
   )
   const library = useQuery(() =>
-    part(
+    when(
       spared(
         scoped(
           listSigningIdentitiesOptions({
@@ -155,7 +150,7 @@ export function PipelineSetup(props: {
     ),
   )
   const stores = useQuery(() =>
-    part(
+    when(
       spared(
         scoped(
           getProjectStoresOptions({
@@ -172,22 +167,24 @@ export function PipelineSetup(props: {
   const androidNow = () => answer(android, builds('android'))
   const appStoreNow = () => answer(appStore, builds('ios'))
   const playNow = () => answer(play, builds('android'))
-  const lines = () => {
-    const [i, a, s, p] = [iosNow(), androidNow(), appStoreNow(), playNow()]
-    return {
-      ios: i ? iosSigningLine(i, nowSeconds()) : undefined,
-      android: a ? androidSigningLine(a) : undefined,
-      appStore: s ? appStoreLine(s) : undefined,
-      play: p ? playLine(p) : undefined,
-    }
+  const lineOf = {
+    ios: createMemo(() => {
+      const i = iosNow()
+      return i ? iosSigningLine(i, nowSeconds()) : undefined
+    }),
+    android: createMemo(() => {
+      const a = androidNow()
+      return a ? androidSigningLine(a) : undefined
+    }),
+    appStore: createMemo(() => {
+      const s = appStoreNow()
+      return s ? appStoreLine(s) : undefined
+    }),
+    play: createMemo(() => {
+      const p = playNow()
+      return p ? playLine(p) : undefined
+    }),
   }
-  /** The parts the pipeline's platforms have, once their answers are in. */
-  const parts = (): Array<Part> => [
-    ...(iosNow() ? (['ios'] as const) : []),
-    ...(androidNow() ? (['android'] as const) : []),
-    ...(appStoreNow() ? (['appStore'] as const) : []),
-    ...(playNow() ? (['play'] as const) : []),
-  ]
   const secretNames = () =>
     (answer(secrets)?.secrets ?? []).map((secret) => secret.name)
   const file = () =>
@@ -345,12 +342,7 @@ export function PipelineSetup(props: {
       : []),
   ]
 
-  const row = (which: Part) => ({
-    title: TITLES[which],
-    line: lines()[which],
-    known: parts().includes(which),
-    onChange: props.edits ? () => open(which) : undefined,
-  })
+  const change = (which: Part) => (props.edits ? () => open(which) : undefined)
 
   return (
     <Section title="Setup">
@@ -370,10 +362,30 @@ export function PipelineSetup(props: {
         title="Starts on"
         meta={triggers(props.pipeline, sendsEvents(props.project))}
       />
-      <SetupRow {...row('ios')} />
-      <SetupRow {...row('android')} />
-      <SetupRow {...row('appStore')} />
-      <SetupRow {...row('play')} />
+      <SetupRow
+        title={TITLES.ios}
+        line={lineOf.ios()}
+        known={Boolean(iosNow())}
+        onChange={change('ios')}
+      />
+      <SetupRow
+        title={TITLES.android}
+        line={lineOf.android()}
+        known={Boolean(androidNow())}
+        onChange={change('android')}
+      />
+      <SetupRow
+        title={TITLES.appStore}
+        line={lineOf.appStore()}
+        known={Boolean(appStoreNow())}
+        onChange={change('appStore')}
+      />
+      <SetupRow
+        title={TITLES.play}
+        line={lineOf.play()}
+        known={Boolean(playNow())}
+        onChange={change('play')}
+      />
       <Show when={secretNames().length > 0}>
         <Row title="Secrets" meta={<Mono>{secretNames().join(', ')}</Mono>} />
       </Show>

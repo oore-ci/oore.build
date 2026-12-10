@@ -4,6 +4,7 @@ import * as z from 'zod'
 import { DEMO_INSTANCE_ID, DEMO_USER_EMAIL } from '../seed'
 import { READ_ONLY_REASON } from '../demo-mode'
 import { demoState } from '../state'
+import { demoError, nowEpoch } from './helpers'
 
 const demoRelease = {
   phase: 'idle',
@@ -75,6 +76,16 @@ export const setupHandlers = [
       github_repo: demoRelease.github_repo,
     }),
   ),
+  demoApi.readyz(() =>
+    HttpResponse.json({
+      database: true,
+      encryption: true,
+      migrations: true,
+      ok: true,
+      package_version: demoRelease.version,
+      version: demoRelease.version,
+    }),
+  ),
   http.get('/__oore_web_healthz', () =>
     HttpResponse.json({
       ok: true,
@@ -86,10 +97,7 @@ export const setupHandlers = [
   ),
   http.get('/__oore_web_update', () => HttpResponse.json(demoReleaseStatus())),
   http.post('/__oore_web_update', () =>
-    HttpResponse.json(
-      { error: READ_ONLY_REASON, code: 'demo_read_only' },
-      { status: 403 },
-    ),
+    demoError(READ_ONLY_REASON, 'demo_read_only', 403),
   ),
   demoApi.getRuntimeUpdateStatus(() =>
     HttpResponse.json(
@@ -103,15 +111,12 @@ export const setupHandlers = [
     ),
   ),
   demoApi.startRuntimeUpdate(() =>
-    HttpResponse.json(
-      { error: READ_ONLY_REASON, code: 'demo_read_only' },
-      { status: 403 },
-    ),
+    demoError(READ_ONLY_REASON, 'demo_read_only', 403),
   ),
-  http.get('*/v1/system/update/preflight', () =>
+  demoApi.getRuntimeUpdatePreflight(() =>
     HttpResponse.json({
       ready: true,
-      checked_at: Math.floor(Date.now() / 1000),
+      checked_at: nowEpoch(),
       checks: [
         {
           id: 'updater_loaded',
@@ -202,7 +207,7 @@ export const setupHandlers = [
       state: 'idp_configured',
       setup_owner_email: body.setup_owner_email,
       has_shared_secret: !!body.shared_secret,
-      configured_at: Math.floor(Date.now() / 1000),
+      configured_at: nowEpoch(),
       session_expires_at: 4102444800,
     })
   }),

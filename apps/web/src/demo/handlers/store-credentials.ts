@@ -4,29 +4,15 @@ import * as z from 'zod'
 import type { AppStoreConnectKeySummary } from '@oore/client/models'
 import { requireDemoInstancePermission } from '../authorization'
 import { ago } from '../seed'
+import {
+  DEMO_SHARED_KEY_ID,
+  demoState,
+  type DemoAppStoreConnectKey,
+} from '../state'
 import { demoApi } from './api'
+import { demoError, demoNotFound } from './helpers'
 
-export const DEMO_SHARED_KEY_ID = 'asc-key-example-team'
-
-interface DemoKey {
-  id: string
-  name: string
-  key_id: string
-  issuer_id: string
-  created_at: number
-  updated_at: number
-}
-
-const demoKeys: Array<DemoKey> = [
-  {
-    id: DEMO_SHARED_KEY_ID,
-    name: 'Example team key',
-    key_id: 'T8K2L4M6NP',
-    issuer_id: '69d2de96-0000-47e3-e053-0824d011072a',
-    created_at: ago(40 * 86_400),
-    updated_at: ago(40 * 86_400),
-  },
-]
+export { DEMO_SHARED_KEY_ID }
 
 /** Pipelines whose iOS signing uses each shared key, set by the pipelines handlers. */
 let countUsage: (keyId: string) => number = () => 0
@@ -38,7 +24,9 @@ export function setDemoSharedKeyUsage(counter: (keyId: string) => number) {
 export function demoSharedKeySummary(
   id: string,
 ): AppStoreConnectKeySummary | undefined {
-  const key = demoKeys.find((candidate) => candidate.id === id)
+  const key = demoState.appStoreConnectKeys.find(
+    (candidate) => candidate.id === id,
+  )
   return key ? { ...key, pipeline_count: countUsage(id) } : undefined
 }
 
@@ -54,15 +42,13 @@ const createSchema = z.object({
 })
 const updateSchema = createSchema.partial()
 
-function invalid(message: string, status = 400, code = 'invalid_input') {
-  return HttpResponse.json({ error: message, code }, { status })
-}
-
 export const storeCredentialHandlers = [
   demoApi.listAppStoreConnectKeys(async () => {
     await delay(120)
     return HttpResponse.json({
-      keys: demoKeys.map((key) => demoSharedKeySummary(key.id)!),
+      keys: demoState.appStoreConnectKeys.map((key) =>
+        demoSharedKeySummary(key.id)!,
+      ),
     })
   }),
 
@@ -74,15 +60,19 @@ export const storeCredentialHandlers = [
     )
     if (forbidden) return forbidden
     const parsed = createSchema.safeParse(await request.json())
-    if (!parsed.success) return invalid('Check the Key ID, Issuer ID and .p8')
-    if (demoKeys.some((key) => key.name === parsed.data.name)) {
-      return invalid(
+    if (!parsed.success) {
+      return demoError('Check the Key ID, Issuer ID and .p8', 'invalid_input')
+    }
+    if (
+      demoState.appStoreConnectKeys.some((key) => key.name === parsed.data.name)
+    ) {
+      return demoError(
         `A shared key named '${parsed.data.name}' already exists`,
-        409,
         'key_exists',
+        409,
       )
     }
-    const key: DemoKey = {
+    const key: DemoAppStoreConnectKey = {
       id: crypto.randomUUID(),
       name: parsed.data.name,
       key_id: parsed.data.key_id,
@@ -90,7 +80,7 @@ export const storeCredentialHandlers = [
       created_at: ago(0),
       updated_at: ago(0),
     }
-    demoKeys.push(key)
+    demoState.appStoreConnectKeys.push(key)
     return HttpResponse.json(
       { key: demoSharedKeySummary(key.id) },
       { status: 201 },
@@ -104,10 +94,14 @@ export const storeCredentialHandlers = [
       'instance_settings:write',
     )
     if (forbidden) return forbidden
-    const key = demoKeys.find((candidate) => candidate.id === params.id)
-    if (!key) return invalid('Shared key not found', 404, 'not_found')
+    const key = demoState.appStoreConnectKeys.find(
+      (candidate) => candidate.id === params.id,
+    )
+    if (!key) return demoNotFound('Shared key')
     const parsed = updateSchema.safeParse(await request.json())
-    if (!parsed.success) return invalid('Check the Key ID, Issuer ID and .p8')
+    if (!parsed.success) {
+      return demoError('Check the Key ID, Issuer ID and .p8', 'invalid_input')
+    }
     key.name = parsed.data.name ?? key.name
     key.key_id = parsed.data.key_id ?? key.key_id
     key.issuer_id = parsed.data.issuer_id ?? key.issuer_id
@@ -122,17 +116,19 @@ export const storeCredentialHandlers = [
       'instance_settings:write',
     )
     if (forbidden) return forbidden
-    const index = demoKeys.findIndex((candidate) => candidate.id === params.id)
-    if (index < 0) return invalid('Shared key not found', 404, 'not_found')
-    const usage = countUsage(demoKeys[index].id)
+    const index = demoState.appStoreConnectKeys.findIndex(
+      (candidate) => candidate.id === params.id,
+    )
+    if (index < 0) return demoNotFound('Shared key')
+    const usage = countUsage(demoState.appStoreConnectKeys[index].id)
     if (usage > 0) {
-      return invalid(
+      return demoError(
         `${usage === 1 ? '1 pipeline uses' : `${usage} pipelines use`} this key. Switch their iOS signing to another key before deleting it.`,
-        409,
         'key_in_use',
+        409,
       )
     }
-    demoKeys.splice(index, 1)
+    demoState.appStoreConnectKeys.splice(index, 1)
     return HttpResponse.json({ ok: true })
   }),
 ]

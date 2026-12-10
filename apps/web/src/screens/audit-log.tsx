@@ -62,17 +62,17 @@ function AuditList(props: { category?: AuditLogCategory }) {
           <Section title={auditDayLabel(day().date)}>
             <For each={day().rows} keyed={(row) => String(row.entry.id)}>
               {(row) => {
-                const said = () => describeAuditEntry(row().entry)
+                const said = createMemo(() => describeAuditEntry(row().entry))
+                const href = createMemo(() => {
+                  const id = row().entry.build_id
+                  return id ? links.build(id) : undefined
+                })
                 return (
                   <Row
                     state={said().problem ? 'bad' : 'none'}
                     title={auditSentence(said())}
                     meta={said().meta ?? undefined}
-                    href={
-                      row().entry.build_id
-                        ? links.build(row().entry.build_id ?? '')
-                        : undefined
-                    }
+                    href={href()}
                   >
                     <Show when={said().problem}>
                       {(problem) => <Bad>{problem()}</Bad>}

@@ -121,7 +121,11 @@ export function Steps(props: {
   return (
     <Show when={props.steps.length}>
       <Section title="Steps" aside={took(total())}>
-        <div style={{ '--tick': `${(tick() / total()) * 100}%` }}>
+        <div
+          style={{
+            '--tick': `${total() > 0 ? (tick() / total()) * 100 : 100}%`,
+          }}
+        >
           <Waterfall
             aria-label="Build steps"
             items={items()}

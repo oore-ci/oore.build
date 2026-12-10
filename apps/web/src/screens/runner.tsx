@@ -114,7 +114,7 @@ function RunnerPage(props: { runner: Runner }) {
     try {
       await actions.remove.mutate()
       overlays.notify(`Removed ${runner().name}`)
-      navigate(links.runners() ?? links.home())
+      navigate(links.runners())
     } catch (cause) {
       overlays.notify(refusal(cause, 'Could not remove the runner'))
     }

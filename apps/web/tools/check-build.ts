@@ -39,6 +39,13 @@ for (const name of Object.keys(dependencies)) {
     fail(`"${name}" is a runtime dependency that budget.json does not allow.`)
   }
 }
+for (const name of budget.runtime) {
+  if (!(name in dependencies)) {
+    fail(
+      `"${name}" is listed in budget.json but is not in package.json dependencies.`,
+    )
+  }
+}
 
 if (!existsSync(`${dist}index.html`)) {
   console.error('No build found. Run `bun run build` first.')

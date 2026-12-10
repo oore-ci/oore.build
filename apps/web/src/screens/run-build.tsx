@@ -5,7 +5,7 @@ import { listPipelineWorkflowsOptions } from '@oore/client/solid-query'
 import { useNavigate } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
 import { createMemo, createSignal, Show } from 'solid-js'
-import { scoped } from '../data/cache'
+import { scoped, when } from '../data/cache'
 import { client } from '../data/client'
 import { links } from '../data/links'
 import { startable, useRunBuild } from '../data/run-build'
@@ -40,15 +40,17 @@ export function RunBuild(props: {
     const chosen = pipeline()
     return props.open && chosen && !chosen.workflow ? chosen.id : undefined
   })
-  const listed = useQuery(() => {
-    const options = scoped(
-      listPipelineWorkflowsOptions({
-        client: client(),
-        path: { pipeline_id: asksFor() ?? '' },
-      }),
-    )
-    return { ...options, enabled: options.enabled && asksFor() !== undefined }
-  })
+  const listed = useQuery(() =>
+    when(
+      scoped(
+        listPipelineWorkflowsOptions({
+          client: client(),
+          path: { pipeline_id: asksFor() ?? '' },
+        }),
+      ),
+      asksFor() !== undefined,
+    ),
+  )
   // The workflow is only a question when the file offers a choice.
   const workflows = () =>
     !pipeline()?.workflow && listed.isSuccess ? listed.data.workflows : []
@@ -73,8 +75,7 @@ export function RunBuild(props: {
       })
       props.onClose()
       overlays.notify(`Queued as #${made.build.build_number}`)
-      const href = links.build(made.build.id)
-      if (href) navigate(href)
+      navigate(links.build(made.build.id))
     } catch {
       // The sheet stays open and says so.
     }

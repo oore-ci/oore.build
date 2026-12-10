@@ -1,22 +1,11 @@
 // Fixed demo constants — single source of truth for all mock data cross-references.
 
 export const DEMO_INSTANCE_ID = 'demo-00000000-0000-0000-0000-000000000001'
-// Resolved at runtime by enableDemoMode() via getDemoInstanceUrl().
-// Must be a truthy string so `!!baseUrl` checks pass in query hooks.
-// Demo mode intercepts fetch requests in-process before they hit the network.
-export const DEMO_INSTANCE_URL = 'https://demo.oore.build'
-
-/** Returns the real origin at runtime so MSW path matching works correctly. */
-export function getDemoInstanceUrl(): string {
-  return globalThis.window?.location.origin ?? DEMO_INSTANCE_URL
-}
 export const DEMO_INSTANCE_LABEL = 'Demo Instance'
 
 export const DEMO_USER_ID = 'usr-demo-owner-001'
 export const DEMO_USER_EMAIL = 'demo+owner@oore.build'
 
-export const LEGACY_DEMO_AUTH_TOKEN = 'demo-session-token-static'
-export const DEMO_PASSWORD = 'owner'
 // Year 2099 — never expires during demo use
 export const DEMO_AUTH_EXPIRES_AT = 4102444800
 

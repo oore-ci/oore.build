@@ -4,10 +4,6 @@ import type { AuditLogEntry } from '@oore/client/models'
 import * as v from 'valibot'
 import { fileSize as formatFileSize } from './files'
 
-function formatAbsoluteTime(epochSecs: number): string {
-  return new Date(epochSecs * 1000).toLocaleString()
-}
-
 /** `timed_out` as "Timed out", for values with no wording of their own. */
 function formatEnumLabel(value: string): string {
   const words = value.trim().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ')
@@ -21,18 +17,9 @@ export interface AuditPart {
   text: string
 }
 
-export interface AuditFact {
-  label: string
-  mono?: boolean
-  value: string
-}
-
 export interface AuditDescription {
   /** Who did it: a person, `Oore` for the server, `Someone` when unknown. */
   actor: string
-  actorKind: 'person' | 'service' | 'system' | 'unknown'
-  /** Labelled details for the expanded row. */
-  facts: Array<AuditFact>
   /** One short line of the facts that matter most, when there are any. */
   meta: string | null
   /** Set when the entry records something blocked or failed. */
@@ -277,6 +264,16 @@ function amount(d: Details, key: string, noun: string) {
   return total > 0 && plural(total, noun)
 }
 
+function amountWith(d: Details, key: string, noun: string, verb: string) {
+  const value = amount(d, key, noun)
+  return value && `${value} ${verb}`
+}
+
+function expires(d: Details) {
+  const at = count(d, 'expires_at')
+  return at != null && `Expires ${shortDate(at)}`
+}
+
 function percentOf(fraction: number) {
   return `${Math.round(fraction * 1000) / 10}%`
 }
@@ -284,6 +281,11 @@ function percentOf(fraction: number) {
 function percent(d: Details, key: string) {
   const value = count(d, key)
   return value == null ? undefined : percentOf(value)
+}
+
+function toPercent(d: Details, key: string) {
+  const value = percent(d, key)
+  return joined([value && `To ${value}`])
 }
 
 function fromTo(d: Details, from: string, to: string) {
@@ -325,6 +327,33 @@ const onPipeline =
 const onResource =
   (words: string, fallback: string, key?: string): Template =>
   (c) => ({ say: [plain(`${words} `), resource(c, fallback, key)] })
+
+const onApp =
+  (words: string): Template =>
+  (c) => ({ say: [plain(`${words} `), app(c)] })
+
+const onTrack =
+  (verb: string, preposition: string): Template =>
+  (c) => ({
+    say: [
+      plain(`${verb} the track `),
+      named(text(c.d, 'key'), 'a track'),
+      plain(` ${preposition} `),
+      app(c),
+    ],
+  })
+
+const onDevice =
+  (withProduct = false): Template =>
+  (c) => ({
+    say: [
+      plain('registered the device '),
+      named(text(c.d, 'device_name'), 'a device'),
+      plain(' for '),
+      pipeline(c),
+    ],
+    meta: withProduct ? joined([text(c.d, 'product')]) : undefined,
+  })
 
 const secret =
   (verb: string): Template =>
@@ -403,66 +432,76 @@ const TEMPLATES = new Map<string, Template>(
     owner_created: simple('became the owner of this instance'),
     owner_created_auto_local: simple('became the owner of this instance'),
     owner_backfilled: simple('became the owner of this instance'),
-    user_invited: (c) => ({
-      say: [
-        plain('invited '),
-        named(text(c.d, 'email') ?? c.name(c.entry.resource_id), 'a user'),
-        ...(role(c.d, 'role') ? [plain(` as ${role(c.d, 'role')}`)] : []),
-      ],
-    }),
+    user_invited: (c) => {
+      const assigned = role(c.d, 'role')
+      return {
+        say: [
+          plain('invited '),
+          named(text(c.d, 'email') ?? c.name(c.entry.resource_id), 'a user'),
+          ...(assigned ? [plain(` as ${assigned}`)] : []),
+        ],
+      }
+    },
     user_activated: simple('accepted their invitation'),
-    role_changed: (c) => ({
-      say: [
-        plain('changed '),
-        person(c, c.entry.resource_id),
-        ...(role(c.d, 'from_role') && role(c.d, 'to_role')
-          ? [
-              plain(
-                ` from ${role(c.d, 'from_role')} to ${role(c.d, 'to_role')}`,
-              ),
-            ]
-          : [plain("'s role")]),
-      ],
-    }),
+    role_changed: (c) => {
+      const from = role(c.d, 'from_role')
+      const to = role(c.d, 'to_role')
+      return {
+        say: [
+          plain('changed '),
+          person(c, c.entry.resource_id),
+          plain(from && to ? ` from ${from} to ${to}` : "'s role"),
+        ],
+      }
+    },
     user_disabled: (c) => ({
       say: [plain('disabled '), person(c, c.entry.resource_id)],
       meta: joined([
-        amount(c.d, 'revoked_sessions', 'session') &&
-          `${amount(c.d, 'revoked_sessions', 'session')} ended`,
-        amount(c.d, 'revoked_api_tokens', 'API token') &&
-          `${amount(c.d, 'revoked_api_tokens', 'API token')} revoked`,
+        amountWith(c.d, 'revoked_sessions', 'session', 'ended'),
+        amountWith(c.d, 'revoked_api_tokens', 'API token', 'revoked'),
       ]),
     }),
-    service_account_created: (c) => ({
-      say: [
-        plain('created the service account '),
-        person(c, c.entry.resource_id),
-      ],
-      meta: role(c.d, 'role') && `${role(c.d, 'role')} role`,
-    }),
+    service_account_created: (c) => {
+      const assigned = role(c.d, 'role')
+      return {
+        say: [
+          plain('created the service account '),
+          person(c, c.entry.resource_id),
+        ],
+        meta: assigned && `${assigned} role`,
+      }
+    },
     user_enabled: (c) => ({
       say: [plain('enabled '), person(c, c.entry.resource_id), plain(' again')],
     }),
-    api_token_created: (c) => ({
-      say: [plain('created the API token '), resource(c, 'a token')],
-      meta: joined([
-        role(c.d, 'role') && `${role(c.d, 'role')} role`,
-        text(c.d, 'prefix') && `Starts with ${text(c.d, 'prefix')}`,
-        text(c.d, 'service_account') &&
-          `For ${c.name(text(c.d, 'service_account')) ?? 'a service account'}`,
-        text(c.d, 'via') && `Through ${text(c.d, 'via')}`,
-      ]),
-    }),
+    api_token_created: (c) => {
+      const assigned = role(c.d, 'role')
+      const prefix = text(c.d, 'prefix')
+      const account = text(c.d, 'service_account')
+      const via = text(c.d, 'via')
+      return {
+        say: [plain('created the API token '), resource(c, 'a token')],
+        meta: joined([
+          assigned && `${assigned} role`,
+          prefix && `Starts with ${prefix}`,
+          account && `For ${c.name(account) ?? 'a service account'}`,
+          via && `Through ${via}`,
+        ]),
+      }
+    },
     api_token_revoked: onResource('revoked the API token', 'a token'),
-    project_member_added: (c) => ({
-      say: [
-        plain('added '),
-        person(c, text(c.d, 'added_user_id')),
-        plain(' to '),
-        app(c),
-        ...(role(c.d, 'role') ? [plain(` as ${role(c.d, 'role')}`)] : []),
-      ],
-    }),
+    project_member_added: (c) => {
+      const assigned = role(c.d, 'role')
+      return {
+        say: [
+          plain('added '),
+          person(c, text(c.d, 'added_user_id')),
+          plain(' to '),
+          app(c),
+          ...(assigned ? [plain(` as ${assigned}`)] : []),
+        ],
+      }
+    },
     project_member_role_updated: (c) => ({
       say: [
         plain('made '),
@@ -485,15 +524,13 @@ const TEMPLATES = new Map<string, Template>(
     project_store_disconnected: (c) => ({
       say: [plain(`disconnected ${storeName(c.d)} from `), app(c)],
     }),
-    project_store_tested: (c) => ({
-      say: [plain(`tested the ${storeName(c.d)} connection of `), app(c)],
-      meta:
-        flag(c.d, 'ok') === true
-          ? 'Passed'
-          : flag(c.d, 'ok') === false
-            ? 'Failed'
-            : undefined,
-    }),
+    project_store_tested: (c) => {
+      const ok = flag(c.d, 'ok')
+      return {
+        say: [plain(`tested the ${storeName(c.d)} connection of `), app(c)],
+        meta: ok === true ? 'Passed' : ok === false ? 'Failed' : undefined,
+      }
+    },
 
     // Builds and releases
     build_created: (c) => ({ say: [plain('started '), build(c)] }),
@@ -502,10 +539,13 @@ const TEMPLATES = new Map<string, Template>(
       say: [plain('retried failed steps as '), build(c)],
       meta: items(c.d, 'retry_steps')?.join(', ') ?? null,
     }),
-    build_canceled: (c) => ({
-      say: [plain('canceled '), build(c)],
-      meta: text(c.d, 'from_status') ? `Was ${text(c.d, 'from_status')}` : null,
-    }),
+    build_canceled: (c) => {
+      const status = text(c.d, 'from_status')
+      return {
+        say: [plain('canceled '), build(c)],
+        meta: status ? `Was ${status}` : null,
+      }
+    },
     build_approval_requested: (c) => ({
       say: [plain('asked for approval to run '), build(c)],
     }),
@@ -541,18 +581,13 @@ const TEMPLATES = new Map<string, Template>(
     }),
     artifact_install_link_generated: (c) => ({
       say: [plain('created an install link for '), build(c)],
-      meta: joined([
-        labelled(c.d, 'platform'),
-        count(c.d, 'expires_at') != null &&
-          `Expires ${shortDate(count(c.d, 'expires_at')!)}`,
-      ]),
+      meta: joined([labelled(c.d, 'platform'), expires(c.d)]),
     }),
     scoped_download_token_created: (c) => ({
       say: [plain('created a download link for '), build(c)],
       meta: joined([
         flag(c.d, 'single_use') === true && 'Works once',
-        count(c.d, 'expires_at') != null &&
-          `Expires ${shortDate(count(c.d, 'expires_at')!)}`,
+        expires(c.d),
       ]),
     }),
     scoped_download_token_revoked: (c) => ({
@@ -569,41 +604,25 @@ const TEMPLATES = new Map<string, Template>(
     latest_install_link_deleted: onPipeline(
       'deleted a latest-build install link for',
     ),
-    ios_device_self_registered: (c) => ({
-      say: [
-        plain('registered the device '),
-        named(text(c.d, 'device_name'), 'a device'),
-        plain(' for '),
-        pipeline(c),
-      ],
-      meta: joined([text(c.d, 'product')]),
-    }),
-    pipeline_ios_device_registered: (c) => ({
-      say: [
-        plain('registered the device '),
-        named(text(c.d, 'device_name'), 'a device'),
-        plain(' for '),
-        pipeline(c),
-      ],
-    }),
-    release_created: (c) => ({
-      say: [
-        plain('released '),
-        build(c),
-        plain(` to ${STORES.get(text(c.d, 'store') ?? '') ?? 'the store'}`),
-      ],
-      meta: joined([
-        text(c.d, 'track') && `${labelled(c.d, 'track')} track`,
-        percent(c.d, 'rollout_fraction'),
-      ]),
-    }),
+    ios_device_self_registered: onDevice(true),
+    pipeline_ios_device_registered: onDevice(),
+    release_created: (c) => {
+      const track = labelled(c.d, 'track')
+      return {
+        say: [
+          plain('released '),
+          build(c),
+          plain(` to ${STORES.get(text(c.d, 'store') ?? '') ?? 'the store'}`),
+        ],
+        meta: joined([
+          track && `${track} track`,
+          percent(c.d, 'rollout_fraction'),
+        ]),
+      }
+    },
     release_approved: release('approved'),
-    release_raised: release('raised', (d) =>
-      joined([percent(d, 'to_fraction') && `To ${percent(d, 'to_fraction')}`]),
-    ),
-    release_advanced: release('advanced', (d) =>
-      joined([percent(d, 'to_fraction') && `To ${percent(d, 'to_fraction')}`]),
-    ),
+    release_raised: release('raised', (d) => toPercent(d, 'to_fraction')),
+    release_advanced: release('advanced', (d) => toPercent(d, 'to_fraction')),
     release_paused: release('paused'),
     release_resumed: release('resumed'),
     release_halted: release('halted'),
@@ -619,25 +638,29 @@ const TEMPLATES = new Map<string, Template>(
     ),
     release_schedule_attached: release('scheduled the rollout for'),
     release_schedule_detached: release('stopped the scheduled rollout for'),
-    release_freeze_set: (c) => ({
-      say:
-        c.entry.resource_type === 'project'
-          ? [plain('froze releases for '), app(c)]
-          : [plain('froze releases for every app')],
-      meta: text(c.d, 'reason') ? `Reason: ${text(c.d, 'reason')}` : null,
-    }),
+    release_freeze_set: (c) => {
+      const reason = text(c.d, 'reason')
+      return {
+        say:
+          c.entry.resource_type === 'project'
+            ? [plain('froze releases for '), app(c)]
+            : [plain('froze releases for every app')],
+        meta: reason ? `Reason: ${reason}` : null,
+      }
+    },
     release_freeze_lifted: (c) => ({
       say:
         c.entry.resource_type === 'project'
           ? [plain('lifted the release freeze for '), app(c)]
           : [plain('lifted the release freeze for every app')],
     }),
-    release_notes_updated: (c) => ({
-      say: [plain('updated the release notes of '), app(c)],
-      meta: text(c.d, 'version_name')
-        ? `Version ${text(c.d, 'version_name')}`
-        : null,
-    }),
+    release_notes_updated: (c) => {
+      const version = text(c.d, 'version_name')
+      return {
+        say: [plain('updated the release notes of '), app(c)],
+        meta: version ? `Version ${version}` : null,
+      }
+    },
     promotion_requested: promotion('asked to promote'),
     promotion_approved: promotion('approved promoting'),
     promotion_rejected: promotion('rejected promoting'),
@@ -645,21 +668,21 @@ const TEMPLATES = new Map<string, Template>(
     promotion_failed: promotion('could not promote'),
 
     // Settings
-    project_created: (c) => ({ say: [plain('created the app '), app(c)] }),
-    project_updated: (c) => ({ say: [plain('updated the app '), app(c)] }),
+    project_created: onApp('created the app'),
+    project_updated: onApp('updated the app'),
     project_deleted: simple('deleted an app'),
-    pipeline_created: (c) => ({
-      say: [plain('created the pipeline '), pipeline(c)],
-      meta: text(c.d, 'config_path')
-        ? `From ${text(c.d, 'config_path')}`
-        : null,
-    }),
+    pipeline_created: (c) => {
+      const configPath = text(c.d, 'config_path')
+      return {
+        say: [plain('created the pipeline '), pipeline(c)],
+        meta: configPath ? `From ${configPath}` : null,
+      }
+    },
     pipeline_updated: onPipeline('updated the pipeline'),
     pipeline_deleted: (c) => ({
       say: [plain('deleted a pipeline')],
       meta: joined([
-        amount(c.d, 'artifacts_deleted', 'artifact') &&
-          `${amount(c.d, 'artifacts_deleted', 'artifact')} deleted`,
+        amountWith(c.d, 'artifacts_deleted', 'artifact', 'deleted'),
       ]),
     }),
     pipeline_app_store_publish_updated: onPipeline(
@@ -668,53 +691,29 @@ const TEMPLATES = new Map<string, Template>(
     ),
     pipeline_google_play_publish_updated: onPipeline(
       'updated Google Play publishing for',
-      (d) =>
-        joined([
+      (d) => {
+        const track = labelled(d, 'track')
+        return joined([
           flag(d, 'enabled') === false && 'Turned off',
-          text(d, 'track') && `${labelled(d, 'track')} track`,
-        ]),
+          track && `${track} track`,
+        ])
+      },
     ),
     pipeline_google_play_credentials_tested: onPipeline(
       'tested the Google Play credentials of',
-      (d) =>
-        flag(d, 'ok') === true
-          ? 'Passed'
-          : flag(d, 'ok') === false
-            ? 'Did not pass'
-            : null,
+      (d) => {
+        const ok = flag(d, 'ok')
+        return ok === true ? 'Passed' : ok === false ? 'Did not pass' : null
+      },
     ),
     pipeline_android_signing_updated: onPipeline('updated Android signing for'),
     pipeline_ios_signing_updated: onPipeline('updated iOS signing for'),
     pipeline_ios_signing_sync: onPipeline('synced iOS signing for', (d) =>
-      joined([
-        amount(d, 'updated_profiles', 'profile') &&
-          `${amount(d, 'updated_profiles', 'profile')} updated`,
-      ]),
+      joined([amountWith(d, 'updated_profiles', 'profile', 'updated')]),
     ),
-    environment_created: (c) => ({
-      say: [
-        plain('created the track '),
-        named(text(c.d, 'key'), 'a track'),
-        plain(' in '),
-        app(c),
-      ],
-    }),
-    environment_updated: (c) => ({
-      say: [
-        plain('updated the track '),
-        named(text(c.d, 'key'), 'a track'),
-        plain(' in '),
-        app(c),
-      ],
-    }),
-    environment_deleted: (c) => ({
-      say: [
-        plain('deleted the track '),
-        named(text(c.d, 'key'), 'a track'),
-        plain(' from '),
-        app(c),
-      ],
-    }),
+    environment_created: onTrack('created', 'in'),
+    environment_updated: onTrack('updated', 'in'),
+    environment_deleted: onTrack('deleted', 'from'),
     secret_created: secret('added'),
     secret_rotated: secret('rotated'),
     secret_deleted: secret('deleted'),
@@ -768,16 +767,16 @@ const TEMPLATES = new Map<string, Template>(
         ),
       ],
     }),
-    runner_labels_updated: (c) => ({
-      say: [
-        plain('changed the labels of the runner '),
-        resource(c, 'a runner'),
-      ],
-      meta: joined([
-        items(c.d, 'new_labels') &&
-          (items(c.d, 'new_labels')?.join(', ') || 'No labels'),
-      ]),
-    }),
+    runner_labels_updated: (c) => {
+      const labels = items(c.d, 'new_labels')
+      return {
+        say: [
+          plain('changed the labels of the runner '),
+          resource(c, 'a runner'),
+        ],
+        meta: joined([labels && (labels.join(', ') || 'No labels')]),
+      }
+    },
     runner_concurrency_updated: (c) => ({
       say: [
         plain('changed how many builds the runner '),
@@ -809,19 +808,15 @@ const TEMPLATES = new Map<string, Template>(
     tester_group_created: onResource('created the tester group', 'a group'),
     tester_group_updated: onResource('updated the tester group', 'a group'),
     tester_group_deleted: onResource('deleted the tester group', 'a group'),
-    update_retention_policy: simple('updated the cleanup policy', (d) =>
-      joined([
+    update_retention_policy: simple('updated the cleanup policy', (d) => {
+      const maxAge = count(d, 'max_age_days')
+      return joined([
         flag(d, 'enabled') === false && 'Turned off',
-        count(d, 'max_age_days') != null &&
-          `Keep ${plural(count(d, 'max_age_days')!, 'day')}`,
-      ]),
-    ),
-    update_project_retention: (c) => ({
-      say: [plain('set cleanup rules for '), app(c)],
+        maxAge != null && `Keep ${plural(maxAge, 'day')}`,
+      ])
     }),
-    delete_project_retention: (c) => ({
-      say: [plain('removed the cleanup rules of '), app(c)],
-    }),
+    update_project_retention: onApp('set cleanup rules for'),
+    delete_project_retention: onApp('removed the cleanup rules of'),
     artifact_storage_updated: simple(
       'changed where artifacts are stored',
       (d) => joined([labelled(d, 'provider')]),
@@ -838,19 +833,14 @@ const TEMPLATES = new Map<string, Template>(
       (d) =>
         flag(d, 'ready') === true
           ? 'All checks passed'
-          : amount(d, 'failed_checks', 'check')
-            ? `${amount(d, 'failed_checks', 'check')} did not pass`
-            : null,
+          : amountWith(d, 'failed_checks', 'check', 'did not pass') || null,
     ),
     external_access_oidc_configured: simple('set up single sign-on', (d) =>
       joined([text(d, 'issuer_url')]),
     ),
     external_access_enable_blocked: simple(
       'tried to turn on external access',
-      (d) =>
-        amount(d, 'failed_checks', 'check')
-          ? `${amount(d, 'failed_checks', 'check')} did not pass`
-          : null,
+      (d) => amountWith(d, 'failed_checks', 'check', 'did not pass') || null,
     ),
     external_access_enabled: simple('turned on external access'),
     instance_preferences_updated: simple('updated the instance preferences'),
@@ -872,20 +862,16 @@ const TEMPLATES = new Map<string, Template>(
     // Housekeeping
     retention_cleanup_completed: simple('cleaned up old builds', (d) =>
       cleanupMeta(d, [
-        amount(d, 'builds_expired', 'build') &&
-          `${amount(d, 'builds_expired', 'build')} expired`,
-        amount(d, 'artifacts_deleted', 'artifact') &&
-          `${amount(d, 'artifacts_deleted', 'artifact')} deleted`,
+        amountWith(d, 'builds_expired', 'build', 'expired'),
+        amountWith(d, 'artifacts_deleted', 'artifact', 'deleted'),
       ]),
     ),
     artifact_expiry_cleanup_completed: simple(
       'cleaned up expired artifacts',
       (d) =>
         cleanupMeta(d, [
-          amount(d, 'artifacts_deleted', 'artifact') &&
-            `${amount(d, 'artifacts_deleted', 'artifact')} deleted`,
-          amount(d, 'tokens_deleted', 'install link') &&
-            `${amount(d, 'tokens_deleted', 'install link')} deleted`,
+          amountWith(d, 'artifacts_deleted', 'artifact', 'deleted'),
+          amountWith(d, 'tokens_deleted', 'install link', 'deleted'),
         ]),
     ),
   }),
@@ -908,123 +894,6 @@ export function auditProblem(action: string): AuditDescription['problem'] {
   return null
 }
 
-/** Details that only repeat the actor, or ids the row already names. */
-const HIDDEN_FACTS = new Set([
-  'actor',
-  'actor_email',
-  'ran_at',
-  'build_id',
-  'pipeline_id',
-  'project_id',
-  'runner_id',
-  'link_id',
-  'capability_id',
-  'build_number',
-  'pipeline_name',
-  'project_name',
-])
-
-const FACT_LABELS = new Map(
-  Object.entries({
-    added_user_id: 'User',
-    target_user_id: 'User',
-    removed_user_id: 'User',
-    group_id: 'Tester group',
-    artifact_id: 'Artifact',
-    release_id: 'Release',
-    source_release_id: 'Source release',
-    source_build_id: 'Source build',
-    peer_ip: 'IP address',
-    token_prefix: 'Token starts with',
-    prefix: 'Token starts with',
-    expires_at: 'Expires',
-    bytes_reclaimed: 'Space freed',
-    ttl_secs: 'Valid for',
-    from_role: 'Role before',
-    to_role: 'Role after',
-    new_role: 'Role',
-  }),
-)
-
-const MONO_FACTS = new Set([
-  'peer_ip',
-  'token_prefix',
-  'prefix',
-  'udid',
-  'file_path',
-  'config_path',
-  'repository_path',
-  'issuer_url',
-  'public_url',
-  'host_url',
-  'artifact_delivery_url',
-  'package_name',
-])
-
-const ENUM_FACT =
-  /(_type|_mode|_status|_state|_method|^provider|^platform|^store|^track|^state|^scope|^destination|^trigger|^channel|^reason)$/
-
-function textFact(key: string, value: string, context: Context) {
-  if (/role$/.test(key)) return roleLabel(value) ?? value
-  if (ENUM_FACT.test(key) && /^[a-z0-9_]+$/.test(value)) return label(value)
-  return context.name(value) ?? value
-}
-
-function numberFact(key: string, value: number) {
-  if (key.endsWith('_at')) return formatAbsoluteTime(value)
-  if (key.startsWith('bytes_') || key.endsWith('_bytes')) {
-    return formatFileSize(value)
-  }
-  if (key.endsWith('_fraction')) return percentOf(value)
-  if (key === 'ttl_secs') return `${Math.round(value / 60)} min`
-  return String(value)
-}
-
-function factValue(key: string, value: AuditValue, context: Context): string {
-  switch (value.kind) {
-    case 'flag':
-      return value.on ? 'Yes' : 'No'
-    case 'number':
-      return numberFact(key, value.number)
-    case 'text':
-      return textFact(key, value.text, context)
-    case 'list':
-      return value.items.length > 0
-        ? value.items.map((item) => textFact(key, item, context)).join(', ')
-        : 'None'
-    case 'other':
-      return value.json
-  }
-}
-
-function facts(context: Context, note: string | null): Array<AuditFact> {
-  const { d, entry } = context
-  const list: Array<AuditFact> = []
-  if (entry.project_name) list.push({ label: 'App', value: entry.project_name })
-  if (entry.pipeline_name) {
-    list.push({ label: 'Pipeline', value: entry.pipeline_name })
-  }
-  if (entry.build_number != null) {
-    list.push({ label: 'Build', value: `#${entry.build_number}` })
-  }
-  for (const [key, value] of d) {
-    if (value.kind === 'text' && value.text === '') continue
-    if (HIDDEN_FACTS.has(key) || /_by$/.test(key)) continue
-    list.push({
-      label: FACT_LABELS.get(key) ?? label(key),
-      value: factValue(key, value, context),
-      mono: MONO_FACTS.has(key) || value.kind === 'other',
-    })
-  }
-  if (note) list.push({ label: 'Details', value: note })
-  list.push({ label: 'Recorded', value: formatAbsoluteTime(entry.created_at) })
-  list.push({ label: 'Action', value: entry.action, mono: true })
-  if (entry.resource_id) {
-    list.push({ label: 'Record ID', value: entry.resource_id, mono: true })
-  }
-  return list
-}
-
 export function describeAuditEntry(entry: AuditLogEntry): AuditDescription {
   const { fields, note } = parseAuditDetails(entry.details)
   const names = entry.names ?? {}
@@ -1041,30 +910,10 @@ export function describeAuditEntry(entry: AuditLogEntry): AuditDescription {
     actor:
       actor ??
       (entry.actor_id ? 'A removed user' : problem ? 'Someone' : 'Oore'),
-    actorKind:
-      entry.actor_kind === 'service'
-        ? 'service'
-        : actor || entry.actor_id
-          ? 'person'
-          : problem
-            ? 'unknown'
-            : 'system',
     say: described?.say ?? fallbackSay(entry.action),
     meta: described?.meta ?? (template ? null : note),
     problem,
-    facts: facts(context, note),
   }
-}
-
-/** Up to two letters for an avatar: "Alex Chen" and "alex.chen@…" give AC. */
-export function auditInitials(actor: string) {
-  const words = actor
-    .split('@')[0]
-    .split(/[\s._+-]+/)
-    .filter(Boolean)
-  const letters =
-    words.length > 1 ? `${words[0][0]}${words.at(-1)![0]}` : actor.slice(0, 2)
-  return letters.toUpperCase()
 }
 
 export interface AuditRow {

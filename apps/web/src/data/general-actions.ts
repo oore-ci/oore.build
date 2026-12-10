@@ -8,7 +8,6 @@ import {
   updateExternalAccessTrustedProxySettings,
   updateInstancePreferences,
 } from '@oore/client/operations'
-import { useMutation } from '@tanstack/solid-query'
 import { client } from './client'
 import {
   aiBody,
@@ -21,12 +20,11 @@ import {
   type NetworkEdit,
   type SignInEdit,
 } from './general'
-import { refresh } from './refresh'
+import { mutateAction, mutateActionSettled } from './refresh'
 
 export function useGeneralActions() {
-  const changed = () => refresh('Instance Settings', 'Runners')
-  const save = useMutation(() => ({
-    mutationFn: async (sent: {
+  const save = mutateActionSettled(
+    async (sent: {
       preferences: InstancePreferences
       before: GeneralEdit
       now: GeneralEdit
@@ -42,21 +40,20 @@ export function useGeneralActions() {
         await updateAiSettings({ client: client(), body: aiBody(sent.now) })
       }
     },
-    onSettled: changed,
-  }))
-  const network = useMutation(() => ({
-    mutationFn: (edit: NetworkEdit) =>
+    'Instance Settings',
+    'Runners',
+  )
+  const network = mutateAction(
+    (edit: NetworkEdit) =>
       updateExternalAccessNetworkSettings({
         client: client(),
         body: networkBody(edit),
       }),
-    onSuccess: changed,
-  }))
-  const signIn = useMutation(() => ({
-    mutationFn: async (sent: {
-      preferences: InstancePreferences
-      edit: SignInEdit
-    }) => {
+    'Instance Settings',
+    'Runners',
+  )
+  const signIn = mutateActionSettled(
+    async (sent: { preferences: InstancePreferences; edit: SignInEdit }) => {
       const { edit, preferences } = sent
       if (edit.mode === 'trusted_proxy') {
         await updateExternalAccessTrustedProxySettings({
@@ -79,11 +76,12 @@ export function useGeneralActions() {
         })
       }
     },
-    onSettled: changed,
-  }))
+    'Instance Settings',
+    'Runners',
+  )
   /** Turning external access on or off signs everyone out. */
-  const reach = useMutation(() => ({
-    mutationFn: (sent: {
+  const reach = mutateAction(
+    (sent: {
       preferences: Pick<
         InstancePreferences,
         'key_storage_mode' | 'remote_auth_mode'
@@ -98,7 +96,8 @@ export function useGeneralActions() {
           runtime_mode: sent.mode,
         },
       }),
-    onSuccess: changed,
-  }))
+    'Instance Settings',
+    'Runners',
+  )
   return { network, reach, save, signIn }
 }

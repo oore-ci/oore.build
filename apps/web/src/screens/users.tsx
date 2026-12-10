@@ -2,7 +2,7 @@
 import type { User, UserRole } from '@oore/client/models'
 import { listUsersOptions } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
-import { createSignal, For, Show } from 'solid-js'
+import { createMemo, createSignal, For, Show } from 'solid-js'
 import { scoped } from '../data/cache'
 import { client } from '../data/client'
 import { refusal } from '../data/refusal'
@@ -44,7 +44,7 @@ export default function Users() {
   const listed = useQuery(() =>
     scoped(listUsersOptions({ client: client(), query: { limit: MOST } })),
   )
-  const sorted = () => split(listed.data?.users ?? [])
+  const sorted = createMemo(() => split(listed.data?.users ?? []))
   const [adding, setAdding] = createSignal<Adding>()
 
   const move = async (user: User, role: UserRole, title: string) => {
@@ -92,18 +92,21 @@ export default function Users() {
       { title: 'Disable', onAct: () => void disable(user) },
     ]
   }
-  const account = (user: () => User) => (
-    <Row
-      state={userState(user())}
-      title={userName(user())}
-      meta={userEmail(user())}
-    >
-      {standing(user())}
-      <Show when={menu(user()).length > 0}>
-        <Menu label={`Actions for ${userName(user())}`} items={menu(user())} />
-      </Show>
-    </Row>
-  )
+  const account = (user: () => User) => {
+    const items = createMemo(() => menu(user()))
+    return (
+      <Row
+        state={userState(user())}
+        title={userName(user())}
+        meta={userEmail(user())}
+      >
+        {standing(user())}
+        <Show when={items().length > 0}>
+          <Menu label={`Actions for ${userName(user())}`} items={items()} />
+        </Show>
+      </Row>
+    )
+  }
 
   const add = async () => {
     const now = adding()

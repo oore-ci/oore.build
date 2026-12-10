@@ -149,10 +149,6 @@
   .nav a.po {
     display: none;
   }
-  .nav .n {
-    font-weight: 400;
-    color: var(--muted);
-  }
   .nav .dot {
     align-self: center;
     width: 6px;
@@ -289,9 +285,6 @@
   .stateline .m {
     font-weight: 400;
   }
-  .facts dd {
-    font-feature-settings: 'tnum';
-  }
   .acts {
     display: flex;
     gap: 8px;
@@ -337,8 +330,9 @@
     opacity: 0.6;
   }
 
-  [data-slot='menu-content'] {
-    min-width: 180px;
+  [data-slot='menu-content'],
+  [data-slot='select-content'],
+  [data-slot='combobox-content'] {
     padding: 4px;
     border: 1px solid var(--line);
     border-radius: 8px;
@@ -347,26 +341,14 @@
     box-shadow: 0 8px 24px rgb(0 0 0 / 0.08);
     font-size: 13px;
   }
-  [data-slot='menu-item'] {
-    padding: 6px 8px;
-    border-radius: 5px;
-    cursor: default;
-    outline: none;
-  }
-  [data-slot='menu-item'][data-highlighted] {
-    background: var(--fill);
+  [data-slot='menu-content'] {
+    min-width: 180px;
   }
   [data-slot='select-content'],
   [data-slot='combobox-content'] {
     min-width: var(--anchor-width);
-    padding: 4px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--paper);
-    color: var(--ink);
-    box-shadow: 0 8px 24px rgb(0 0 0 / 0.08);
-    font-size: 13px;
   }
+  [data-slot='menu-item'],
   [data-slot='select-item'],
   [data-slot='combobox-item'] {
     padding: 6px 8px;
@@ -374,6 +356,7 @@
     cursor: default;
     outline: none;
   }
+  [data-slot='menu-item'][data-highlighted],
   [data-slot='select-item'][data-highlighted],
   [data-slot='combobox-item'][data-highlighted] {
     background: var(--fill);
@@ -544,6 +527,7 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    font-feature-settings: 'tnum';
   }
   .facts div {
     min-width: 0;
@@ -938,16 +922,15 @@
     clip-path: inset(50%);
     white-space: nowrap;
   }
-  .find kbd,
-  .find [data-slot='dialog-shortcut'] {
-    font: inherit;
-    color: var(--muted);
-  }
   [data-slot='dialog-backdrop'],
-  [data-slot='alert-dialog-backdrop'] {
+  [data-slot='alert-dialog-backdrop'],
+  [data-slot='drawer-backdrop'] {
     position: fixed;
     inset: 0;
     background: color-mix(in srgb, var(--ink) 22%, transparent);
+  }
+  [data-slot='dialog-backdrop'],
+  [data-slot='alert-dialog-backdrop'] {
     transition: opacity 0.15s;
   }
   :is([data-slot='dialog-backdrop'], [data-slot='alert-dialog-backdrop']):is(
@@ -981,11 +964,6 @@
   ) {
     opacity: 0;
     translate: 0 8px;
-  }
-  [data-slot='drawer-backdrop'] {
-    position: fixed;
-    inset: 0;
-    background: color-mix(in srgb, var(--ink) 22%, transparent);
   }
   [data-slot='drawer-content'] {
     width: min(440px, 100vw);

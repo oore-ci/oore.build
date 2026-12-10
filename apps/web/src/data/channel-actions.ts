@@ -6,15 +6,18 @@ import {
   testNotificationChannel,
   updateNotificationChannel,
 } from '@oore/client/operations'
-import { useMutation } from '@tanstack/solid-query'
 import { createBody, updateBody, type ChannelEdit } from './channels'
 import { client } from './client'
-import { refresh } from './refresh'
+import { mutateAction } from './refresh'
 
 export function useChannelActions() {
-  const changed = () => refresh('Notification Channels')
-  const save = useMutation(() => ({
-    mutationFn: (edit: ChannelEdit) =>
+  const act = <Sent, Made>(send: (sent: Sent) => Promise<Made>) =>
+    mutateAction(send, 'Notification Channels')
+  return {
+    remove: act((id: string) =>
+      deleteNotificationChannel({ client: client(), path: { id } }),
+    ),
+    save: act((edit: ChannelEdit) =>
       edit.id
         ? updateNotificationChannel({
             client: client(),
@@ -25,26 +28,16 @@ export function useChannelActions() {
             client: client(),
             body: createBody(edit),
           }),
-    onSuccess: changed,
-  }))
-  const turn = useMutation(() => ({
-    mutationFn: (channel: Pick<NotificationChannel, 'enabled' | 'id'>) =>
+    ),
+    test: act((id: string) =>
+      testNotificationChannel({ client: client(), path: { id } }),
+    ),
+    turn: act((channel: Pick<NotificationChannel, 'enabled' | 'id'>) =>
       updateNotificationChannel({
         client: client(),
         path: { id: channel.id },
         body: { enabled: !channel.enabled },
       }),
-    onSuccess: changed,
-  }))
-  const test = useMutation(() => ({
-    mutationFn: (id: string) =>
-      testNotificationChannel({ client: client(), path: { id } }),
-    onSuccess: changed,
-  }))
-  const remove = useMutation(() => ({
-    mutationFn: (id: string) =>
-      deleteNotificationChannel({ client: client(), path: { id } }),
-    onSuccess: changed,
-  }))
-  return { remove, save, test, turn }
+    ),
+  }
 }

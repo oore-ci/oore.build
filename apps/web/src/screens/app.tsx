@@ -7,7 +7,7 @@ import {
 } from '@oore/client/solid-query'
 import { useNavigate, useParams, useSearchParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
-import { createSignal, For, Show } from 'solid-js'
+import { createSignal, For, lazy, Loading, Show } from 'solid-js'
 import { answer } from '../data/answer'
 import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
@@ -20,7 +20,6 @@ import { session } from '../data/session'
 import { useNeeds } from '../data/use-needs'
 import { refusal } from '../data/refusal'
 import {
-  Button,
   Empty,
   Field,
   Page,
@@ -35,11 +34,19 @@ import {
 } from '../kit'
 import { AddPipeline } from './add-pipeline'
 import { useAppFreeze } from './app-freeze'
-import { AppReleases } from './app-releases'
-import { AppSettings } from './app-settings'
-import { BuildList } from './build-list'
 import { BuildRow } from './build-row'
+import { NeedsSection } from './needs-section'
 import { RunBuild } from './run-build'
+
+const AppReleases = lazy(() =>
+  import('./app-releases').then((module) => ({ default: module.AppReleases })),
+)
+const AppSettings = lazy(() =>
+  import('./app-settings').then((module) => ({ default: module.AppSettings })),
+)
+const BuildList = lazy(() =>
+  import('./build-list').then((module) => ({ default: module.BuildList })),
+)
 
 const RECENT = 5
 
@@ -80,31 +87,13 @@ function Overview(props: {
     ),
   )
   const builds = () => answer(recent)?.builds ?? []
-  const allBuilds = () => {
-    const href = links.appBuilds(project().id)
-    return href && props.detail.build_count > RECENT
-      ? { title: 'All builds', href }
+  const allBuilds = () =>
+    props.detail.build_count > RECENT
+      ? { title: 'All builds', href: links.appBuilds(project().id) }
       : undefined
-  }
   return (
     <>
-      <Show when={needs().length > 0}>
-        <Section title="Needs you" count={needs().length}>
-          <For each={needs()} keyed={(need) => need.key}>
-            {(need) => (
-              <Row
-                state={need().is}
-                title={need().here ?? need().title}
-                meta={need().meta}
-              >
-                <Show when={need().href}>
-                  {(href) => <Button href={href()}>{need().verb}</Button>}
-                </Show>
-              </Row>
-            )}
-          </For>
-        </Section>
-      </Show>
+      <NeedsSection needs={needs()} local />
       <Show
         when={props.pipelines.length > 0}
         fallback={<Empty title="No pipelines yet" action={props.add} />}
@@ -204,7 +193,7 @@ function AppPage(props: { detail: ProjectDetailResponse }) {
     try {
       await actions.remove.mutate()
       overlays.notify(`Deleted ${project().name}`)
-      navigate(links.apps() ?? links.home())
+      navigate(links.apps())
     } catch {
       overlays.notify('Could not delete the app')
     }
@@ -265,24 +254,34 @@ function AppPage(props: { detail: ProjectDetailResponse }) {
       id: 'builds',
       title: 'Builds',
       body: () => (
-        <BuildList
-          filter={{ project_id: project().id }}
-          nothing="No builds yet"
-          app={false}
-        />
+        <Loading>
+          <BuildList
+            filter={{ project_id: project().id }}
+            nothing="No builds yet"
+            app={false}
+          />
+        </Loading>
       ),
     },
     {
       id: 'releases',
       title: 'Releases',
-      body: () => <AppReleases projectId={project().id} />,
+      body: () => (
+        <Loading>
+          <AppReleases projectId={project().id} />
+        </Loading>
+      ),
     },
     ...(owns()
       ? [
           {
             id: 'settings',
             title: 'Settings',
-            body: () => <AppSettings project={project()} />,
+            body: () => (
+              <Loading>
+                <AppSettings project={project()} />
+              </Loading>
+            ),
           },
         ]
       : []),

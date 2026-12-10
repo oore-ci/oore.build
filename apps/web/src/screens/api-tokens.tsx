@@ -9,7 +9,7 @@ import {
 import { useQuery } from '@tanstack/solid-query'
 import { createMemo, createSignal, For, Show } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped, spared } from '../data/cache'
+import { scoped, spared, when } from '../data/cache'
 import { client } from '../data/client'
 import { seesEveryApp } from '../data/permissions'
 import { refusal } from '../data/refusal'
@@ -58,20 +58,22 @@ export default function ApiTokens() {
     ),
   )
   // Only admins may list accounts, so only they offer a service account.
-  const accounts = useQuery(() => ({
-    ...spared(
-      scoped(listUsersOptions({ client: client(), query: { limit: 200 } })),
+  const accounts = useQuery(() =>
+    when(
+      spared(
+        scoped(listUsersOptions({ client: client(), query: { limit: 200 } })),
+      ),
+      admin(),
     ),
-    enabled: admin(),
-  }))
+  )
   const services = createMemo(() =>
     (answer(accounts, admin())?.users ?? []).filter(
       (user) => isService(user) && user.status !== 'disabled',
     ),
   )
-  const tokens = () => sortedTokens(listed.data?.tokens ?? [])
-  const working = () => tokens().filter(works)
-  const ended = () => tokens().filter((token) => !works(token))
+  const tokens = createMemo(() => sortedTokens(listed.data?.tokens ?? []))
+  const working = createMemo(() => tokens().filter(works))
+  const ended = createMemo(() => tokens().filter((token) => !works(token)))
 
   const [edit, setEdit] = createSignal<TokenEdit>()
   const [made, setMade] = createSignal<{ name: string; value: string }>()

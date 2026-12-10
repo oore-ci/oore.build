@@ -298,11 +298,11 @@ export const settingsHandlers = [
   demoApi.getExternalAccessOidc(async () => {
     await delay(150)
     if (!demoState.oidc.configured) {
-      return new HttpResponse(
-        JSON.stringify({
+      return HttpResponse.json(
+        {
+          error: 'No OIDC provider is configured',
           code: 'oidc_not_configured',
-          message: 'No OIDC provider is configured',
-        }),
+        },
         { status: 404 },
       )
     }
@@ -330,6 +330,7 @@ export const settingsHandlers = [
 
     demoState.oidc.configured = true
     demoState.oidc.issuer = body.issuer_url ?? demoState.oidc.issuer
+    demoState.oidc.clientId = body.client_id ?? demoState.oidc.clientId
     demoState.oidc.hasClientSecret =
       demoState.oidc.hasClientSecret || !!body.client_secret
     demoState.oidc.configuredAt = now()

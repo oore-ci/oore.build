@@ -1,20 +1,8 @@
 import type { ProjectRole } from '@oore/client/models'
 import type { DemoPersona } from './state'
-import { DEMO_PASSWORD } from './seed'
 import { DEMO_PERSONAS, demoSessionExpiresAt, demoState } from './state'
 
 export { DEMO_PERSONAS, type DemoPersona }
-
-export function authenticateDemoUser(
-  email: string,
-  password: string,
-): DemoPersona | null {
-  if (password !== DEMO_PASSWORD) return null
-  const normalizedEmail = email.trim().toLowerCase()
-  return (
-    DEMO_PERSONAS.find((persona) => persona.email === normalizedEmail) ?? null
-  )
-}
 
 export function getDemoPersonaByToken(
   token?: string | null,

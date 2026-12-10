@@ -25,9 +25,9 @@ import {
   setDemoSharedKeyUsage,
 } from './store-credentials'
 import { demoAppHasAppStoreKey } from './stores'
+import { deleteBuildsFor, pipelineProjectId } from './helpers'
 import type { JsonObject } from '../json'
 import type {
-  AppStorePublishConfig,
   BuildPlatform,
   CreatePipelineRequest,
   ExportPipelineYamlRequest,
@@ -163,13 +163,6 @@ interface IosDeviceFixtures {
   [pipelineId: string]: Array<JsonObject> | undefined
 }
 
-function pipelineProjectId(pipelineId: string): string | null {
-  return (
-    demoState.pipelines.find((pipeline) => pipeline.id === pipelineId)
-      ?.project_id ?? null
-  )
-}
-
 function requirePipelinePermission(
   request: Request,
   pipelineId: string,
@@ -243,35 +236,9 @@ const iosSigningByPipeline: IosSigningFixtures = {
   },
 }
 
-const demoAppStoreConfigs = new Map<
-  string,
-  { config: AppStorePublishConfig; updated_at: number }
->([
-  [
-    PIPELINE_IDS.paymentsAll,
-    {
-      config: {
-        enabled: true,
-        destination: 'testflight',
-        testflight_groups: ['Internal QA', 'Payments beta'],
-        release_notes: [
-          {
-            locale: 'en-US',
-            whats_new: 'Checks the new card entry flow and saved cards.',
-          },
-        ],
-        uses_non_exempt_encryption: false,
-        submit_for_review: false,
-        phased_release: false,
-      },
-      updated_at: ago(86400 * 2),
-    },
-  ],
-])
-
 /** Whether the pipeline uploads to App Store Connect. */
 export function demoAppStorePublishEnabled(pipelineId: string): boolean {
-  return demoAppStoreConfigs.get(pipelineId)?.config.enabled === true
+  return demoState.appStoreConfigs.get(pipelineId)?.config.enabled === true
 }
 
 const appStoreConfigSchema = z.object({
@@ -353,7 +320,7 @@ function iosSigningResponse(data: JsonObject) {
 
 function appStoreResponse(pipelineId: string) {
   const signing = storedIosSigning(pipelineId)
-  const saved = demoAppStoreConfigs.get(pipelineId)
+  const saved = demoState.appStoreConfigs.get(pipelineId)
   return {
     pipeline_id: pipelineId,
     config: saved?.config ?? {
@@ -657,22 +624,10 @@ export const pipelineHandlers = [
     )
     if (forbidden) return forbidden
     const pipelineId = String(params.pipeline_id)
-    const buildIds = new Set(
-      demoState.builds
-        .filter((build) => build.pipeline_id === pipelineId)
-        .map((build) => build.id),
-    )
     demoState.pipelines = demoState.pipelines.filter(
       (pipeline) => pipeline.id !== pipelineId,
     )
-    demoState.builds = demoState.builds.filter(
-      (build) => build.pipeline_id !== pipelineId,
-    )
-    for (const buildId of buildIds) {
-      delete demoState.buildEvents[buildId]
-      delete demoState.buildLogs[buildId]
-      delete demoState.artifacts[buildId]
-    }
+    deleteBuildsFor((build) => build.pipeline_id === pipelineId)
     delete demoState.androidSigning[pipelineId]
     delete demoState.iosSigning[pipelineId]
     delete demoState.iosDevices[pipelineId]
@@ -935,7 +890,7 @@ export const pipelineHandlers = [
         "Connect App Store Connect in the app's Stores, or add an API key in iOS signing, before publishing",
       )
     }
-    demoAppStoreConfigs.set(id, {
+    demoState.appStoreConfigs.set(id, {
       config: parsed.data,
       updated_at: ago(0),
     })

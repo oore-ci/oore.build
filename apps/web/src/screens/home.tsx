@@ -1,5 +1,5 @@
 // Home: what needs you, what is moving, and how every app is doing.
-import { createSignal, For, lazy, Show } from 'solid-js'
+import { createMemo, createSignal, For, lazy, Show } from 'solid-js'
 import {
   buildState,
   buildTitle,
@@ -15,9 +15,10 @@ import { answer } from '../data/answer'
 import { appLines } from '../data/apps'
 import { useAddsFromFolder } from '../data/use-add-app'
 import { homeQueries, useNeeds } from '../data/use-needs'
-import { Button, Empty, Page, Row, Section, type Act } from '../kit'
+import { Empty, Page, Row, Section, type Act } from '../kit'
 import { AddApp } from './add-app'
 import { AppTable } from './app-table'
+import { NeedsSection } from './needs-section'
 
 /** Home shows the apps built last; the Apps screen lists every one. */
 const HOME_APPS = 8
@@ -34,24 +35,20 @@ export default function Home() {
 }
 
 function TeamHome() {
-  const needs = useNeeds()
-  const { builds, insights, projects, runners, seesRunners } = homeQueries()
+  const home = homeQueries()
+  const needs = useNeeds(home)
+  const { builds, insights, projects, runners, seesRunners } = home
 
-  const moving = () => inProgress(builds.data?.builds ?? [])
-  const apps = () =>
+  const moving = createMemo(() => inProgress(builds.data?.builds ?? []))
+  const apps = createMemo(() =>
     appLines(
       projects.data?.projects ?? [],
       answer(insights)?.projects ?? [],
       builds.data?.builds ?? [],
-    ).slice(0, HOME_APPS)
-  const allBuilds = () => {
-    const href = links.builds()
-    return href ? { title: 'All builds', href } : undefined
-  }
-  const allApps = () => {
-    const href = links.apps()
-    return href ? { title: 'All apps', href } : undefined
-  }
+    ).slice(0, HOME_APPS),
+  )
+  const allBuilds = { title: 'All builds', href: links.builds() }
+  const allApps = { title: 'All apps', href: links.apps() }
   // A new Oore has no apps: the first one is added from here.
   const [adding, setAdding] = createSignal(false)
   const folder = useAddsFromFolder()
@@ -70,21 +67,9 @@ function TeamHome() {
       title="Home"
       meta={workload(answer(insights)?.queue, answer(runners, seesRunners()))}
     >
-      <Show when={needs().length > 0}>
-        <Section title="Needs you" count={needs().length}>
-          <For each={needs()} keyed={(need) => need.key}>
-            {(need) => (
-              <Row state={need().is} title={need().title} meta={need().meta}>
-                <Show when={need().href}>
-                  {(href) => <Button href={href()}>{need().verb}</Button>}
-                </Show>
-              </Row>
-            )}
-          </For>
-        </Section>
-      </Show>
+      <NeedsSection needs={needs()} />
       <Show when={moving().length > 0}>
-        <Section title="In progress" all={allBuilds()}>
+        <Section title="In progress" all={allBuilds}>
           <For each={moving()} keyed={(build) => build.id}>
             {(build) => (
               <Row
@@ -110,7 +95,7 @@ function TeamHome() {
         when={apps().length > 0}
         fallback={<Empty title="No apps yet" action={firstApp()} />}
       >
-        <Section title="Apps" count={projects.data?.total} all={allApps()}>
+        <Section title="Apps" count={projects.data?.total} all={allApps}>
           <AppTable apps={apps()} />
         </Section>
       </Show>

@@ -15,9 +15,9 @@ import { leaveSession, startSession, type SignedIn } from './session-edit'
 import { callbackCheck, safeRedirect, type Way } from './sign-in'
 
 // The React app keeps the round trip under the same names.
-const STATE = 'oore_oidc_state'
-const FLOW = 'oore_oidc_flow'
-const INSTANCE = 'oore_oidc_instance'
+export const OIDC_STATE_KEY = 'oore_oidc_state'
+export const OIDC_FLOW_KEY = 'oore_oidc_flow'
+export const OIDC_INSTANCE_KEY = 'oore_oidc_instance'
 const BACK = 'oore_auth_redirect'
 
 const SETUP = new Set(['Setup'])
@@ -57,9 +57,9 @@ export async function signIn(
     client: client(),
     query: { redirect_uri: `${location.origin}/auth/callback` },
   })
-  sessionStorage.setItem(STATE, started.state)
-  sessionStorage.setItem(INSTANCE, session().instance.id)
-  sessionStorage.setItem(FLOW, 'auth')
+  sessionStorage.setItem(OIDC_STATE_KEY, started.state)
+  sessionStorage.setItem(OIDC_INSTANCE_KEY, session().instance.id)
+  sessionStorage.setItem(OIDC_FLOW_KEY, 'auth')
   if (given.back) sessionStorage.setItem(BACK, given.back)
   else sessionStorage.removeItem(BACK)
   location.assign(started.authorization_url)
@@ -73,11 +73,11 @@ export async function signIn(
 export async function finishSignIn(search: string): Promise<string> {
   const checked = callbackCheck(
     new URLSearchParams(search),
-    sessionStorage.getItem(STATE),
+    sessionStorage.getItem(OIDC_STATE_KEY),
   )
-  const flow = sessionStorage.getItem(FLOW)
+  const flow = sessionStorage.getItem(OIDC_FLOW_KEY)
   const back = sessionStorage.getItem(BACK)
-  for (const key of [STATE, FLOW, INSTANCE, BACK])
+  for (const key of [OIDC_STATE_KEY, OIDC_FLOW_KEY, OIDC_INSTANCE_KEY, BACK])
     sessionStorage.removeItem(key)
   if ('refused' in checked) throw new Error(checked.refused)
   if (flow === 'setup_owner') {
@@ -92,7 +92,7 @@ export async function finishSignIn(search: string): Promise<string> {
 
 /** The round trip under way proves the owner during first setup. */
 export function returningToSetup(): boolean {
-  return sessionStorage.getItem(FLOW) === 'setup_owner'
+  return sessionStorage.getItem(OIDC_FLOW_KEY) === 'setup_owner'
 }
 
 /** Signs out here even when the daemon cannot be told. */

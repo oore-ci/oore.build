@@ -11,7 +11,7 @@ import { useNavigate } from '@solidjs/router'
 import { useMutation, useQuery } from '@tanstack/solid-query'
 import { createMemo, createSignal, Show } from 'solid-js'
 import { offers, pipelineRequest, TYPED } from '../data/add-pipeline'
-import { scoped, spared } from '../data/cache'
+import { scoped, spared, when } from '../data/cache'
 import { client } from '../data/client'
 import { links } from '../data/links'
 import { refresh } from '../data/refresh'
@@ -30,20 +30,24 @@ export function AddPipeline(props: {
   const navigate = useNavigate()
   const overlays = useOverlays()
   const path = () => ({ project_id: props.project.id })
-  const listed = useQuery(() => {
-    const options = spared(
-      scoped(
-        listRepositoryConfigFilesOptions({ client: client(), path: path() }),
+  const listed = useQuery(() =>
+    when(
+      spared(
+        scoped(
+          listRepositoryConfigFilesOptions({ client: client(), path: path() }),
+        ),
       ),
-    )
-    return { ...options, enabled: options.enabled && props.open }
-  })
-  const detected = useQuery(() => {
-    const options = spared(
-      scoped(detectProjectAppOptions({ client: client(), path: path() })),
-    )
-    return { ...options, enabled: options.enabled && props.open }
-  })
+      props.open,
+    ),
+  )
+  const detected = useQuery(() =>
+    when(
+      spared(
+        scoped(detectProjectAppOptions({ client: client(), path: path() })),
+      ),
+      props.open,
+    ),
+  )
   /** Both answers are in, so the choice does not change under the person. */
   const read = () => listed.isSuccess && detected.isSuccess
   const found = createMemo(() =>
@@ -95,7 +99,7 @@ export function AddPipeline(props: {
       // The sheet stays open and says so.
       return
     }
-    const made = links.pipeline(props.project.id, pipelineId) ?? links.home()
+    const made = links.pipeline(props.project.id, pipelineId)
     props.onClose()
     if (!runsNow) return navigate(made)
     try {
@@ -104,7 +108,7 @@ export function AddPipeline(props: {
         pipelineId,
         branch: '',
       })
-      navigate(links.build(started.build.id) ?? made)
+      navigate(links.build(started.build.id))
     } catch (cause) {
       navigate(made)
       overlays.notify(refusal(cause, 'Could not start the build'))

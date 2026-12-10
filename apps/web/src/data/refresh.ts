@@ -1,5 +1,6 @@
 // After something changes on the daemon, the answers that depend on it are
 // asked for again. Tags are the ones the generated query keys carry.
+import { useMutation } from '@tanstack/solid-query'
 import { cache } from './cache'
 import { queryAsks, queryHasTag } from './live-events'
 
@@ -19,4 +20,34 @@ export function refreshAsked(...operations: Array<string>): void {
   void cache.invalidateQueries({
     predicate: (query) => queryAsks(query, stale),
   })
+}
+
+export function mutateAction<Sent, Made>(
+  send: (sent: Sent) => Promise<Made>,
+  ...stale: Array<string>
+) {
+  return useMutation(() => ({
+    mutationFn: send,
+    onSuccess: () => refresh(...stale),
+  }))
+}
+
+export function mutateActionSettled<Sent, Made>(
+  send: (sent: Sent) => Promise<Made>,
+  ...stale: Array<string>
+) {
+  return useMutation(() => ({
+    mutationFn: send,
+    onSettled: () => refresh(...stale),
+  }))
+}
+
+export function mutateActionAsked<Sent, Made>(
+  send: (sent: Sent) => Promise<Made>,
+  ...operations: Array<string>
+) {
+  return useMutation(() => ({
+    mutationFn: send,
+    onSuccess: () => refreshAsked(...operations),
+  }))
 }

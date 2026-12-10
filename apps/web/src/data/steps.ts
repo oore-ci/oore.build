@@ -294,17 +294,18 @@ export function logLines(step: StepLog): Array<LogLine> {
  */
 export function failureLine(step: StepLog): string | undefined {
   if (!failed(step)) return undefined
-  const said = step.lines.filter((chunk) => chunk.content.trim())
+  const textOf = (chunk: BuildLogChunk) => chunk.content.replace(ANSI, '')
+  const said = step.lines.filter((chunk) => textOf(chunk).trim())
   // A device step ends with the runner removing its simulator or emulator,
   // which never explains the failure.
   const explaining = said.filter(
-    (chunk) => !chunk.content.startsWith('[oore-device]'),
+    (chunk) => !textOf(chunk).startsWith('[oore-device]'),
   )
   const chunk =
-    said.findLast((candidate) => isErrorLine(candidate.content)) ??
+    said.findLast((candidate) => isErrorLine(textOf(candidate))) ??
     explaining.at(-1) ??
     said.at(-1)
-  return chunk?.content.replace(ANSI, '').replace(OORE_PREFIX, '').trim()
+  return chunk ? textOf(chunk).replace(OORE_PREFIX, '').trim() : undefined
 }
 
 /** The whole log as a file: every line, markers left out. */

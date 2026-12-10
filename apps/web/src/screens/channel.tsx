@@ -99,7 +99,7 @@ function ChannelPage(props: { channel: NotificationChannel }) {
     if (!yes) return
     try {
       await actions.remove.mutate(channel().id)
-      navigate(links.channels() ?? links.home())
+      navigate(links.channels())
     } catch (cause) {
       overlays.notify(refusal(cause, 'Could not delete the channel'))
     }
@@ -136,26 +136,28 @@ function ChannelPage(props: { channel: NotificationChannel }) {
       <Show when={deliveries().length > 0}>
         <Section title="Deliveries" count={deliveries().length}>
           <For each={deliveries()} keyed={(delivery) => delivery.id}>
-            {(delivery) => (
-              <Row
-                state={deliveryState(delivery())}
-                title={eventTitle(delivery().event_type)}
-                meta={
-                  delivery().last_error ? (
-                    <Bad>{delivery().last_error}</Bad>
-                  ) : undefined
-                }
-                href={
-                  delivery().build_id
-                    ? links.build(delivery().build_id ?? '')
-                    : delivery().release_id
-                      ? links.release(delivery().release_id ?? '')
-                      : undefined
-                }
-              >
-                {deliveryLine(delivery(), nowSeconds())}
-              </Row>
-            )}
+            {(delivery) => {
+              const href = () => {
+                const buildId = delivery().build_id
+                if (buildId) return links.build(buildId)
+                const releaseId = delivery().release_id
+                return releaseId ? links.release(releaseId) : undefined
+              }
+              return (
+                <Row
+                  state={deliveryState(delivery())}
+                  title={eventTitle(delivery().event_type)}
+                  meta={
+                    delivery().last_error ? (
+                      <Bad>{delivery().last_error}</Bad>
+                    ) : undefined
+                  }
+                  href={href()}
+                >
+                  {deliveryLine(delivery(), nowSeconds())}
+                </Row>
+              )
+            }}
           </For>
         </Section>
       </Show>

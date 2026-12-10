@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'bun:test'
 
-import { failureLine, logLines, readLog, stepTitle, timeline } from './steps'
+import {
+  failureLine,
+  logLines,
+  logText,
+  readLog,
+  stepTitle,
+  timeline,
+} from './steps'
 
 const marker = (event, name, more) =>
   `[oore-step] ${JSON.stringify({ event, name, ...more })}`
@@ -116,4 +123,39 @@ test('errors are marked only in a step that failed, and colour codes go', () => 
     ['cmd', undefined, undefined, 'dim'],
   )
   assert.equal(failureLine(passed), undefined)
+})
+
+test('combined SGR, non-error colour, and CSI control sequences strip cleanly', () => {
+  const output = lines(
+    marker('start', 'build-1'),
+    '\u001b[1;2mDownloading dependencies\u001b[0m',
+    '\u001b[?25l\u001b[2KCompiling sources',
+    '\u001b[32mPASS unit suite\u001b[0m',
+    '\u001b[1;31mCompiler exited with code 1\u001b[0m',
+    'error: build failed',
+    marker('end', 'build-1', { status: 'failed' }),
+  )
+  const [step] = readLog(output, []).steps
+
+  assert.deepEqual(
+    logLines(step).map((line) => [line.n, line.kind, line.text]),
+    [
+      [1, 'dim', 'Downloading dependencies'],
+      [2, undefined, 'Compiling sources'],
+      [3, undefined, 'PASS unit suite'],
+      [4, 'err', 'Compiler exited with code 1'],
+      [5, 'err', 'error: build failed'],
+    ],
+  )
+  assert.equal(failureLine(step), 'error: build failed')
+  assert.equal(
+    logText(output),
+    [
+      'Downloading dependencies',
+      'Compiling sources',
+      'PASS unit suite',
+      'Compiler exited with code 1',
+      'error: build failed',
+    ].join('\n'),
+  )
 })

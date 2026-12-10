@@ -9,7 +9,7 @@ import {
   getRetentionPolicyOptions,
 } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
-import { createSignal, Show } from 'solid-js'
+import { createMemo, createSignal, Show } from 'solid-js'
 import { answer } from '../data/answer'
 import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
@@ -38,7 +38,7 @@ function StoragePage(props: {
   const cleaned = useQuery(() =>
     spared(scoped(getRetentionLastCleanupOptions({ client: client() }))),
   )
-  const before = () => storageEdit(props.settings, props.policy)
+  const before = createMemo(() => storageEdit(props.settings, props.policy))
   const [typed, setTyped] = createSignal<StorageEdit>()
   const now = () => typed() ?? before()
   const set = <Key extends keyof StorageEdit>(key: Key) => {

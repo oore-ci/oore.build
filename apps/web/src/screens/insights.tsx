@@ -14,9 +14,9 @@ import {
 } from '@oore/client/solid-query'
 import { useSearchParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
-import { For, latest, Show } from 'solid-js'
+import { createMemo, For, latest, Show } from 'solid-js'
 import { buildState } from '../data/builds'
-import { scoped } from '../data/cache'
+import { scoped, when } from '../data/cache'
 import { client } from '../data/client'
 import {
   busiest,
@@ -151,16 +151,12 @@ function Trends(props: { trends: BuildTrendsResponse }) {
   )
 }
 
-function measuredState(app: StoreAppVitals) {
-  if (vitalsTrouble(app)) return 'bad'
-  return vitalsLine(app) ? 'ok' : 'none'
-}
-
 function Stores(props: { vitals: StoreVitalsResponse }) {
-  const issues = () =>
+  const issues = createMemo(() =>
     props.vitals.apps
       .flatMap((app) => app.issues.map((issue) => ({ app, issue })))
-      .toSorted((one, other) => other.issue.users - one.issue.users)
+      .toSorted((one, other) => other.issue.users - one.issue.users),
+  )
   return (
     <Show
       when={props.vitals.apps.length > 0}
@@ -171,24 +167,40 @@ function Stores(props: { vitals: StoreVitalsResponse }) {
           each={props.vitals.apps}
           keyed={(app) => `${app.project_id} ${app.store}`}
         >
-          {(app) => (
-            <Row
-              state={measuredState(app())}
-              title={app().project_name}
-              meta={[
-                storeName(app()),
-                vitalsLine(app()) ??
-                  (app().error ? undefined : 'Nothing measured yet'),
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-              href={links.appReleases(app().project_id)}
-            >
-              <Show when={vitalsTrouble(app())}>
-                {(trouble) => <Bad>{trouble()}</Bad>}
-              </Show>
-            </Row>
-          )}
+          {(app) => {
+            const summary = createMemo(() => {
+              const current: StoreAppVitals = app()
+              const line = vitalsLine(current)
+              const trouble = vitalsTrouble(current)
+              const state: 'bad' | 'ok' | 'none' = trouble
+                ? 'bad'
+                : line
+                  ? 'ok'
+                  : 'none'
+              return {
+                state,
+                meta: [
+                  storeName(current),
+                  line ?? (current.error ? undefined : 'Nothing measured yet'),
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+                trouble,
+              }
+            })
+            return (
+              <Row
+                state={summary().state}
+                title={app().project_name}
+                meta={summary().meta}
+                href={links.appReleases(app().project_id)}
+              >
+                <Show when={summary().trouble}>
+                  {(trouble) => <Bad>{trouble()}</Bad>}
+                </Show>
+              </Row>
+            )
+          }}
         </For>
       </Section>
       <Show when={issues().length > 0}>
@@ -232,12 +244,18 @@ export default function Insights() {
     ),
   )
   const trends = useQuery(() =>
-    scoped(
-      getBuildTrendsOptions({ client: client(), query: { days: days() } }),
+    when(
+      scoped(
+        getBuildTrendsOptions({ client: client(), query: { days: days() } }),
+      ),
+      tab() === 'trends',
     ),
   )
   const vitals = useQuery(() =>
-    scoped(getStoreVitalsOptions({ client: client() })),
+    when(
+      scoped(getStoreVitalsOptions({ client: client() })),
+      tab() === 'stores',
+    ),
   )
   const menu = (): Array<MenuItem> =>
     PERIODS.filter((period) => period !== days()).map((period) => ({

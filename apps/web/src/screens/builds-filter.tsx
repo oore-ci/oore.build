@@ -19,7 +19,7 @@ import {
   personChoices,
   type BuildsAsked,
 } from '../data/build-filter'
-import { scoped, spared } from '../data/cache'
+import { scoped, spared, when } from '../data/cache'
 import { client } from '../data/client'
 import { Field, Sheet, type Act, type MenuItem } from '../kit'
 
@@ -28,6 +28,7 @@ const MOST_PEOPLE = 100
 
 export function useBuildsFilter() {
   const [search, setSearch] = useSearchParams()
+  const [edit, setEdit] = createSignal<BuildsAsked>()
   const listed = useQuery(() =>
     spared(
       scoped(
@@ -38,13 +39,16 @@ export function useBuildsFilter() {
   const apps = () =>
     (listed.isSuccess ? listed.data : undefined)?.projects ?? []
   const started = useQuery(() =>
-    spared(
-      scoped(
-        listBuildActorsOptions({
-          client: client(),
-          query: { limit: MOST_PEOPLE },
-        }),
+    when(
+      spared(
+        scoped(
+          listBuildActorsOptions({
+            client: client(),
+            query: { limit: MOST_PEOPLE },
+          }),
+        ),
       ),
+      edit() !== undefined,
     ),
   )
   // The selects keep their lists while the other fields are typed in.
@@ -56,7 +60,6 @@ export function useBuildsFilter() {
     ),
   )
   const asked = () => askedFrom(search)
-  const [edit, setEdit] = createSignal<BuildsAsked>()
   const set = (part: Partial<BuildsAsked>) =>
     setEdit((now) => (now ? { ...now, ...part } : now))
   const apply = () => {

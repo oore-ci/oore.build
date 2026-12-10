@@ -1,9 +1,13 @@
 // Kit: Page. A title, at most one primary action, and sections of rows.
 import type { JSX } from '@solidjs/web'
-import { For, Show } from 'solid-js'
+import { For, lazy, Loading, Show } from 'solid-js'
 import { ActButton, Button, type Act } from './button'
-import { Menu, type MenuItem } from './menu'
+import type { MenuItem } from './menu'
 import { State, type StateName } from './state'
+
+const LazyMenu = lazy(() =>
+  import('./menu').then((module) => ({ default: module.Menu })),
+)
 
 export interface Crumb {
   title: string
@@ -70,7 +74,9 @@ export function Page(props: {
         </div>
         <div class="acts">
           <Show when={props.menu?.length}>
-            <Menu items={props.menu ?? []} />
+            <Loading>
+              <LazyMenu items={props.menu ?? []} />
+            </Loading>
           </Show>
           <Show when={props.action}>
             {(action) => <ActButton primary={!action().plain} act={action()} />}
