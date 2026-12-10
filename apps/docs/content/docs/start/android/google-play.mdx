@@ -42,11 +42,11 @@ Google can take a few minutes to accept a newly invited service account.
 
 ## 3. Store the key in Oore
 
-1. In Oore, open **Settings > Secrets and credentials**.
-2. Under **Google Play service account**, select **Add service account**.
-3. Keep the name `PLAY_SERVICE_ACCOUNT`. Select **Load from file** and choose
-   the JSON key file.
-4. Select **Add secret**.
+1. In Oore, open **Settings > Secrets and keys**.
+2. Under **Store keys**, select **Add key**.
+3. For **Store**, choose **Google Play**. In **Service account**, choose the
+   JSON key file.
+4. Select **Save**.
 
 Oore stores the key as an encrypted instance secret named
 `PLAY_SERVICE_ACCOUNT`. Nobody can read it back, and builds see it only as
@@ -54,24 +54,24 @@ Oore stores the key as an encrypted instance secret named
 
 ## 4. Turn on publishing
 
-1. Open the `Release Android` pipeline and its **Publishing** row.
-2. Under **Google Play**, turn on
-   **Upload to Google Play after each successful build**.
-3. For **Service account key**, choose `PLAY_SERVICE_ACCOUNT`.
-4. For **Track**, choose **Internal testing**.
-5. Under **Advanced**, enter the application ID in **Expected package**, such
-   as `com.example.app`.
-6. Select **Test credentials**. Oore shows **Google Play accepted the key**.
-7. Select **Turn on Google Play publishing**.
+1. Open the app's **Settings** tab. In the **Google Play** row, select
+   **Connect**. For **Service account secret**, choose `PLAY_SERVICE_ACCOUNT`.
+   In **Package**, enter the application ID, such as `com.example.app`.
+   Select **Save**. Oore checks the key with Google Play, and the row turns
+   red with Google's reason if it is refused.
+2. Open the `Release Android` pipeline. In its **Google Play** row, select
+   **Change**.
+3. Turn on **Publish**.
+4. In **Track**, enter `internal`, the name the Play API gives internal
+   testing.
+5. Leave **Roll out to** at 100%, then select **Save**.
 
-The readiness list at the top of the section now shows every item as ready:
-release signing, the service account key, Google Play access, and the App
-Bundle build.
+The pipeline's **Google Play** row now reads **internal track**.
 
 ## 5. Run a release build
 
-Select **Run build**, keep the `Release Android` pipeline and branch, and
-select **Run build** again.
+On the pipeline's page, select **Run build**, keep the branch, and select
+**Run build** again.
 
 After the build, sign, and artifact steps, the runner adds an **Upload to Google Play** step (`publish-play`). It checks that the new version code is higher than every version on the
 track, uploads the bundle, and rolls it out to internal testing.
@@ -86,21 +86,24 @@ track, uploads the bundle, and rolls it out to internal testing.
 
 ## Troubleshooting
 
-**Test credentials fails**
+**The app's Google Play row is red**
 
-The message gives Google's reason. Most often the service account is not
+The row gives Google's reason. Most often the service account is not
 invited for this app in Play Console, the invitation is still being
 processed, or the API is turned off in the Google Cloud project.
 
 **The Google Play upload fails because the version code is not higher**
 
 The message names both numbers. If the app already had releases before Oore,
-open the pipeline's **Build** row and set **Build number offset** above the
-highest version code on Google Play. Then run a new build.
+raise the number after `+` in `pubspec.yaml`'s `version` above the highest
+version code on Google Play, or set a build number offset in the pipeline
+file as in [Version codes](/reference/config/oore-yaml#version-codes). Then
+run a new build.
 
 **The Google Play upload fails after you fixed the cause**
 
-Select **Retry Google Play upload** on the failed build. Oore uploads the
+Open the failed build's menu and select **Retry Google Play upload**. Oore
+uploads the
 stored bundle again without rebuilding. See
 [Retry a store upload](/build/run/retry-step).
 

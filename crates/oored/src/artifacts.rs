@@ -23,7 +23,7 @@ use crate::retention::load_effective_policy;
 use crate::runners::RunnerAuth;
 use crate::storage::LocalUploadOutcome;
 use crate::store::write_audit_log;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, log_api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -140,14 +140,7 @@ pub async fn create_artifact(
         .bind(&job_id)
         .fetch_optional(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to fetch build");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch build",
-            )
-        })?
+        .map_err(map_store_error("Failed to fetch build"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
 
     let build_runner_id: Option<String> = build_row.get("runner_id");
@@ -179,14 +172,7 @@ pub async fn create_artifact(
         .bind(checksum_value)
         .fetch_optional(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to check duplicate artifact checksum");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to create artifact",
-            )
-        })?
+        .map_err(map_store_error("Failed to create artifact"))?
     {
         let artifact = row_to_artifact(&existing_row);
         info!(
@@ -215,14 +201,11 @@ pub async fn create_artifact(
         storage
             .generate_upload_url(&file_path, UPLOAD_URL_TTL_SECS)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to generate upload URL");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "storage_error",
-                    "Failed to generate upload URL",
-                )
-            })?
+            .map_err(log_api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "storage_error",
+                "Failed to generate upload URL",
+            ))?
             .unwrap_or_default()
     };
 
@@ -265,14 +248,7 @@ pub async fn create_artifact(
             .bind(checksum_value)
             .fetch_optional(&pool)
             .await
-            .map_err(|lookup_err| {
-                error!(error = %lookup_err, "failed to fetch deduplicated artifact");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to create artifact",
-                )
-            })?
+            .map_err(map_store_error("Failed to create artifact"))?
         {
             let artifact = row_to_artifact(&existing_row);
             info!(
@@ -468,14 +444,7 @@ pub async fn list_artifacts(
         .bind(&build_id)
         .fetch_optional(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load build for artifact listing");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to list artifacts",
-            )
-        })?
+        .map_err(map_store_error("Failed to list artifacts"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
     require_project_artifact_read(&pool, &auth, &project_id).await?;
 
@@ -483,14 +452,7 @@ pub async fn list_artifacts(
         .bind(&build_id)
         .fetch_all(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to list artifacts");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to list artifacts",
-            )
-        })?;
+        .map_err(map_store_error("Failed to list artifacts"))?;
 
     let artifacts = rows.iter().map(row_to_artifact).collect();
 
@@ -529,14 +491,7 @@ pub async fn list_project_artifacts(
     .bind(limit)
     .fetch_all(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to list project artifacts");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to list project artifacts",
-        )
-    })?;
+    .map_err(map_store_error("Failed to list project artifacts"))?;
 
     let artifacts = rows.iter().map(row_to_artifact).collect();
     Ok(Json(ListArtifactsResponse { artifacts }))
@@ -597,14 +552,11 @@ pub async fn list_build_artifacts(
     }
     query.push(" ORDER BY a.created_at DESC");
 
-    let rows = query.build().fetch_all(&pool).await.map_err(|e| {
-        error!(error = %e, "failed to list artifacts for build batch");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to list artifacts",
-        )
-    })?;
+    let rows = query
+        .build()
+        .fetch_all(&pool)
+        .await
+        .map_err(map_store_error("Failed to list artifacts"))?;
 
     let artifacts = rows.iter().map(row_to_artifact).collect();
     Ok(Json(ListArtifactsResponse { artifacts }))
@@ -628,14 +580,7 @@ pub async fn generate_download_link(
     .bind(&artifact_id)
     .fetch_optional(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to fetch artifact");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to fetch artifact",
-        )
-    })?
+    .map_err(map_store_error("Failed to fetch artifact"))?
     .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Artifact not found"))?;
 
     let project_id: String = row.get("project_id");
@@ -660,14 +605,11 @@ pub async fn generate_download_link(
         storage
             .generate_download_url(&file_path, DOWNLOAD_URL_TTL_SECS)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to generate download URL");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "storage_error",
-                    "Failed to generate download URL",
-                )
-            })?
+            .map_err(log_api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "storage_error",
+                "Failed to generate download URL",
+            ))?
             .ok_or_else(|| {
                 api_err(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -733,14 +675,11 @@ pub async fn upload_local_artifact(
     let outcome = client
         .handle_upload(&token, request.into_body(), MAX_LOCAL_UPLOAD_BYTES)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed local artifact upload");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "storage_error",
-                "Failed to store artifact",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "storage_error",
+            "Failed to store artifact",
+        ))?;
 
     match outcome {
         LocalUploadOutcome::Stored => Ok(StatusCode::OK),
@@ -769,14 +708,11 @@ pub async fn download_local_artifact(
         storage.local_client()
     };
     let payload = match client {
-        Some(client) => client.handle_download(&token).await.map_err(|e| {
-            error!(error = %e, "failed local artifact download");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "storage_error",
-                "Failed to load artifact",
-            )
-        })?,
+        Some(client) => client.handle_download(&token).await.map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "storage_error",
+            "Failed to load artifact",
+        ))?,
         None => None,
     };
 

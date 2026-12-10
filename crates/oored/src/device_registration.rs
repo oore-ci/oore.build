@@ -20,11 +20,10 @@ use uuid::Uuid;
 
 use crate::AppState;
 use crate::extractors::AuthUser;
-use crate::personal::html_escape;
 use crate::project_rbac::{ProjectPermission, require_pipeline_project_permission};
 use crate::store::write_audit_log;
 use crate::token::{generate_token, hash_token};
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, html_escape, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -33,7 +32,7 @@ const MAX_DEVICE_NAME: usize = 50;
 /// Profile service callbacks are small signed plists.
 pub const MAX_CALLBACK_BYTES: usize = 64 * 1024;
 
-use crate::util::map_store_error as store_error;
+use map_store_error as store_error;
 
 fn parse_state(value: &str) -> DeviceRegistrationState {
     match value {

@@ -20,7 +20,7 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::{error_page, require_remote_mode, row_to_installation};
+use super::{error_page, require_remote_mode, row_to_installation, validate_redirect_origin};
 use crate::AppState;
 use crate::crypto;
 use crate::extractors::AuthUser;
@@ -29,7 +29,7 @@ use crate::rbac::check_permission;
 use crate::runners::RunnerAuth;
 use crate::store::write_audit_log;
 use crate::token::{generate_token, hash_token};
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, log_api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -503,14 +503,7 @@ async fn access_token(
     .bind(integration_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to fetch GitLab access token");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to fetch source credentials",
-        )
-    })?;
+    .map_err(map_store_error("Failed to fetch source credentials"))?;
     let row = row.ok_or_else(|| {
         api_err(
             StatusCode::NOT_FOUND,
@@ -545,14 +538,7 @@ async fn access_token(
     .bind(integration_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to fetch GitLab access token");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to fetch source credentials",
-        )
-    })?;
+    .map_err(map_store_error("Failed to fetch source credentials"))?;
     let encrypted = encrypted.ok_or_else(|| {
         api_err(
             StatusCode::CONFLICT,
@@ -560,14 +546,11 @@ async fn access_token(
             "GitLab access token is missing; reconnect or re-authorize the source",
         )
     })?;
-    crypto::decrypt(&encrypted, encryption_key).map_err(|e| {
-        error!(error = %e, "failed to decrypt GitLab access token");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "encryption_error",
-            "Failed to decrypt source credentials",
-        )
-    })
+    crypto::decrypt(&encrypted, encryption_key).map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "encryption_error",
+        "Failed to decrypt source credentials",
+    ))
 }
 
 #[derive(Deserialize)]
@@ -727,14 +710,11 @@ pub(crate) async fn fetch_repository_avatar(
     };
 
     let token = access_token(pool, encryption_key, integration_id).await?;
-    let client = build_http_client().map_err(|e| {
-        error!(error = %e, "failed to build GitLab avatar client");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "http_client_error",
-            "Failed to create GitLab client",
-        )
-    })?;
+    let client = build_http_client().map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "http_client_error",
+        "Failed to create GitLab client",
+    ))?;
     let mut request = client
         .get(avatar_api_url)
         .header("User-Agent", "oore-ci")
@@ -745,14 +725,11 @@ pub(crate) async fn fetch_repository_avatar(
         request.header("PRIVATE-TOKEN", token)
     };
 
-    let mut response = request.send().await.map_err(|e| {
-        error!(error = %e, "failed to fetch GitLab repository avatar");
-        api_err(
-            StatusCode::BAD_GATEWAY,
-            "gitlab_avatar_unavailable",
-            "Failed to fetch the GitLab repository avatar",
-        )
-    })?;
+    let mut response = request.send().await.map_err(log_api_err(
+        StatusCode::BAD_GATEWAY,
+        "gitlab_avatar_unavailable",
+        "Failed to fetch the GitLab repository avatar",
+    ))?;
     classify_authenticated_gitlab_response(pool, integration_id, auth_mode, response.status())
         .await
         .map_err(|error| {
@@ -791,14 +768,11 @@ pub(crate) async fn fetch_repository_avatar(
         .map(str::to_string);
 
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|e| {
-        error!(error = %e, "failed to read GitLab repository avatar");
-        api_err(
-            StatusCode::BAD_GATEWAY,
-            "gitlab_avatar_unavailable",
-            "Failed to fetch the GitLab repository avatar",
-        )
-    })? {
+    while let Some(chunk) = response.chunk().await.map_err(log_api_err(
+        StatusCode::BAD_GATEWAY,
+        "gitlab_avatar_unavailable",
+        "Failed to fetch the GitLab repository avatar",
+    ))? {
         if body.len() + chunk.len() > MAX_AVATAR_BYTES {
             return Err(api_err(
                 StatusCode::BAD_GATEWAY,
@@ -833,14 +807,11 @@ pub(crate) async fn resolve_branch_commit(
 ) -> Result<super::BranchHead, (StatusCode, Json<ApiError>)> {
     let host_url = normalize_gitlab_host_url(host_url)?;
     let token = access_token(pool, encryption_key, integration_id).await?;
-    let client = build_http_client().map_err(|e| {
-        error!(error = %e, "failed to build GitLab client");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "http_client_error",
-            "Failed to create GitLab client",
-        )
-    })?;
+    let client = build_http_client().map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "http_client_error",
+        "Failed to create GitLab client",
+    ))?;
     let mut request = client
         .get(format!(
             "{}/api/v4/projects/{}/repository/commits/{}",
@@ -854,14 +825,11 @@ pub(crate) async fn resolve_branch_commit(
     } else {
         request.header("PRIVATE-TOKEN", token)
     };
-    let response = request.send().await.map_err(|e| {
-        error!(error = %e, "failed to resolve GitLab branch");
-        api_err(
-            StatusCode::BAD_GATEWAY,
-            "gitlab_api_error",
-            "Failed to resolve the GitLab branch",
-        )
-    })?;
+    let response = request.send().await.map_err(log_api_err(
+        StatusCode::BAD_GATEWAY,
+        "gitlab_api_error",
+        "Failed to resolve the GitLab branch",
+    ))?;
     classify_authenticated_gitlab_response(pool, integration_id, auth_mode, response.status())
         .await
         .map_err(|error| {
@@ -902,14 +870,11 @@ pub(crate) async fn resolve_branch_commit(
             sha: response.id,
             title: response.title.filter(|title| !title.trim().is_empty()),
         })
-        .map_err(|e| {
-            error!(error = %e, "failed to parse GitLab commit response");
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "gitlab_parse_error",
-                "Failed to parse GitLab commit response",
-            )
-        })
+        .map_err(log_api_err(
+            StatusCode::BAD_GATEWAY,
+            "gitlab_parse_error",
+            "Failed to parse GitLab commit response",
+        ))
 }
 
 /// Files changed from `base` (a branch or commit) to `head`, measured from
@@ -1074,14 +1039,11 @@ pub(crate) async fn compare_commits(
     let (host_url, auth_mode, repository_external_id) = target;
     let host_url = normalize_gitlab_host_url(host_url)?;
     let token = access_token(pool, encryption_key, integration_id).await?;
-    let client = build_http_client().map_err(|e| {
-        error!(error = %e, "failed to build GitLab client");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "http_client_error",
-            "Failed to create GitLab client",
-        )
-    })?;
+    let client = build_http_client().map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "http_client_error",
+        "Failed to create GitLab client",
+    ))?;
     let mut request = client
         .get(format!(
             "{}/api/v4/projects/{}/repository/compare",
@@ -1095,14 +1057,11 @@ pub(crate) async fn compare_commits(
     } else {
         request.header("PRIVATE-TOKEN", token)
     };
-    let response = request.send().await.map_err(|e| {
-        error!(error = %e, "failed to compare GitLab commits");
-        api_err(
-            StatusCode::BAD_GATEWAY,
-            "gitlab_api_error",
-            "Failed to compare repository revisions",
-        )
-    })?;
+    let response = request.send().await.map_err(log_api_err(
+        StatusCode::BAD_GATEWAY,
+        "gitlab_api_error",
+        "Failed to compare repository revisions",
+    ))?;
     classify_authenticated_gitlab_response(pool, integration_id, auth_mode, response.status())
         .await
         .map_err(|error| {
@@ -1136,14 +1095,11 @@ pub(crate) async fn compare_commits(
                 })
                 .collect()
         })
-        .map_err(|e| {
-            error!(error = %e, "failed to parse GitLab comparison");
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "gitlab_parse_error",
-                "Failed to read repository comparison",
-            )
-        })
+        .map_err(log_api_err(
+            StatusCode::BAD_GATEWAY,
+            "gitlab_parse_error",
+            "Failed to read repository comparison",
+        ))
 }
 
 fn normalize_gitlab_host_url(raw: &str) -> Result<String, (StatusCode, Json<ApiError>)> {
@@ -1231,14 +1187,7 @@ pub(crate) async fn perform_sync_installations(
             .bind(integration_id)
             .fetch_optional(pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to fetch integration");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to fetch integration",
-                )
-            })?
+            .map_err(map_store_error("Failed to fetch integration"))?
             .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Integration not found"))?;
 
     let provider: String = row.get("provider");
@@ -1271,14 +1220,7 @@ pub(crate) async fn perform_sync_installations(
     .bind(integration_id)
     .fetch_all(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to list installations");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to list installations",
-        )
-    })?;
+    .map_err(map_store_error("Failed to list installations"))?;
 
     let installations: Vec<IntegrationInstallation> =
         installation_rows.iter().map(row_to_installation).collect();
@@ -1288,14 +1230,11 @@ pub(crate) async fn perform_sync_installations(
         return Ok(installations);
     }
 
-    let http_client = build_http_client().map_err(|e| {
-        error!(error = %e, "failed to build HTTP client");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "http_client_error",
-            "Failed to create HTTP client",
-        )
-    })?;
+    let http_client = build_http_client().map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "http_client_error",
+        "Failed to create HTTP client",
+    ))?;
 
     let now = now_unix();
     for inst in &installations {
@@ -1360,14 +1299,11 @@ pub async fn gitlab_start(
     let auth_mode = credentials.auth_mode();
 
     // Validate token/credentials by calling GitLab API
-    let client = build_http_client().map_err(|e| {
-        error!(error = %e, "failed to build HTTP client");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "http_client_error",
-            "Failed to create HTTP client",
-        )
-    })?;
+    let client = build_http_client().map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "http_client_error",
+        "Failed to create HTTP client",
+    ))?;
     let api_base = format!("{}/api/v4", host_url);
 
     let (display_name, username) = match &credentials {
@@ -1378,14 +1314,11 @@ pub async fn gitlab_start(
                 .header("User-Agent", "oore-ci")
                 .send()
                 .await
-                .map_err(|e| {
-                    error!(error = %e, "GitLab API request failed");
-                    api_err(
-                        StatusCode::BAD_GATEWAY,
-                        "gitlab_api_error",
-                        "Failed to communicate with GitLab",
-                    )
-                })?;
+                .map_err(log_api_err(
+                    StatusCode::BAD_GATEWAY,
+                    "gitlab_api_error",
+                    "Failed to communicate with GitLab",
+                ))?;
 
             if !resp.status().is_success() {
                 let status = resp.status();
@@ -1402,14 +1335,11 @@ pub async fn gitlab_start(
                 name: Option<String>,
             }
 
-            let user: GitLabUser = resp.json().await.map_err(|e| {
-                error!(error = %e, "failed to parse GitLab user response");
-                api_err(
-                    StatusCode::BAD_GATEWAY,
-                    "gitlab_parse_error",
-                    "Failed to parse GitLab response",
-                )
-            })?;
+            let user: GitLabUser = resp.json().await.map_err(log_api_err(
+                StatusCode::BAD_GATEWAY,
+                "gitlab_parse_error",
+                "Failed to parse GitLab response",
+            ))?;
 
             let display = user.name.unwrap_or_else(|| user.username.clone());
             (display, user.username)
@@ -1423,14 +1353,11 @@ pub async fn gitlab_start(
                 .header("User-Agent", "oore-ci")
                 .send()
                 .await
-                .map_err(|e| {
-                    error!(error = %e, "GitLab API request failed");
-                    api_err(
-                        StatusCode::BAD_GATEWAY,
-                        "gitlab_api_error",
-                        "Failed to communicate with GitLab",
-                    )
-                })?;
+                .map_err(log_api_err(
+                    StatusCode::BAD_GATEWAY,
+                    "gitlab_api_error",
+                    "Failed to communicate with GitLab",
+                ))?;
 
             // Some self-managed GitLab instances restrict /version to authenticated requests.
             // Treat 401/403 as "reachable" for the purpose of initial OAuth app setup.
@@ -1489,21 +1416,16 @@ pub async fn gitlab_start(
     .bind(now)
     .execute(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to insert GitLab integration");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to create integration")
-    })?;
+    .map_err(map_store_error("Failed to create integration"))?;
 
     match &credentials {
         GitLabCredentials::PersonalToken { access_token } => {
-            let encrypted = crypto::encrypt(access_token, &state.encryption_key).map_err(|e| {
-                error!(error = %e, "failed to encrypt access token");
-                api_err(
+            let encrypted =
+                crypto::encrypt(access_token, &state.encryption_key).map_err(log_api_err(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "encryption_error",
                     "Failed to encrypt credentials",
-                )
-            })?;
+                ))?;
 
             sqlx::query(
                 "INSERT INTO integration_credentials (id, integration_id, credential_type, encrypted_value, created_at, updated_at) \
@@ -1515,10 +1437,7 @@ pub async fn gitlab_start(
             .bind(now)
             .execute(&pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to store access token");
-                api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to store credentials")
-            })?;
+            .map_err(map_store_error("Failed to store credentials"))?;
 
             match probe_personal_token(&host_url, access_token).await {
                 Ok(metadata) => {
@@ -1532,14 +1451,7 @@ pub async fn gitlab_start(
                     .bind(&integration_id)
                     .execute(&pool)
                     .await
-                    .map_err(|e| {
-                        error!(error = %e, "failed to store access token metadata");
-                        api_err(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "store_error",
-                            "Failed to store credential metadata",
-                        )
-                    })?;
+                    .map_err(map_store_error("Failed to store credential metadata"))?;
                     let health = personal_token_status(&metadata, expires_at, now);
                     if let Err(error) =
                         record_credential_health(&pool, &integration_id, "personal_token", health)
@@ -1587,10 +1499,7 @@ pub async fn gitlab_start(
                 .bind(now)
                 .execute(&pool)
                 .await
-                .map_err(|e| {
-                    error!(error = %e, "failed to store credential");
-                    api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to store credentials")
-                })?;
+                .map_err(map_store_error("Failed to store credentials"))?;
             }
         }
     }
@@ -1609,10 +1518,7 @@ pub async fn gitlab_start(
         .bind(now)
         .execute(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to create default installation");
-            api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to create installation")
-        })?;
+        .map_err(map_store_error("Failed to create installation"))?;
 
         // Fetch accessible projects via GitLab API
         if let Err(e) = sync_gitlab_projects(
@@ -1781,14 +1687,10 @@ async fn sync_gitlab_projects(
         page = next_page;
     }
 
-    let mut tx = pool.begin().await.map_err(|e| {
-        error!(error = %e, "failed to start GitLab repository sync transaction");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to sync projects",
-        )
-    })?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(map_store_error("Failed to sync projects"))?;
 
     for project in &projects {
         let is_private = project.visibility.as_deref() != Some("public");
@@ -1839,24 +1741,10 @@ async fn sync_gitlab_projects(
         .build_query_scalar::<String>()
         .fetch_all(&mut *tx)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load stale GitLab repositories");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to clean up stale repositories",
-            )
-        })?;
+        .map_err(map_store_error("Failed to clean up stale repositories"))?;
     super::cancel_unassigned_builds_for_removed_repositories(&mut tx, &repository_ids)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to cancel builds from stale GitLab repositories");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to clean up stale repositories",
-            )
-        })?;
+        .map_err(map_store_error("Failed to clean up stale repositories"))?;
     for prefix in [
         "UPDATE projects SET repository_id = NULL WHERE repository_id IN (SELECT id FROM integration_repositories WHERE installation_id = ",
         "DELETE FROM integration_repositories WHERE installation_id = ",
@@ -1882,24 +1770,16 @@ async fn sync_gitlab_projects(
                  )",
             );
         }
-        query.build().execute(&mut *tx).await.map_err(|e| {
-            error!(error = %e, "failed to remove stale GitLab projects");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to sync projects",
-            )
-        })?;
+        query
+            .build()
+            .execute(&mut *tx)
+            .await
+            .map_err(map_store_error("Failed to sync projects"))?;
     }
 
-    tx.commit().await.map_err(|e| {
-        error!(error = %e, "failed to commit GitLab repository sync");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to sync projects",
-        )
-    })?;
+    tx.commit()
+        .await
+        .map_err(map_store_error("Failed to sync projects"))?;
 
     info!(project_count = projects.len(), "GitLab projects synced");
     Ok(())
@@ -2143,14 +2023,11 @@ pub async fn proxy_git_checkout(
     upstream.set_query(query.as_deref());
 
     let basic = base64::engine::general_purpose::STANDARD.encode(format!("oauth2:{token}"));
-    let client = build_http_client().map_err(|e| {
-        error!(error = %e, "failed to build GitLab checkout client");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "http_client_error",
-            "Failed to create checkout client",
-        )
-    })?;
+    let client = build_http_client().map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "http_client_error",
+        "Failed to create checkout client",
+    ))?;
     let mut request = client
         .request(method, upstream)
         .header("Authorization", format!("Basic {basic}"))
@@ -2200,14 +2077,11 @@ pub async fn proxy_git_checkout(
     }
     downstream
         .body(Body::from_stream(response.bytes_stream()))
-        .map_err(|e| {
-            error!(error = %e, "failed to build GitLab checkout response");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "response_error",
-                "Failed to stream checkout",
-            )
-        })
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "response_error",
+            "Failed to stream checkout",
+        ))
 }
 
 async fn personal_token_source(
@@ -2569,45 +2443,6 @@ fn open_gitlab_state(token: &str, key: &[u8]) -> Result<GitLabOAuthState, String
     Ok(state)
 }
 
-/// Validate that a redirect URL belongs to configured trusted frontend origins.
-fn validate_redirect_origin(
-    url: &str,
-    allowed_origins: &[String],
-) -> Result<(), (StatusCode, Json<ApiError>)> {
-    let parsed = url::Url::parse(url).map_err(|_| {
-        api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_redirect_url",
-            "redirect_url is not a valid URL",
-        )
-    })?;
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_redirect_url",
-            "redirect_url must not contain credentials",
-        ));
-    }
-
-    let matches_allowed = allowed_origins.iter().any(|candidate| {
-        let Ok(candidate_url) = url::Url::parse(candidate) else {
-            return false;
-        };
-        parsed.scheme() == candidate_url.scheme()
-            && parsed.host_str() == candidate_url.host_str()
-            && parsed.port_or_known_default() == candidate_url.port_or_known_default()
-    });
-    if !matches_allowed {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_redirect_url",
-            "redirect_url must match a configured redirect origin",
-        ));
-    }
-
-    Ok(())
-}
-
 /// `POST /v1/integrations/gitlab/authorize` — generate GitLab OAuth authorize URL.
 ///
 /// The user calls this after `gitlab_start` with `oauth_app` mode. Builds the
@@ -2646,14 +2481,7 @@ pub async fn gitlab_authorize(
         .bind(&req.integration_id)
         .fetch_optional(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to fetch integration");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch integration",
-            )
-        })?
+        .map_err(map_store_error("Failed to fetch integration"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Integration not found"))?;
 
     let auth_mode: String = row.get("auth_mode");
@@ -2684,14 +2512,7 @@ pub async fn gitlab_authorize(
     .bind(&req.integration_id)
     .fetch_optional(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to fetch client_id");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to fetch credentials",
-        )
-    })?
+    .map_err(map_store_error("Failed to fetch credentials"))?
     .ok_or_else(|| {
         api_err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2700,14 +2521,12 @@ pub async fn gitlab_authorize(
         )
     })?;
 
-    let client_id = crypto::decrypt(&encrypted_client_id, &state.encryption_key).map_err(|e| {
-        error!(error = %e, "failed to decrypt client_id");
-        api_err(
+    let client_id =
+        crypto::decrypt(&encrypted_client_id, &state.encryption_key).map_err(log_api_err(
             StatusCode::INTERNAL_SERVER_ERROR,
             "encryption_error",
             "Failed to decrypt credentials",
-        )
-    })?;
+        ))?;
 
     // The browser reaches the callback through the validated frontend proxy,
     // not necessarily through the daemon's own public URL.
@@ -2722,14 +2541,12 @@ pub async fn gitlab_authorize(
         created_at: now_unix(),
     };
 
-    let state_token = seal_gitlab_state(&oauth_state, &state.encryption_key).map_err(|e| {
-        error!(error = %e, "failed to seal GitLab OAuth state");
-        api_err(
+    let state_token =
+        seal_gitlab_state(&oauth_state, &state.encryption_key).map_err(log_api_err(
             StatusCode::INTERNAL_SERVER_ERROR,
             "encryption_error",
             "Failed to create state token",
-        )
-    })?;
+        ))?;
     register_pending_oauth_state(&state_token, &req.integration_id, &auth.0.user_id).await;
 
     // Build the authorize URL

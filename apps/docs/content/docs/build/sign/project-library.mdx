@@ -21,18 +21,17 @@ from the same pipeline.
 
 ## 1. Add identities to the library
 
-1. Open the app's **Settings** tab and find **Signing**.
-2. Select **Add identity**.
+1. Open the app's **Settings** tab and find **Signing and stores**.
+2. Select **Add signing**.
 3. Choose the **Kind**:
-   - **Android keystore**: choose the **Keystore (.jks)** and enter the
-     **Key alias**, **Keystore password** and **Key password**.
-   - **iOS distribution**: choose the **Distribution certificate (.p12)**,
-     enter the **Certificate password**, and add the **Provisioning
-     profiles**.
+   - **Android keystore**: choose the **Keystore** and enter the
+     **Keystore password**, **Key alias** and **Key password**.
+   - **iOS certificate**: choose the **Certificate** (`.p12`), enter the
+     **Certificate password**, and add the **Profiles**.
 4. Enter a **Name**, such as `upload-key` or `coin-app-store`. Names start
    with a letter or digit and use letters, digits, `-` and `_`, up to 64
    characters. Files refer to identities by this name.
-5. Select **Add identity**.
+5. Select **Save**.
 
 Oore checks that the certificate opens with the password and reads each
 profile. One iOS identity exports one way, so its profiles must be all ad hoc
@@ -40,7 +39,8 @@ or all App Store, from one Apple team, with one profile per bundle ID. Add
 one identity for ad hoc builds and another for App Store builds.
 
 The library shows each identity's details and certificate expiry. Key
-material is never shown again.
+material is never shown again. To replace a certificate or keystore under the
+same name, select **Replace files** in the identity's menu.
 
 For automation, use `POST /v1/projects/{project_id}/signing-identities` with
 `name`, `kind` (`android_keystore` or `ios_distribution`) and the matching
@@ -76,11 +76,13 @@ Connect.
 
 ## 3. Or pick identities per workflow in Oore
 
-Without changing the file, open the pipeline's **Source and triggers** row,
-select **Settings** on a workflow, and choose its **Android signing** or **iOS
-signing** identity. That choice replaces what the file names for this
-pipeline's builds of the workflow. Leave it at the **From the file** choice to
-follow the file, or the pipeline's signing when the file names none.
+Without changing the file, a workflow's settings can name its Android or iOS
+identity through the API. That choice replaces what the file names for this
+pipeline's builds of the workflow. See
+[Workflow settings](/reference/config/pipeline-settings#workflow-settings).
+
+A pipeline's own **iOS signing** and **Android signing** rows pick an
+identity for workflows that name none.
 
 ## 4. Move the Google Play key too
 
@@ -100,25 +102,25 @@ publish:
 - **The pipeline's signing settings** still sign builds of workflows that name
   no identity, and of version 1 files. Keep them until every workflow names
   one.
-- **The App Store Connect API key** for uploads comes from the pipeline's iOS
-  signing settings, which must export App Store IPAs, with App Store Connect
-  publishing turned on in the **Publishing** row.
-- **Release notes, the expected Google Play package and export compliance**
-  stay in the **Publishing** row.
+- **The App Store Connect API key** for uploads comes from the app's
+  **App Store** connection on its **Settings** tab, or from the pipeline's
+  own iOS signing when that holds a key.
+- **The TestFlight groups, the track and the rollout** of a pipeline that
+  publishes without a file stay in its **App Store** and **Google Play** rows.
 
 ## Verify the result
 
 - `oore pipeline plan` lists each workflow's identities under `signing:`.
-- The pipeline's **Signing** row shows what each workflow signs with, and
-  whether the file, the pipeline or a workflow setting decides it.
+- The pipeline's **iOS signing** and **Android signing** rows show what the
+  pipeline itself signs with.
 - A build of each workflow passes its signing step.
 
 ## Troubleshooting
 
 **A build is refused with `invalid_signing`**
 
-The message names the workflow and field. Add the identity under **App
-settings > Signing**, fix the name in the file, or pick an identity of the
+The message names the workflow and field. Add the identity on the app's
+**Settings** tab, fix the name in the file, or pick an identity of the
 right kind. An App Store Connect upload needs an identity with App Store
 profiles.
 

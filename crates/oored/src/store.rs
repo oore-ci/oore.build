@@ -12,11 +12,7 @@ use sqlx::{Row, SqlitePool};
 use tracing::info;
 use uuid::Uuid;
 
-use crate::util::{now_unix, resolve_oored_data_dir};
-
-fn local_subject_for_email(email: &str) -> String {
-    format!("local::{}", email.trim().to_lowercase())
-}
+use crate::util::{local_subject_for_email, now_unix, resolve_oored_data_dir};
 
 /// Embedded SQLite migrations, compiled once for the entire crate.
 pub(crate) static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
@@ -602,6 +598,18 @@ pub(crate) mod test_db {
             .execute(&pool)
             .await
             .expect("apply cached test schema");
+        pool
+    }
+
+    /// Returns an isolated in-memory SQLite pool with migrations applied and `statements` executed.
+    pub(crate) async fn pool_with_sql(statements: &[&'static str]) -> SqlitePool {
+        let pool = pool().await;
+        for &statement in statements {
+            sqlx::raw_sql(statement)
+                .execute(&pool)
+                .await
+                .expect("seed test sqlite fixture");
+        }
         pool
     }
 

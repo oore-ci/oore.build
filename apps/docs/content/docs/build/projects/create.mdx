@@ -29,32 +29,29 @@ Creating an app trusts the repository's code to run on your runner.
 
 ## 1. Open the app form
 
-Open **Apps**, then select **New app**.
+Open **Apps**, then select **Add app**.
 
 ## 2. Choose the repository
 
 In Local Only:
 
-1. Enter a **Name**.
-2. In **Path**, enter the absolute path to the local Git repository.
-3. Set **Default branch (optional)** only when Oore should not use the
-   repository's detected default.
-
-Folder browsing is available only from loopback. You can always paste the
-absolute path.
+1. In **Path**, enter the absolute path to the local Git repository.
+   **Name** follows the folder's name; change it if you want another.
+2. Set **Default branch** only when Oore should not use the repository's
+   detected default.
 
 In External Access, select **Repository** from the connected source, then
 confirm the app name and optional default branch.
 
-## 3. Create the app
+## 3. Add the app
 
-Select **Create app**. Oore links the repository as part of this action;
+Select **Add app**. Oore links the repository as part of this action;
 there is no separate repository-approval step.
 
 ## Verify the result
 
 The new app opens and appears in **Apps**. Its page shows the linked
-repository and offers **Set up a build** under **Pipelines**.
+repository under its name and offers **Add pipeline**.
 
 ## Troubleshooting
 
@@ -65,8 +62,8 @@ backend Mac. Local repository paths are available only in Local Only.
 
 **The connected repository is missing**
 
-Open **Sources**, confirm the source is active, and sync its repositories or
-apps. Then reopen **New app**.
+Open **Settings > Sources**, select the source, and select
+**Sync repositories**. Then reopen **Add app**.
 
 **The app action is unavailable**
 
@@ -75,6 +72,6 @@ one of them to create or relink the app.
 
 ## Next step
 
-[Configure a pipeline in the UI](/build/pipelines/use-the-ui) from a template.
+[Add a pipeline in the UI](/build/pipelines/use-the-ui) from a starter.
 If the repository already has an `.oore.yaml`, Oore offers it instead. See
 [Move a pipeline into `.oore.yaml`](/build/pipelines/oore-yaml).

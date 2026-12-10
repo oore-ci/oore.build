@@ -105,12 +105,13 @@ Then confirm the service and the browser path:
 
 1. Run `systemctl status oore-web`. The unit is `active (running)`.
 2. Open the public HTTPS URL in a browser and sign in.
-3. As the instance owner, open **Settings > General**. Under **Runtime**, the
-   **Frontend** row shows the Web node's version and channel.
+3. As the instance owner, open **Settings > Updates**. Under **Running**, the
+   **Web app** row shows the Web node's version and channel.
 
 ## Update the Web node
 
-From the web UI, select **Update frontend**. `oore-web` downloads and verifies the release, replaces its files, and exits so systemd restarts it.
+From the web UI, select **Update** on the **Web app** row in **Settings >
+Updates**. `oore-web` downloads and verifies the release, replaces its files, and exits so systemd restarts it.
 
 From a shell, run the update as the service account, then restart the unit:
 
@@ -156,9 +157,9 @@ value names the failing check.
 `--url` points at the control plane or the ingress proxy instead of
 `oore-web`. Use the loopback address from `--listen`.
 
-### **Update frontend** stays disabled
+### **Update** is missing on the Web app row
 
-The **Frontend** row under **Runtime** shows the reason. Common reasons are a unit with another name, a unit without a restart policy, a user unit without lingering, and an `oore-web` process started from a shell instead of by systemd.
+The Web node cannot restart itself. Common reasons are a unit with another name, a unit without a restart policy, a user unit without lingering, and an `oore-web` process started from a shell instead of by systemd.
 
 ### An update fails
 

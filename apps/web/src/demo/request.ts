@@ -1,5 +1,5 @@
 import * as z from 'zod'
-import type { JsonObject } from '@/lib/types'
+import type { JsonObject } from './json'
 
 const jsonObjectSchema = z.record(z.string(), z.json())
 

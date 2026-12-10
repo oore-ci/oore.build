@@ -35,11 +35,16 @@ well.
 When several apps belong to the same Apple team, store the key once instead
 of uploading it to every pipeline. This needs instance admin or owner access.
 
-1. Open **Settings > Secrets and credentials**.
-2. Under **App Store Connect API keys**, select **Add key**.
+1. Open **Settings > Secrets and keys**.
+2. Under **Store keys**, select **Add key**. Keep **Store** on
+   **App Store Connect**.
 3. Enter a **Name**, the **Key ID** and the **Issuer ID**, and choose the
-   `.p8` file.
-4. Select **Add key**.
+   `.p8` file for **Private key**.
+4. Select **Save**.
+
+Then connect the app to it: open the app's **Settings** tab, select
+**Connect** in the **App Store** row, choose the **Key**, enter the
+**Bundle ID**, and select **Save**.
 
 Replacing a shared key updates every pipeline that uses it on its next build.
 Oore refuses to delete a key while a pipeline uses it: iOS signing is on, and
@@ -50,39 +55,38 @@ API-mode pipelines on the same Apple team share one distribution certificate.
 The first sync creates it, and later syncs reuse it, because Apple allows only
 a few distribution certificates per team.
 
-## 3. Add the API credentials
+## 3. Turn on signing from App Store Connect
 
-1. Open the pipeline, then its **Signing** row, and find **iOS**.
-2. Turn on **Enable iOS signing**.
-3. For **Signs with**, select
-   **App Store Connect (automatic)**.
-4. Enter **Apple Team ID** and the **Bundle identifiers**.
-5. For **App Store Connect API key**, choose a shared key. To use a key only
-   for this pipeline, choose **This pipeline's own key**, enter **API key ID**
-   and **API issuer ID (UUID)**, and upload **App Store Connect key (.p8)**.
-6. Select **Save changes**.
+1. Open the pipeline. In its **iOS signing** row, select **Change**.
+2. For **Certificate**, choose **From App Store Connect**. The choice is
+   offered once the app is connected to the App Store, or the pipeline holds
+   a key of its own.
+3. Enter the **Team ID** and the **Bundle IDs**, the app's first and each
+   extension after it, separated by commas.
+4. For **Distribution**, choose **App Store** or **Ad hoc**.
+5. Select **Save**.
 
-A pipeline's own key overrides the shared keys. Oore keeps it stored when you
-switch the pipeline to a shared key, so you can switch back.
-
-Use **Hybrid (uploaded certificate, synced profiles)** only when the pipeline needs a
-manually uploaded certificate together with API-synchronized profiles.
+Signing uses the key the app is connected with. To give one pipeline a key
+of its own, or to combine an uploaded certificate with synchronized profiles
+(`hybrid` mode), use
+[Update iOS signing](/openapi/operations/update_pipeline_ios_signing). A
+pipeline's own key overrides the shared keys.
 
 ## 4. Synchronize profiles
 
-Open the pipeline's **Signing** row and select **Sync profiles** beside the
-**iOS** heading. Oore synchronizes signing assets for the configured
-bundle identifiers and reports warnings separately from updated profiles.
+Saving synchronizes the signing assets for the bundle IDs. To synchronize
+again, for example after registering a device, open **Change** and select
+**Save** again, or call
+[Sync iOS signing](/openapi/operations/sync_pipeline_ios_signing).
 
 ## Verify the result
 
-Oore shows an **iOS signing sync completed** message with the number of
-profiles updated. The pipeline's signing summary shows the stored API key and
-profiles for the configured bundle identifiers.
+The sheet closes and Oore shows **Saved**. The pipeline's **iOS signing** row
+reads **Managed with the Apple key**, with the kind of distribution.
 
 ## Troubleshooting
 
-**Sync cannot find a profile**
+**Saving cannot find a profile**
 
 Confirm the Apple Team ID and bundle identifier are exact, and that the API key
 can access the corresponding certificate and provisioning profile.

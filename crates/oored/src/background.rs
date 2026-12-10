@@ -1165,15 +1165,13 @@ mod tests {
     const NOW: i64 = 100 * DAY;
 
     async fn pool() -> SqlitePool {
-        let pool = crate::store::test_db::pool().await;
-        for statement in [
+        let pool = crate::store::test_db::pool_with_sql(&[
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u1', 'dev@example.com', 'sub', 'developer', 0, 0)",
             "INSERT INTO projects (id, name, created_by, created_at, updated_at) VALUES ('p1', 'App', 'u1', 0, 0)",
             "INSERT INTO pipelines (id, project_id, name, created_at, updated_at) VALUES ('pl1', 'p1', 'main', 0, 0)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
+        ])
+        .await;
         // b1 is the oldest; each build has one 100-byte artifact.
         for number in 1..=4_i64 {
             let finished_at = number * DAY;

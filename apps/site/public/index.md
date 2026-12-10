@@ -1,5 +1,5 @@
 ---
-title: Oore CI | Your Mac mini is a Flutter CI server
+title: Oore | Your Mac mini is a Flutter CI server
 description: Open-source, self-hosted CI for Flutter teams. Build, sign and ship to testers, Google Play and the App Store on Macs you own, with no per-minute bill.
 canonical: https://oore.build/
 ---

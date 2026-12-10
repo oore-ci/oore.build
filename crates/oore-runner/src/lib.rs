@@ -5832,40 +5832,23 @@ async fn execute_build_steps(
     }
 
     if ios_signing_checked_before_checkout {
-        match fetch_job_ios_signing(
+        match reserve_ios_signing_bundle(
             client,
             daemon_url,
             config,
             &job.build_id,
             &job.signing_token,
+            "before checkout",
+            "Reserved iOS signing bundle before repository checkout",
         )
         .await
         {
-            Ok(Some(server_payload)) => {
-                if let Some(mut bundle) = server_payload.bundle {
-                    if let Err(error) = require_ios_signing_user_session() {
-                        zeroize_ios_signing_bundle(&mut bundle);
-                        return (steps, Err(error));
-                    }
-                    let signing_source = match bundle.mode {
-                        oore_contract::IosSigningMode::Manual => "manual",
-                        oore_contract::IosSigningMode::Api => "api",
-                        oore_contract::IosSigningMode::Hybrid => "hybrid",
-                    };
-                    ios_signing_bundle = Some(bundle);
-                    ios_signing_source = Some(signing_source);
-                    println!("Reserved iOS signing bundle before repository checkout");
-                }
+            Ok(Some((bundle, source))) => {
+                ios_signing_bundle = Some(bundle);
+                ios_signing_source = Some(source);
             }
             Ok(None) => {}
-            Err(error) => {
-                return (
-                    steps,
-                    Err(anyhow::anyhow!(
-                        "Failed to load iOS signing bundle before checkout. Aborting to avoid unsigned iOS artifacts: {error}"
-                    )),
-                );
-            }
+            Err(error) => return (steps, Err(error)),
         }
     }
 
@@ -6049,40 +6032,23 @@ async fn execute_build_steps(
             .iter()
             .any(|command| is_ios_flutter_build_command(command))
     {
-        match fetch_job_ios_signing(
+        match reserve_ios_signing_bundle(
             client,
             daemon_url,
             config,
             &job.build_id,
             &job.signing_token,
+            "for this build",
+            "Reserved iOS signing bundle for runner-owned post-build signing",
         )
         .await
         {
-            Ok(Some(server_payload)) => {
-                if let Some(mut bundle) = server_payload.bundle {
-                    if let Err(error) = require_ios_signing_user_session() {
-                        zeroize_ios_signing_bundle(&mut bundle);
-                        return (steps, Err(error));
-                    }
-                    let signing_source = match bundle.mode {
-                        oore_contract::IosSigningMode::Manual => "manual",
-                        oore_contract::IosSigningMode::Api => "api",
-                        oore_contract::IosSigningMode::Hybrid => "hybrid",
-                    };
-                    ios_signing_bundle = Some(bundle);
-                    ios_signing_source = Some(signing_source);
-                    println!("Reserved iOS signing bundle for runner-owned post-build signing");
-                }
+            Ok(Some((bundle, source))) => {
+                ios_signing_bundle = Some(bundle);
+                ios_signing_source = Some(source);
             }
             Ok(None) => {}
-            Err(e) => {
-                return (
-                    steps,
-                    Err(anyhow::anyhow!(
-                        "Failed to load iOS signing bundle for this build. Aborting to avoid unsigned iOS artifacts: {e}"
-                    )),
-                );
-            }
+            Err(error) => return (steps, Err(error)),
         }
     }
 
@@ -7545,6 +7511,128 @@ async fn run_rehearsal_steps(
     }
 }
 
+async fn reserve_ios_signing_bundle(
+    client: &reqwest::Client,
+    daemon_url: &str,
+    config: &RunnerConfig,
+    build_id: &str,
+    signing_token: &str,
+    failure_scope: &str,
+    reserved_notice: &str,
+) -> anyhow::Result<Option<(RunnerIosSigningBundle, &'static str)>> {
+    match fetch_job_ios_signing(client, daemon_url, config, build_id, signing_token).await {
+        Ok(Some(server_payload)) => {
+            if let Some(mut bundle) = server_payload.bundle {
+                if let Err(error) = require_ios_signing_user_session() {
+                    zeroize_ios_signing_bundle(&mut bundle);
+                    return Err(error);
+                }
+                let signing_source = match bundle.mode {
+                    oore_contract::IosSigningMode::Manual => "manual",
+                    oore_contract::IosSigningMode::Api => "api",
+                    oore_contract::IosSigningMode::Hybrid => "hybrid",
+                };
+                println!("{reserved_notice}");
+                return Ok(Some((bundle, signing_source)));
+            }
+            Ok(None)
+        }
+        Ok(None) => Ok(None),
+        Err(error) => Err(anyhow::anyhow!(
+            "Failed to load iOS signing bundle {failure_scope}. Aborting to avoid unsigned iOS artifacts: {error}"
+        )),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish_publish_step(
+    job: &ClaimedJob,
+    client: &reqwest::Client,
+    daemon_url: &str,
+    config: &RunnerConfig,
+    log_seq: &mut BuildLogCursor,
+    step_name: &str,
+    store_label: &str,
+    failure_context: &'static str,
+    result: anyhow::Result<(Option<String>, RunnerPublishResult)>,
+) -> anyhow::Result<()> {
+    match result {
+        Ok((message, published)) => {
+            if let Some(message) = message {
+                let _ = append_runner_log_line(
+                    client,
+                    daemon_url,
+                    config,
+                    &job.build_id,
+                    log_seq,
+                    "stdout",
+                    &format!("[oore-publish] {message}"),
+                )
+                .await;
+            }
+            if let Err(error) = report_publish_result(
+                client,
+                daemon_url,
+                config,
+                &job.build_id,
+                &job.signing_token,
+                &published,
+                &PUBLISH_REPORT_DELAYS,
+            )
+            .await
+            {
+                let _ = append_runner_log_line(
+                    client,
+                    daemon_url,
+                    config,
+                    &job.build_id,
+                    log_seq,
+                    "stderr",
+                    &format!(
+                        "[oore-publish] Warning: the build is on {store_label}, but Oore could not \
+                         record the release, so it will not track or roll it out: {error:#}"
+                    ),
+                )
+                .await;
+            }
+            let _ = append_runner_log_line(
+                client,
+                daemon_url,
+                config,
+                &job.build_id,
+                log_seq,
+                "stdout",
+                &step_end_marker(step_name, "succeeded", Some(0)),
+            )
+            .await;
+            Ok(())
+        }
+        Err(error) => {
+            let _ = append_runner_log_line(
+                client,
+                daemon_url,
+                config,
+                &job.build_id,
+                log_seq,
+                "stderr",
+                &format!("[oore-publish] {error:#}"),
+            )
+            .await;
+            let _ = append_runner_log_line(
+                client,
+                daemon_url,
+                config,
+                &job.build_id,
+                log_seq,
+                "stdout",
+                &step_end_marker(step_name, "failed", Some(1)),
+            )
+            .await;
+            Err(error.context(failure_context))
+        }
+    }
+}
+
 /// Runs the store uploads the pipeline turns on, stopping at the first failure.
 async fn run_publish_steps(
     job: &ClaimedJob,
@@ -7738,68 +7826,18 @@ async fn run_publish_steps(
             duration_ms: (finished - started) * 1000,
             publish_from_file: file_publish.play.is_some(),
         });
-        match result {
-            Ok(published) => {
-                if let Err(error) = report_publish_result(
-                    client,
-                    daemon_url,
-                    config,
-                    &job.build_id,
-                    &job.signing_token,
-                    &published,
-                    &PUBLISH_REPORT_DELAYS,
-                )
-                .await
-                {
-                    let _ = append_runner_log_line(
-                        client,
-                        daemon_url,
-                        config,
-                        &job.build_id,
-                        log_seq,
-                        "stderr",
-                        &format!(
-                            "[oore-publish] Warning: the build is on Google Play, but Oore could not \
-                             record the release, so it will not track or roll it out: {error:#}"
-                        ),
-                    )
-                    .await;
-                }
-                let _ = append_runner_log_line(
-                    client,
-                    daemon_url,
-                    config,
-                    &job.build_id,
-                    log_seq,
-                    "stdout",
-                    &step_end_marker(step_name, "succeeded", Some(0)),
-                )
-                .await;
-            }
-            Err(error) => {
-                let _ = append_runner_log_line(
-                    client,
-                    daemon_url,
-                    config,
-                    &job.build_id,
-                    log_seq,
-                    "stderr",
-                    &format!("[oore-publish] {error:#}"),
-                )
-                .await;
-                let _ = append_runner_log_line(
-                    client,
-                    daemon_url,
-                    config,
-                    &job.build_id,
-                    log_seq,
-                    "stdout",
-                    &step_end_marker(step_name, "failed", Some(1)),
-                )
-                .await;
-                return Err(error.context("publish-play failed"));
-            }
-        }
+        finish_publish_step(
+            job,
+            client,
+            daemon_url,
+            config,
+            log_seq,
+            step_name,
+            "Google Play",
+            "publish-play failed",
+            result.map(|published| (None, published)),
+        )
+        .await?;
     }
 
     let app_store = match publish_plan.app_store {
@@ -7944,78 +7982,18 @@ async fn run_publish_steps(
             duration_ms: (finished - started) * 1000,
             publish_from_file: file_publish.testflight.is_some(),
         });
-        match result {
-            Ok((message, published)) => {
-                let _ = append_runner_log_line(
-                    client,
-                    daemon_url,
-                    config,
-                    &job.build_id,
-                    log_seq,
-                    "stdout",
-                    &format!("[oore-publish] {message}"),
-                )
-                .await;
-                if let Err(error) = report_publish_result(
-                    client,
-                    daemon_url,
-                    config,
-                    &job.build_id,
-                    &job.signing_token,
-                    &published,
-                    &PUBLISH_REPORT_DELAYS,
-                )
-                .await
-                {
-                    let _ = append_runner_log_line(
-                        client,
-                        daemon_url,
-                        config,
-                        &job.build_id,
-                        log_seq,
-                        "stderr",
-                        &format!(
-                            "[oore-publish] Warning: the build is on App Store Connect, but Oore could not \
-                             record the release, so it will not track or roll it out: {error:#}"
-                        ),
-                    )
-                    .await;
-                }
-                let _ = append_runner_log_line(
-                    client,
-                    daemon_url,
-                    config,
-                    &job.build_id,
-                    log_seq,
-                    "stdout",
-                    &step_end_marker(step_name, "succeeded", Some(0)),
-                )
-                .await;
-            }
-            Err(error) => {
-                let _ = append_runner_log_line(
-                    client,
-                    daemon_url,
-                    config,
-                    &job.build_id,
-                    log_seq,
-                    "stderr",
-                    &format!("[oore-publish] {error:#}"),
-                )
-                .await;
-                let _ = append_runner_log_line(
-                    client,
-                    daemon_url,
-                    config,
-                    &job.build_id,
-                    log_seq,
-                    "stdout",
-                    &step_end_marker(step_name, "failed", Some(1)),
-                )
-                .await;
-                return Err(error.context("publish-app-store failed"));
-            }
-        }
+        finish_publish_step(
+            job,
+            client,
+            daemon_url,
+            config,
+            log_seq,
+            step_name,
+            "App Store Connect",
+            "publish-app-store failed",
+            result.map(|(message, published)| (Some(message), published)),
+        )
+        .await?;
     }
 
     Ok(())
@@ -11782,16 +11760,15 @@ mod file_publish_tests {
         (url, server)
     }
 
-    #[tokio::test]
-    async fn file_publish_without_store_settings_fails_the_publish_step() {
-        let dir = workspace("missing", Some(V2));
-        let plan = resolve_execution_plan(&dir, &json!({}), false).unwrap();
-        // The publish plan has no stores turned on, then three log lines.
-        let (url, server) = daemon("{}", 4).await;
+    async fn run_test_publish(
+        dir: &std::path::Path,
+        url: &str,
+        plan: &ResolvedExecutionPlan,
+    ) -> (Vec<StepResult>, anyhow::Result<()>) {
         let config = RunnerConfig {
             runner_id: "r1".to_string(),
             runner_token: "token".to_string(),
-            daemon_url: url.clone(),
+            daemon_url: url.to_string(),
             name: "test".to_string(),
         };
         let job = ClaimedJob {
@@ -11808,15 +11785,15 @@ mod file_publish_tests {
         };
         let authority = Arc::new(BuildAuthorityState::with_grace(Duration::from_secs(60)));
         let mut steps = Vec::new();
-        let error = run_publish_steps(
+        let result = run_publish_steps(
             &job,
             &reqwest::Client::new(),
-            &url,
+            url,
             &config,
             &mut BuildLogCursor::default(),
             PublishInputs {
-                workspace: &dir,
-                signing_workspace: &dir,
+                workspace: dir,
+                signing_workspace: dir,
                 secrets: &Default::default(),
                 signed_ipa_path: None,
                 ios_artifact_metadata: None,
@@ -11827,8 +11804,18 @@ mod file_publish_tests {
             },
             &mut steps,
         )
-        .await
-        .unwrap_err();
+        .await;
+        (steps, result)
+    }
+
+    #[tokio::test]
+    async fn file_publish_without_store_settings_fails_the_publish_step() {
+        let dir = workspace("missing", Some(V2));
+        let plan = resolve_execution_plan(&dir, &json!({}), false).unwrap();
+        // The publish plan has no stores turned on, then three log lines.
+        let (url, server) = daemon("{}", 4).await;
+        let (steps, result) = run_test_publish(&dir, &url, &plan).await;
+        let error = result.unwrap_err();
         let message = format!("{error:#}");
         assert!(message.starts_with("publish-play failed: "), "{message}");
         assert!(
@@ -11875,49 +11862,10 @@ mod file_publish_tests {
             2,
         )
         .await;
-        let config = RunnerConfig {
-            runner_id: "r1".to_string(),
-            runner_token: "token".to_string(),
-            daemon_url: url.clone(),
-            name: "test".to_string(),
-        };
-        let job = ClaimedJob {
-            build_id: "b1".to_string(),
-            project_id: "p1".to_string(),
-            pipeline_id: "pl1".to_string(),
-            build_number: 1,
-            config_snapshot: json!({}),
-            commit_sha: None,
-            branch: None,
-            lease_expires_at: 0,
-            signing_token: "signing".to_string(),
-            retry_steps: None,
-        };
-        let authority = Arc::new(BuildAuthorityState::with_grace(Duration::from_secs(60)));
-        let mut steps = Vec::new();
         // There is no IPA to upload, but the run built no iOS, so the upload
         // is skipped and the build does not fail.
-        run_publish_steps(
-            &job,
-            &reqwest::Client::new(),
-            &url,
-            &config,
-            &mut BuildLogCursor::default(),
-            PublishInputs {
-                workspace: &dir,
-                signing_workspace: &dir,
-                secrets: &Default::default(),
-                signed_ipa_path: None,
-                ios_artifact_metadata: None,
-                only: None,
-                authority: &authority,
-                file_publish: &plan.publish,
-                built_platforms: Some(&plan.platforms),
-            },
-            &mut steps,
-        )
-        .await
-        .unwrap();
+        let (steps, result) = run_test_publish(&dir, &url, &plan).await;
+        result.unwrap();
         assert!(steps.is_empty(), "{steps:?}");
         let seen = server.await.unwrap();
         assert_eq!(seen.len(), 2, "{seen:?}");

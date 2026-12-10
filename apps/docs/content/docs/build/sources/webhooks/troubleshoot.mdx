@@ -29,7 +29,7 @@ change-request event.
 
 - GitHub's app manifest registers its webhook automatically. Do not add a
   second GitHub webhook.
-- GitLab must use the **Webhook URL** and one-time **Secret token** generated
+- GitLab must use the **URL** and one-time **Secret token** generated
   for that exact repository in Oore.
 
 If the provider reports a connection refusal, timeout, or DNS failure, confirm
@@ -71,7 +71,7 @@ the delivered commit.
 
 **A successful delivery creates no build**
 
-Compare the event and branch with the pipeline's **Triggers** settings. Then
+Compare the event and branch with the pipeline's **Starts on** row. Then
 confirm the app still links to the repository in the delivery.
 
 **A retry appears more than once in the provider**

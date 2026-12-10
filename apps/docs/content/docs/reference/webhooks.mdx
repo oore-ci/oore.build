@@ -4,14 +4,13 @@ status: implemented
 description: 'Payloads, delivery, retries and the X-Oore-Signature check for notification channels of type Webhook.'
 ---
 
-A notification channel of type **Webhook (Generic HTTP POST)** sends each
+A notification channel of kind **Webhook** sends each
 event to your URL as JSON. Use it to let a bot, a chat bridge or an AI agent
 hear about builds and releases as they happen, instead of asking Oore over
 and over.
 
-Add one under **Settings > Notifications > Add channel**. Choose the app or
-**All apps**, the events to send, the **Webhook URL**, and an
-**HMAC secret**. Set a secret: without one, anyone who learns the URL can
+Add one under **Settings > Notifications** > **Add channel**. Choose the app
+or **Every app**, the events to send, the **URL**, and a **Signing secret**. Set a secret: without one, anyone who learns the URL can
 send you fake events.
 
 ## Delivery
@@ -22,7 +21,7 @@ send you fake events.
 - Any `2xx` answer counts as delivered. Anything else, a timeout or a
   connection error is tried again after 30 seconds, then 1, 2 and 4 minutes:
   five attempts in about eight minutes. After that the delivery is marked
-  failed. Each channel's **Delivery history** shows every attempt and its
+  failed. Each channel's **Deliveries** shows every attempt and its
   error.
 - Deliveries are stored, so a restart resumes pending retries.
 - An event can arrive more than once, for example when your endpoint
@@ -32,7 +31,7 @@ send you fake events.
   `state` in the payload, or fetch the build, rather than relying on order.
 - A channel limited to one app receives only that app's events. Runner
   events go only to channels for all apps.
-- **Test** on the channel's page sends a `build.test` event.
+- **Send test** on the channel's page sends a `build.test` event.
 
 ## Check the signature
 
@@ -96,7 +95,7 @@ added; ignore the ones you do not know.
 | `signing.expiring`                                                                                                                                                                                                              | `signing_expiring`                                                                                                                                              | [Signing](#signing-expiry)      |
 | `approval.requested`                                                                                                                                                                                                            | `approval_requested`                                                                                                                                            | [Approval](#approval-requested) |
 | `runner.offline`                                                                                                                                                                                                                | `runner_offline`                                                                                                                                                | [Runner](#runner-offline)       |
-| `build.test`                                                                                                                                                                                                                    | sent by **Test** only                                                                                                                                           | [Build](#build-events)          |
+| `build.test`                                                                                                                                                                                                                    | sent by **Send test** only                                                                                                                                      | [Build](#build-events)          |
 
 ### Build events
 

@@ -32,7 +32,7 @@ use crate::project_rbac::{
 };
 use crate::scheduler::{ReleaseEvent, ReleaseEventKind, Scheduler};
 use crate::store::write_audit_log;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, map_store_error as store_err, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -1544,13 +1544,6 @@ pub(crate) fn row_role(auth: &AuthUser, row: &SqliteRow) -> EffectiveProjectRole
         })
 }
 
-fn store_err(context: &'static str) -> impl FnOnce(sqlx::Error) -> (StatusCode, Json<ApiError>) {
-    move |error| {
-        error!(%error, "{context}");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", context)
-    }
-}
-
 #[derive(Deserialize)]
 pub struct ListReleasesQuery {
     project_id: Option<String>,
@@ -2305,18 +2298,15 @@ pub(crate) mod tests {
     }
 
     pub(crate) async fn pool() -> SqlitePool {
-        let pool = crate::store::test_db::pool().await;
-        for statement in [
+        crate::store::test_db::pool_with_sql(&[
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u1', 'dev@example.com', 'sub', 'developer', 0, 0)",
             "INSERT INTO projects (id, name, created_by, created_at, updated_at) VALUES ('p1', 'App', 'u1', 0, 0)",
             "INSERT INTO pipelines (id, project_id, name, created_at, updated_at) VALUES ('pl1', 'p1', 'main', 0, 0)",
             "INSERT INTO builds (id, project_id, pipeline_id, build_number, status, trigger_type, queued_at, created_at, updated_at) \
              VALUES ('b1', 'p1', 'pl1', 7, 'succeeded', 'manual', 0, 0, 0)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
-        pool
+        ])
+        .await
     }
 
     pub(crate) fn new_release(track: &str, policy: ReleasePolicy) -> NewRelease {

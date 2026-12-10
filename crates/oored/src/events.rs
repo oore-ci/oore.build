@@ -842,18 +842,15 @@ mod tests {
     }
 
     async fn pool() -> SqlitePool {
-        let pool = crate::store::test_db::pool().await;
-        for statement in [
+        crate::store::test_db::pool_with_sql(&[
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u1', 'dev@example.com', 'sub', 'developer', 0, 0)",
             "INSERT INTO projects (id, name, created_by, created_at, updated_at) VALUES ('p1', 'App', 'u1', 0, 0)",
             "INSERT INTO pipelines (id, project_id, name, created_at, updated_at) VALUES ('pl1', 'p1', 'main', 0, 0)",
             "INSERT INTO runners (id, name, token_hash, status, capabilities, created_at, updated_at) \
              VALUES ('r1', 'mac', 'hash', 'online', '{}', 0, 0)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
-        pool
+        ])
+        .await
     }
 
     async fn next_event(rx: &mut broadcast::Receiver<Sequenced>) -> LiveEvent {

@@ -24,18 +24,11 @@ pub(crate) fn scm_http_client() -> Result<&'static reqwest::Client, &'static str
     }
 }
 
-const FAVICON_DATA_URI: &str = "data:image/svg+xml;base64,PHN2ZwogIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIKICB2aWV3Qm94PSIxMDAgMTAwIDMyMCAzMjAiCiAgcm9sZT0iaW1nIgogIGFyaWEtbGFiZWxsZWRieT0idGl0bGUgZGVzY3JpcHRpb24iCj4KICA8dGl0bGUgaWQ9InRpdGxlIj5Pb3JlPC90aXRsZT4KICA8ZGVzYyBpZD0iZGVzY3JpcHRpb24iPgogICAgQSBjaXJjdWxhciBidWlsZCBzd2VlcCBjb25uZWN0aW5nIGEgc291cmNlIGNvbW1pdCB0byBhbiBhcnRpZmFjdC4KICA8L2Rlc2M+CiAgPGRlZnM+CiAgICA8bWFzawogICAgICBpZD0iY3V0b3V0cyIKICAgICAgeD0iMCIKICAgICAgeT0iMCIKICAgICAgd2lkdGg9IjUxMiIKICAgICAgaGVpZ2h0PSI1MTIiCiAgICAgIG1hc2tVbml0cz0idXNlclNwYWNlT25Vc2UiCiAgICA+CiAgICAgIDxyZWN0IHdpZHRoPSI1MTIiIGhlaWdodD0iNTEyIiBmaWxsPSJ3aGl0ZSIgLz4KICAgICAgPGNpcmNsZSBjeD0iMTczIiBjeT0iMzQ5IiByPSIxNiIgZmlsbD0iYmxhY2siIC8+CiAgICAgIDxyZWN0IHg9IjMyOSIgeT0iMTk3IiB3aWR0aD0iNjYiIGhlaWdodD0iMTEiIGZpbGw9ImJsYWNrIiAvPgogICAgPC9tYXNrPgogIDwvZGVmcz4KICA8ZyBmaWxsPSIjYmI0ZDAwIiBtYXNrPSJ1cmwoI2N1dG91dHMpIj4KICAgIDxjaXJjbGUKICAgICAgY3g9IjI1NCIKICAgICAgY3k9IjI2MCIKICAgICAgcj0iMTE5IgogICAgICBmaWxsPSJub25lIgogICAgICBzdHJva2U9IiNiYjRkMDAiCiAgICAgIHN0cm9rZS13aWR0aD0iMjIiCiAgICAvPgogICAgPGNpcmNsZSBjeD0iMTczIiBjeT0iMzQ5IiByPSIzNSIgLz4KICAgIDxyZWN0IHg9IjMxNSIgeT0iMTcwIiB3aWR0aD0iNzkiIGhlaWdodD0iOTAiIHJ4PSIxNSIgLz4KICA8L2c+Cjwvc3ZnPgo=";
+const FAVICON_DATA_URI: &str = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyMTQgMjE0IiByb2xlPSJpbWciIGFyaWEtbGFiZWxsZWRieT0idGl0bGUgZGVzY3JpcHRpb24iPgogIDx0aXRsZSBpZD0idGl0bGUiPk9vcmU8L3RpdGxlPgogIDxkZXNjIGlkPSJkZXNjcmlwdGlvbiI+VHdvIGNpcmNsZXM6IGFuIG9wZW4gcmluZyBmb3IgdGhlIHNvdXJjZSBhbmQgYSBzb2xpZCBkaXNjIGZvciB0aGUgYnVpbGQuPC9kZXNjPgogIDxzdHlsZT5jaXJjbGV7Y29sb3I6IzE3MTcxN31AbWVkaWEgKHByZWZlcnMtY29sb3Itc2NoZW1lOmRhcmspe2NpcmNsZXtjb2xvcjojZjJmMmYyfX08L3N0eWxlPgogIDxjaXJjbGUgY3g9IjUwIiBjeT0iMTA3IiByPSIzOCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJjdXJyZW50Q29sb3IiIHN0cm9rZS13aWR0aD0iMjQiIC8+PGNpcmNsZSBjeD0iMTY0IiBjeT0iMTA3IiByPSI1MCIgZmlsbD0iY3VycmVudENvbG9yIiAvPgo8L3N2Zz4K";
 
 // ── Shared HTML helpers ──────────────────────────────────────────
 
-/// Escape HTML special characters in a string.
-pub(crate) fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-}
+pub(crate) use crate::util::html_escape;
 
 pub(crate) fn favicon_data_uri() -> &'static str {
     FAVICON_DATA_URI
@@ -96,7 +89,7 @@ use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
 use crate::store::write_audit_log;
-use crate::util::api_err;
+use crate::util::{api_err, log_api_err, map_store_error};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -118,14 +111,7 @@ pub(crate) async fn require_remote_mode(
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
     let mode = crate::instance_settings::load_runtime_mode(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load runtime mode");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to determine runtime mode",
-            )
-        })?;
+        .map_err(map_store_error("Failed to determine runtime mode"))?;
 
     if mode != RuntimeMode::Remote {
         return Err(api_err(
@@ -135,6 +121,44 @@ pub(crate) async fn require_remote_mode(
         ));
     }
 
+    Ok(())
+}
+
+/// Validate that a redirect URL belongs to configured trusted frontend origins.
+pub(crate) fn validate_redirect_origin(
+    url: &str,
+    allowed_origins: &[String],
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    let parsed = url::Url::parse(url).map_err(|_| {
+        api_err(
+            StatusCode::BAD_REQUEST,
+            "invalid_redirect_url",
+            "redirect_url is not a valid URL",
+        )
+    })?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            "invalid_redirect_url",
+            "redirect_url must not contain credentials",
+        ));
+    }
+
+    let matches_allowed = allowed_origins.iter().any(|candidate| {
+        let Ok(candidate_url) = url::Url::parse(candidate) else {
+            return false;
+        };
+        parsed.scheme() == candidate_url.scheme()
+            && parsed.host_str() == candidate_url.host_str()
+            && parsed.port_or_known_default() == candidate_url.port_or_known_default()
+    });
+    if !matches_allowed {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            "invalid_redirect_url",
+            "redirect_url must match a configured redirect origin",
+        ));
+    }
     Ok(())
 }
 
@@ -494,26 +518,12 @@ pub async fn list_integrations(
         .build_query_scalar()
         .fetch_one(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to count integrations");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to list integrations",
-            )
-        })?;
+        .map_err(map_store_error("Failed to list integrations"))?;
     let active_total: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM integrations WHERE status = 'active'")
             .fetch_one(pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to count active integrations");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to list integrations",
-                )
-            })?;
+            .map_err(map_store_error("Failed to list integrations"))?;
 
     let mut query = QueryBuilder::<Sqlite>::new("SELECT * FROM integrations WHERE 1 = 1");
     if let Some(provider) = &params.provider {
@@ -533,14 +543,11 @@ pub async fn list_integrations(
         .push_bind(limit)
         .push(" OFFSET ")
         .push_bind(offset);
-    let rows = query.build().fetch_all(pool).await.map_err(|e| {
-        error!(error = %e, "failed to list integrations");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to list integrations",
-        )
-    })?;
+    let rows = query
+        .build()
+        .fetch_all(pool)
+        .await
+        .map_err(map_store_error("Failed to list integrations"))?;
 
     let integrations = rows.iter().map(row_to_integration).collect();
 
@@ -565,14 +572,7 @@ pub async fn get_integration(
         .bind(&id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to fetch integration");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch integration",
-            )
-        })?
+        .map_err(map_store_error("Failed to fetch integration"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Integration not found"))?;
 
     let integration = row_to_integration(&row);
@@ -716,14 +716,7 @@ pub async fn delete_integration(
         .bind(&id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to fetch integration");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch integration",
-            )
-        })?
+        .map_err(map_store_error("Failed to fetch integration"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Integration not found"))?;
 
     let provider: String = row.get("provider");
@@ -748,14 +741,9 @@ pub async fn delete_integration(
     }
 
     // Credentials, installations, repositories, and webhooks cascade from the integration.
-    delete_integration_records(pool, &id).await.map_err(|e| {
-        error!(error = %e, "failed to delete integration");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to delete integration",
-        )
-    })?;
+    delete_integration_records(pool, &id)
+        .await
+        .map_err(map_store_error("Failed to delete integration"))?;
 
     let details = serde_json::json!({
         "provider": provider,
@@ -821,14 +809,7 @@ pub async fn list_repositories(
         .build_query_scalar()
         .fetch_one(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to count repositories");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to list repositories",
-            )
-        })?;
+        .map_err(map_store_error("Failed to list repositories"))?;
 
     let mut query = QueryBuilder::<Sqlite>::new(
         "SELECT r.* FROM integration_repositories r JOIN integration_installations i ON i.id = r.installation_id WHERE i.integration_id = ",
@@ -844,14 +825,11 @@ pub async fn list_repositories(
         .push_bind(limit)
         .push(" OFFSET ")
         .push_bind(offset);
-    let rows = query.build().fetch_all(pool).await.map_err(|e| {
-        error!(error = %e, "failed to list repositories");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to list repositories",
-        )
-    })?;
+    let rows = query
+        .build()
+        .fetch_all(pool)
+        .await
+        .map_err(map_store_error("Failed to list repositories"))?;
 
     let repositories = rows.iter().map(row_to_repository).collect();
 
@@ -889,14 +867,7 @@ pub async fn list_source_repositories(
         .build_query_scalar()
         .fetch_one(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to count source repositories");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to list repositories",
-            )
-        })?;
+        .map_err(map_store_error("Failed to list repositories"))?;
 
     let mut query = QueryBuilder::<Sqlite>::new(
         "SELECT r.*, i.id AS source_integration_id, i.provider AS source_provider, i.host_url AS source_host_url FROM integration_repositories r JOIN integration_installations x ON x.id = r.installation_id JOIN integrations i ON i.id = x.integration_id",
@@ -913,14 +884,11 @@ pub async fn list_source_repositories(
         .push_bind(limit)
         .push(" OFFSET ")
         .push_bind(offset);
-    let rows = query.build().fetch_all(pool).await.map_err(|e| {
-        error!(error = %e, "failed to list source repositories");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to list repositories",
-        )
-    })?;
+    let rows = query
+        .build()
+        .fetch_all(pool)
+        .await
+        .map_err(map_store_error("Failed to list repositories"))?;
 
     let repositories = rows
         .iter()
@@ -1013,14 +981,11 @@ pub async fn repository_avatar(
         .header(header::CONTENT_TYPE, content_type)
         .header(header::CACHE_CONTROL, "private, max-age=3600")
         .body(Body::from(body))
-        .map_err(|e| {
-            error!(error = %e, "failed to build repository avatar response");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "response_error",
-                "Failed to return the repository avatar",
-            )
-        })
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "response_error",
+            "Failed to return the repository avatar",
+        ))
 }
 
 /// `GET /v1/integrations/{id}/installations` — list installations for an integration.
@@ -1054,10 +1019,7 @@ pub async fn list_installations(
     .bind(&id)
     .fetch_all(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to list installations");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to list installations")
-    })?;
+    .map_err(map_store_error("Failed to list installations"))?;
 
     let installations = rows.iter().map(row_to_installation).collect();
 
@@ -1084,14 +1046,7 @@ pub async fn sync_installations(
             .bind(&id)
             .fetch_optional(&pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to fetch integration provider");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to fetch integration",
-                )
-            })?;
+            .map_err(map_store_error("Failed to fetch integration"))?;
 
     let provider = provider
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Integration not found"))?;

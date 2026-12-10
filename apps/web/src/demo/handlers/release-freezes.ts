@@ -70,9 +70,9 @@ function demoTrends(days: number): BuildTrendsResponse {
     flaky_tests: [
       {
         project_id: PROJECT_IDS.nativePayments,
-        project_name: 'Payments',
+        project_name: 'NativePayments',
         pipeline_id: PIPELINE_IDS.paymentsAll,
-        pipeline_name: 'All platforms',
+        pipeline_name: 'Multi-platform Release',
         suite: 'test/payment_flow_test.dart',
         name: 'card payment times out on slow network',
         occurrences: 3,
@@ -84,9 +84,9 @@ function demoTrends(days: number): BuildTrendsResponse {
       },
       {
         project_id: PROJECT_IDS.flutterShop,
-        project_name: 'Shop',
+        project_name: 'FlutterShop',
         pipeline_id: PIPELINE_IDS.shopAndroid,
-        pipeline_name: 'Android release',
+        pipeline_name: 'Android Release',
         suite: 'test/cart_test.dart',
         name: 'restores the cart after sign-in',
         occurrences: 1,
@@ -100,9 +100,9 @@ function demoTrends(days: number): BuildTrendsResponse {
     slower_steps: [
       {
         project_id: PROJECT_IDS.flutterShop,
-        project_name: 'Shop',
+        project_name: 'FlutterShop',
         pipeline_id: PIPELINE_IDS.shopIos,
-        pipeline_name: 'iOS release',
+        pipeline_name: 'iOS Release',
         step: 'flutter build ipa',
         before_seconds: 412,
         after_seconds: 598,

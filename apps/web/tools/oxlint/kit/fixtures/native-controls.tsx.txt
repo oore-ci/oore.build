@@ -1,0 +1,18 @@
+// `kit-rules.test.js` lints a copy of this file inside a kit folder and
+// expects `sdk-controls` to fire on every native control and widget role.
+import { Button } from '@ui-sdk/solid/button'
+
+export function NativeControls() {
+  return (
+    <form>
+      <label>
+        Name
+        <input />
+      </label>
+      <button type="button">Save</button>
+      <div role="switch" aria-checked="false" />
+      <div role="group">A group is not a widget</div>
+      <Button>The UI SDK's button is fine</Button>
+    </form>
+  )
+}

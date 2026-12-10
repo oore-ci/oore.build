@@ -171,4 +171,44 @@ export const demoArtifacts: DemoArtifactData = {
       created_at: ago(171540),
     },
   ],
+  // The newest FlutterShop build: what a tester installs first.
+  [BUILD_IDS.succeeded8]: [
+    {
+      id: 'art-008',
+      build_id: BUILD_IDS.succeeded8,
+      name: 'flutter-shop-release.apk',
+      artifact_type: 'apk',
+      file_path: 'build/app/outputs/flutter-apk/app-release.apk',
+      file_size: 22649241,
+      checksum: 'sha256:f6a7b8c9d0e1...',
+      metadata: {
+        android_app: { version_name: '2.6.0', version_code: '146' },
+      },
+      state: 'available',
+      created_at: ago(240),
+    },
+    {
+      id: 'art-009',
+      build_id: BUILD_IDS.succeeded8,
+      name: 'FlutterShop.ipa',
+      artifact_type: 'ipa',
+      file_path: 'build/ios/ipa/FlutterShop.ipa',
+      file_size: 33240883,
+      checksum: 'sha256:a7b8c9d0e1f2...',
+      metadata: {
+        ios_app: {
+          bundle_identifier: 'build.oore.fluttershop',
+          display_name: 'Flutter Shop',
+          version: '2.6.0',
+          build_number: '146',
+        },
+        ios_signing: {
+          bundle_ids: ['build.oore.fluttershop'],
+          effective_export_method: 'ad-hoc',
+        },
+      },
+      state: 'available',
+      created_at: ago(240),
+    },
+  ],
 }

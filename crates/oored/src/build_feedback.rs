@@ -26,7 +26,7 @@ use crate::extractors::AuthUser;
 use crate::project_rbac::{
     ProjectPermission, require_project_permission, resolve_effective_project_role,
 };
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, log_api_err, now_unix};
 
 type ApiFailure = (StatusCode, Json<ApiError>);
 
@@ -503,14 +503,11 @@ pub async fn get_build_feedback_screenshot(
         )
         .header(header::CACHE_CONTROL, "private, no-store")
         .body(Body::from(bytes))
-        .map_err(|e| {
-            error!(error = %e, "failed to build screenshot response");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "response_error",
-                "Failed to send the screenshot",
-            )
-        })
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "response_error",
+            "Failed to send the screenshot",
+        ))
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 ---
 title: 'Build your first iOS app'
 status: implemented
-description: 'Create an iOS pipeline and run an unsigned release build to prove that Xcode can build your app.'
+description: 'Add an iOS pipeline and run an unsigned release build to prove that Xcode can build your app.'
 ---
 
 On this page you build your app for iOS without signing it. The result is not
@@ -25,33 +25,33 @@ The command ends with `All selected required checks passed.` It checks the
 signing tools, not your certificates. Oore checks signing credentials in each
 build.
 
-## 1. Create the app
+## 1. Add the app
 
 If you already added this app to Oore in the Android path, open it and
 go to the next step.
 
-1. In the Oore web UI, open **Apps** and select **New app**.
-2. Enter a **Name**.
-3. In **Path**, enter the absolute path to the app's Git repository.
-4. Select **Create app**.
+1. In the Oore web UI, open **Apps** and select **Add app**.
+2. In **Path**, enter the absolute path to the app's Git repository.
+   **Name** follows the folder's name.
+3. Select **Add app**.
 
-Creating an app trusts that repository's code to run with your macOS
+Adding an app trusts that repository's code to run with your macOS
 account's permissions. Use a repository you would run on this Mac yourself.
 
-## 2. Create an iOS pipeline
+## 2. Add an iOS pipeline
 
-1. On the app's **Pipelines** tab, select **Set up a build**, or
-   **Add pipeline** if the app already has one.
-2. Under **Start from**, select **Custom**.
-3. Under **Basics**, enter `iOS` as the **Pipeline name**. Under
-   **Platforms**, clear **Android** and select **iOS**.
-4. Under **Build > Artifacts**, replace the pattern with:
+1. On the app's page, select **Add pipeline**. When the app already has a
+   pipeline, the action is in the app's menu.
+2. In **Builds**, pick **iOS test app**. In **Name**, enter `iOS`.
+3. Select **Add pipeline**. Oore opens the pipeline.
+4. In the pipeline's **Builds** row, select **Change**. In **Files**, replace
+   the pattern with:
 
    ```text
    build/ios/iphoneos/*.app
    ```
 
-5. Select **Create pipeline**.
+5. Select **Save**.
 
 Without signing, Oore runs `flutter build ios --release --no-codesign`. That
 command produces `Runner.app` instead of an `.ipa`, so the pattern above
@@ -59,12 +59,12 @@ collects the app bundle. Oore zips it as `Runner.app.zip`.
 
 ## 3. Run the build
 
-In **Run build**, check the **Branch**, then select **Run build**. Oore opens
-the build page.
+On the pipeline's page, select **Run build**. Check the **Branch**, then
+select **Run build** again. Oore opens the build page.
 
 ## Check the result
 
-The build ends as **Succeeded**, and **Artifacts** lists `Runner.app.zip`.
+The build ends as **Succeeded**, and **Files** lists `Runner.app.zip`.
 Your app compiles for iOS on this Mac.
 
 ## Troubleshooting
@@ -76,7 +76,7 @@ or `brew install cocoapods` if you use Homebrew. Then run the build again.
 
 **The build fails with "artifact patterns matched no files"**
 
-The pattern does not match the build output. Check that the pattern is
+The pattern does not match the build output. Check that **Files** is
 exactly `build/ios/iphoneos/*.app`.
 
 **Xcode reports that a license or first launch is not complete**

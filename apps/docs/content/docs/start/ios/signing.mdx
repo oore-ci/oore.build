@@ -48,26 +48,37 @@ Keep the `.p8` file in a secure place outside Oore as well.
 
 ## 3. Store the key in Oore
 
-1. In Oore, open **Settings > Secrets and credentials**.
-2. Under **App Store Connect API keys**, select **Add key**.
+1. In Oore, open **Settings > Secrets and keys**.
+2. Under **Store keys**, select **Add key**. Keep **Store** on
+   **App Store Connect**.
 3. Enter a **Name**, the **Key ID**, and the **Issuer ID**, and choose the
-   `.p8` file for **Private key (.p8)**.
-4. Select **Add key**.
+   `.p8` file for **Private key**.
+4. Select **Save**.
 
-Every pipeline on this instance can now use the key without another upload.
+Every app on this instance can now use the key without another upload.
 
-## 4. Turn on iOS signing
+## 4. Connect the app to the App Store
 
-1. Open the `iOS` pipeline and its **Signing** row.
-2. Under **iOS**, turn on **Enable iOS signing**.
-3. For **Distribution**, choose **App Store**.
-4. For **Signing mode**, choose **API (App Store Connect automation)**.
-5. Enter your **Apple Team ID**. In **Bundle identifiers**, enter the app's
-   bundle ID. Add one line for each app extension, after the main app.
-6. For **App Store Connect API key**, choose the key you added.
-7. Select **Save changes**.
-8. Open the **Build** row. Under **Artifacts**, replace the pattern with
-   `build/ios/ipa/*.ipa`, then select **Save changes**.
+1. Open the app's **Settings** tab. In the **App Store** row, select
+   **Connect**.
+2. For **Key**, choose the key you added. In **Bundle ID**, enter the app's
+   bundle ID.
+3. Select **Save**.
+
+## 5. Turn on iOS signing
+
+1. Open the `iOS` pipeline. In its **iOS signing** row, select **Change**.
+2. For **Certificate**, choose **From App Store Connect**.
+3. Enter your **Team ID**. **Bundle IDs** starts with the app's bundle ID.
+   Add each app extension after it, separated by commas.
+4. For **Distribution**, keep **App Store**.
+5. Select **Save**.
+6. In the **Builds** row, select **Change**. In **Files**, replace the
+   pattern with `build/ios/ipa/*.ipa`, then select **Save**.
+
+Saving iOS signing asks App Store Connect for an Apple Distribution
+certificate and an App Store provisioning profile for each bundle ID. If
+Apple refuses, the sheet stays open and shows Apple's reason.
 
 Every upload to App Store Connect needs a higher build number than the last
 one for that version. The build number comes from the number after `+` in
@@ -75,25 +86,12 @@ one for that version. The build number comes from the number after `+` in
 To give every build a new number instead, see
 [Version codes](/reference/config/oore-yaml#version-codes).
 
-## 5. Sync the profiles
-
-When the save changed the distribution, the editor already synced the
-profiles. If the save message says how many provisioning profiles were
-synced from App Store Connect, skip this step.
-
-1. Open the **Signing** row again.
-2. Select **Sync profiles** beside the **iOS** heading.
-
-Oore asks App Store Connect for an Apple Distribution certificate and an App
-Store provisioning profile for each bundle ID. It shows
-**iOS signing sync completed** with the number of profiles it synced.
-
 ## 6. Run a signed build
 
 Stay logged in to your macOS account while iOS builds run. Apple signing
 needs your login session, and a build stops before checkout without one.
 
-Select **Run build**, keep the `iOS` pipeline and branch, and select
+On the pipeline's page, select **Run build**, keep the branch, and select
 **Run build** again.
 
 With signing on, the runner builds an `.ipa` and signs every bundle in it with
@@ -102,7 +100,7 @@ certificate, or profiles.
 
 ## Check the result
 
-The build ends as **Succeeded**, and **Artifacts** lists an `.ipa` file.
+The build ends as **Succeeded**, and **Files** lists an `.ipa` file.
 Download it and check its signature:
 
 ```bash
@@ -119,7 +117,7 @@ TestFlight, which you set up next.
 
 ## Troubleshooting
 
-**Sync profiles fails or finds no profile**
+**Saving iOS signing fails or finds no profile**
 
 Check that the Apple Team ID and bundle ID are exact, that the app exists in
 App Store Connect, and that the API key has the **Admin** role.
@@ -131,12 +129,13 @@ the build again.
 
 **The build reports a missing profile for an extension**
 
-Add the extension's bundle ID on its own line in **Bundle identifiers**, save,
-and select **Sync profiles** again.
+Add the extension's bundle ID to **Bundle IDs** and select **Save**. The save
+gets the profiles again.
 
 **You sign with a certificate from Keychain Access instead**
 
-Use **Manual (.p12 + provisioning profiles)** as the signing mode. See
+Add the `.p12` and its provisioning profiles to the app's signing library,
+and choose it as the **Certificate**. See
 [Configure manual iOS signing](/build/sign/ios/manual).
 
 ## Next step

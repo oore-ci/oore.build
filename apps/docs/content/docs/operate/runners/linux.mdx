@@ -100,16 +100,16 @@ under your own process supervisor instead.
 
 Open **Settings > Runners**. The runner shows its distribution, such as
 **Ubuntu 24.04 LTS · x86_64**, and its labels: `linux`, `ubuntu`,
-`ubuntu-24` and `x86_64`. Under **Can build**, Android shows a check mark once
-its tools are found.
+`ubuntu-24` and `x86_64`. **Build tools** on the runner's page lists what is
+still missing for Android.
 
 Pipelines without runner labels still go to macOS runners. To build an
 Android pipeline on Linux, give it the `linux` label:
 
 - In `.oore.yaml`, set `runs_on: linux` and push it to the default branch.
   Pipelines that build from the file take the label from it.
-- For a pipeline without a file, open its **Build** row and enter `linux` under
-  **Runner labels (optional)**.
+- For a pipeline without a file, set `runs_on` to `["linux"]` in its
+  `execution_config` through the API.
 
 Oore rejects `runs_on: linux` for a pipeline that also builds iOS or macOS,
 or that uses `isolation: vm`. Split those into an Android pipeline and an iOS
@@ -128,11 +128,11 @@ they do on a Mac.
 sudo systemctl restart oore-runner.service
 ```
 
-The **Update** action in the web UI updates macOS installations only.
+**Update Oore** in the web UI updates macOS installations only.
 
 ## Troubleshooting
 
-### Android shows **needs Android SDK** or **needs Java**
+### The runner says the Android SDK or Java is missing
 
 The service did not find the tool. Fix the shell's `PATH`, `ANDROID_HOME` or
 `JAVA_HOME`, then run `oore runner install-service` again. The runner checks

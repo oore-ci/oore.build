@@ -33,14 +33,14 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::api_tokens::{
     TokenLimits, create_api_token, decode_abilities, decode_project_ids, encode_list,
-    resolve_token_limits,
 };
 use crate::extractors::AuthUser;
-use crate::rbac;
-use crate::session::{Ability, AuthSource};
+use crate::session::Ability;
 use crate::store::write_audit_log;
-use crate::token::{DEFAULT_API_TOKEN_TTL_SECS, generate_token, hash_token};
-use crate::util::{api_err, now_unix};
+#[cfg(test)]
+use crate::token::DEFAULT_API_TOKEN_TTL_SECS;
+use crate::token::{generate_token, hash_token};
+use crate::util::{api_err, clean_text, map_store_error, now_unix};
 
 type ApiFailure = (StatusCode, Json<ApiError>);
 
@@ -57,8 +57,6 @@ const USER_CODE_ALPHABET: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
 const USER_CODE_LEN: usize = 8;
 const MAX_CLIENT_NAME_CHARS: usize = 100;
 const MAX_USER_AGENT_CHARS: usize = 200;
-/// The longest a device token may last.
-const MAX_TOKEN_TTL_SECS: i64 = 366 * 86_400;
 /// Decided and expired requests are kept this long, then removed.
 const KEEP_FINISHED_SECS: i64 = 86_400;
 
@@ -201,19 +199,6 @@ fn normalize_user_code(raw: &str) -> Option<String> {
         .then_some(code)
 }
 
-/// Printable text only, trimmed and cut to `max` characters.
-fn clean_text(raw: &str, max: usize) -> String {
-    raw.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(max)
-        .collect()
-}
-
 /// The approval page in the web app, on the origin people open it at.
 async fn verification_url(state: &AppState) -> String {
     let origins = state.allowed_origins.read().await.clone();
@@ -235,11 +220,6 @@ fn status_of(row: &SqliteRow, now: i64) -> DeviceLoginStatus {
     }
 }
 
-/// What a person may give a device token: the abilities their role holds.
-fn grantable_abilities(role: &str) -> Vec<Ability> {
-    Ability::implied_by_role(role)
-}
-
 fn summary(row: &SqliteRow, approver_role: &str, now: i64) -> DeviceLoginRequestSummary {
     DeviceLoginRequestSummary {
         user_code: display_user_code(&row.get::<String, _>("user_code")),
@@ -250,7 +230,7 @@ fn summary(row: &SqliteRow, approver_role: &str, now: i64) -> DeviceLoginRequest
         expires_at: row.get("expires_at"),
         status: status_of(row, now),
         role: approver_role.to_string(),
-        available_abilities: grantable_abilities(approver_role),
+        available_abilities: Ability::implied_by_role(approver_role),
     }
 }
 
@@ -290,14 +270,7 @@ pub async fn start(
         store
             .load()
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to load setup state for device sign-in");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to load setup state",
-                )
-            })?
+            .map_err(map_store_error("Failed to load setup state"))?
             .setup_state
     };
     if setup_state != SetupState::Ready {
@@ -598,14 +571,12 @@ async fn issue_token(
 /// Only a person in a browser session may approve: an API token must not be
 /// able to mint more tokens through a side door.
 async fn require_person(state: &AppState, auth: &AuthUser) -> Result<(), ApiFailure> {
-    if auth.0.auth_source != AuthSource::Session || auth.0.token.is_some() {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
-            "session_required",
-            "Approve sign-in requests in the web app, signed in as yourself. API tokens cannot.",
-        ));
-    }
-    rbac::check_permission(&state.enforcer, &auth.0.role, "api_tokens", "write").await
+    crate::api_tokens::require_browser_token_manager(
+        state,
+        auth,
+        "Approve sign-in requests in the web app, signed in as yourself. API tokens cannot.",
+    )
+    .await
 }
 
 async fn load_by_user_code(state: &AppState, raw: &str) -> Result<SqliteRow, ApiFailure> {
@@ -668,40 +639,19 @@ pub async fn approve(
     let row = load_by_user_code(&state, &user_code).await?;
     require_pending(&row, now)?;
 
-    // Never more than the approver's own role holds.
-    let grantable = grantable_abilities(&auth.0.role);
-    if let Some(extra) = req
-        .abilities
-        .iter()
-        .flatten()
-        .find(|ability| !grantable.contains(ability))
-    {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
-            "ability_escalation",
-            format!(
-                "Your role cannot give the '{}' ability, because it does not hold it",
-                extra.as_str()
-            ),
-        ));
-    }
-    let limits = resolve_token_limits(
+    let grant = crate::api_tokens::validate_delegated_token_grant(
         &state.db,
         &auth.0,
         req.abilities.as_deref(),
         req.project_ids.as_deref(),
         req.approval_abilities.as_deref(),
+        req.expires_at,
+        now,
     )
     .await?;
-    let abilities = limits.abilities.clone().unwrap_or_default();
-    let expires_at = req.expires_at.unwrap_or(now + DEFAULT_API_TOKEN_TTL_SECS);
-    if expires_at <= now || expires_at > now + MAX_TOKEN_TTL_SECS {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_expiry",
-            "Token expiry must be in the future and within a year",
-        ));
-    }
+    let limits = grant.limits;
+    let abilities = grant.abilities;
+    let expires_at = grant.expires_at;
 
     let id: String = row.get("id");
     let updated = sqlx::query(

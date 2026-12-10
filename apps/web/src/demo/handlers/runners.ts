@@ -58,6 +58,33 @@ export const runnerHandlers = [
     })
   }),
 
+  demoApi.getRunner(async ({ params }) => {
+    await delay(150)
+    const runner = demoState.runners.find((r) => r.id === params.runner_id)
+    if (!runner) {
+      return HttpResponse.json(
+        { error: 'Runner not found', code: 'not_found' },
+        { status: 404 },
+      )
+    }
+    return HttpResponse.json({ runner })
+  }),
+
+  demoApi.deleteRunner(async ({ params, request }) => {
+    await delay(200)
+    const forbidden = requireDemoInstancePermission(request, 'runners:write')
+    if (forbidden) return forbidden
+    const index = demoState.runners.findIndex((r) => r.id === params.runner_id)
+    if (index === -1) {
+      return HttpResponse.json(
+        { error: 'Runner not found', code: 'not_found' },
+        { status: 404 },
+      )
+    }
+    demoState.runners.splice(index, 1)
+    return new HttpResponse(null, { status: 204 })
+  }),
+
   demoApi.updateRunner(async ({ params, request }) => {
     await delay(200)
     const forbidden = requireDemoInstancePermission(request, 'runners:write')

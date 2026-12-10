@@ -6,6 +6,8 @@ import defaultMdxComponents from 'fumadocs-ui/mdx'
 import CodeBlock from '@/components/code-block.astro'
 import { Docs } from '@/components/docs'
 import Layout from '@/components/layout.astro'
+import { OpenAPIDocs } from '@/components/openapi-docs'
+import { pruneOpenAPIDocument } from '@/lib/prune-openapi'
 import { canonicalUrl } from '@/lib/shared'
 import {
   isAuthoredPage,
@@ -34,15 +36,15 @@ if (!page) {
 
 const operation = openAPIOperationDetails(page)
 const pageTitle =
-  operation?.title ?? page.data.title ?? 'Oore CI API reference'
+  operation?.title ?? page.data.title ?? 'Oore API reference'
 const description =
   operation?.description ??
   page.data.description ??
-  'Documentation for installing, operating, and integrating Oore CI.'
+  'Documentation for installing, operating, and integrating Oore.'
 const documentTitle =
-  pageTitle === 'Oore CI documentation'
-    ? 'Oore CI docs'
-    : `${pageTitle} | Oore CI docs`
+  pageTitle === 'Oore documentation'
+    ? 'Oore docs'
+    : `${pageTitle} | Oore docs`
 const canonical = canonicalUrl(page.slugs)
 const markdownHref = page.slugs.length === 0 ? '/index.md' : `${page.url}.md`
 const socialImage = canonicalUrl(['og-image.png'])
@@ -64,11 +66,22 @@ if (isAuthoredPage(page)) {
   }))
 } else {
   toc = page.data.toc ?? []
+  const rawProps = page.data.getOpenAPIPageProps()
   openapiPage = {
     title: pageTitle,
     description,
     operation,
-    props: page.data.getOpenAPIPageProps(),
+    props: {
+      ...rawProps,
+      payload: {
+        ...rawProps.payload,
+        bundled: pruneOpenAPIDocument(
+          rawProps.payload.bundled,
+          rawProps.operations,
+          rawProps.webhooks,
+        ),
+      },
+    },
   }
 }
 ---
@@ -79,7 +92,7 @@ if (isAuthoredPage(page)) {
     <meta name="title" content={documentTitle} />
     <meta name="description" content={description} />
     <link rel="canonical" href={canonical} />
-    <meta property="og:site_name" content="Oore CI docs" />
+    <meta property="og:site_name" content="Oore docs" />
     <meta property="og:type" content="website" />
     <meta property="og:title" content={documentTitle} />
     <meta property="og:description" content={description} />
@@ -125,7 +138,7 @@ if (isAuthoredPage(page)) {
         </div>
       </Docs>
     ) : openapiPage ? (
-      <Docs
+      <OpenAPIDocs
         tree={pageTree}
         pathname={page.url}
         params={Astro.params}

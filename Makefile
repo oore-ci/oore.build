@@ -77,8 +77,10 @@ dev-demo:
 preview-web:
 	cd apps/web && bun run preview
 
+# The build is checked against budget.json: allowed runtime dependencies,
+# first-paint script size, one stylesheet, and no demo code in production.
 build-web:
-	cd apps/web && bun run build
+	cd apps/web && bun run build && bun run check:build
 
 deploy-web: build-web
 	$(WRANGLER) pages deploy apps/web/dist --project-name=$(PAGES_PROJECT_WEB)$(PAGES_BRANCH_FLAG)$(PAGES_COMMIT_HASH_FLAG)$(PAGES_COMMIT_MESSAGE_FLAG) --commit-dirty=true
@@ -87,7 +89,7 @@ deploy-web-dist:
 	$(WRANGLER) pages deploy apps/web/dist --project-name=$(PAGES_PROJECT_WEB)$(PAGES_BRANCH_FLAG)$(PAGES_COMMIT_HASH_FLAG)$(PAGES_COMMIT_MESSAGE_FLAG) --commit-dirty=true
 
 build-demo:
-	cd apps/web && bun run build:demo
+	cd apps/web && bun run build:demo && bun run check:build --demo
 
 deploy-demo: build-demo
 	$(WRANGLER) pages deploy apps/web/dist --project-name=$(PAGES_PROJECT_DEMO)$(PAGES_BRANCH_FLAG)$(PAGES_COMMIT_HASH_FLAG)$(PAGES_COMMIT_MESSAGE_FLAG) --commit-dirty=true
@@ -99,7 +101,7 @@ lint-web:
 	cd apps/web && bun run lint
 
 test-web:
-	cd apps/web && bun test src
+	cd apps/web && bun test ./src ./tools
 
 # Documentation and public site
 dev-docs:
@@ -241,14 +243,14 @@ clean-rust-debug:
 
 # OpenAPI
 gen-openapi:
-	cargo run -p oore-contract --bin openapi-export --locked > apps/docs/public/openapi.json
+	cargo run -p oore-contract --features openapi --bin openapi-export --locked > apps/docs/public/openapi.json
 	@echo "OpenAPI spec generated → apps/docs/public/openapi.json"
 
 check-openapi:
 	@set -eu; \
 		openapi_tmp="$$(mktemp)"; \
 		trap 'rm -f "$$openapi_tmp"' EXIT; \
-		cargo run -p oore-contract --bin openapi-export --locked > "$$openapi_tmp"; \
+		cargo run -p oore-contract --features openapi --bin openapi-export --locked > "$$openapi_tmp"; \
 		if ! cmp -s apps/docs/public/openapi.json "$$openapi_tmp"; then \
 			echo "apps/docs/public/openapi.json is stale; run make gen-openapi"; \
 			exit 1; \
@@ -299,7 +301,6 @@ check-client-openapi:
 	bun tools/check-client-openapi.ts apps/docs/public/openapi.json
 
 validate-web-launcher: build-web
-	bun test apps/web/tools/oore-web.test.js
 	bash tools/validate-standalone-web.sh
 
 validate-frontend: format-check lint-web test-web check-client-openapi validate-web-launcher

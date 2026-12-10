@@ -34,7 +34,7 @@ use crate::logs::{load_step_log_rows, require_build_log_read, require_build_perm
 use crate::project_rbac::ProjectPermission;
 use crate::rbac::check_permission;
 use crate::store::write_audit_log;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, map_store_error as store_error, now_unix};
 
 type ApiError2 = (StatusCode, Json<ApiError>);
 type ApiResult<T> = Result<Json<T>, ApiError2>;
@@ -217,13 +217,6 @@ async fn calls_since(pool: &SqlitePool, since: i64, source: Option<&str>) -> any
     .bind(source)
     .fetch_one(pool)
     .await?)
-}
-
-fn store_error(message: &'static str) -> impl FnOnce(anyhow::Error) -> ApiError2 {
-    move |e| {
-        error!(error = %e, "{message}");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
-    }
 }
 
 /// `GET /v1/settings/ai`
@@ -425,7 +418,7 @@ pub async fn update_ai_settings(
     .bind(now)
     .execute(&state.db)
     .await
-    .map_err(|e| store_error("Failed to save AI settings")(e.into()))?;
+    .map_err(store_error("Failed to save AI settings"))?;
     settings.updated_at = Some(now);
 
     let action = match (was_enabled, settings.enabled) {
@@ -1143,7 +1136,7 @@ impl StartError {
                 "ai_limit_reached",
                 format!("This instance has made its {DAILY_LIMIT} model calls for today"),
             ),
-            Self::Store(e) => store_error("Failed to explain the build")(e),
+            Self::Store(e) => crate::util::store_error("Failed to explain the build", e),
         }
     }
 }
@@ -1534,24 +1527,15 @@ mod tests {
     const KEY: [u8; 32] = [7u8; 32];
 
     async fn pool() -> SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
-        sqlx::query(
+        crate::store::test_db::pool_with_sql(&[
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u1', 'a@example.com', 'sub', 'owner', 0, 0); \
              INSERT INTO projects (id, name, created_by, created_at, updated_at) \
              VALUES ('p1', 'Shop', 'u1', 0, 0); \
              INSERT INTO pipelines (id, project_id, name, created_at, updated_at) \
              VALUES ('pl1', 'p1', 'Release', 0, 0);",
-        )
-        .execute(&pool)
+        ])
         .await
-        .unwrap();
-        pool
     }
 
     const FAILURE: &str = "Because shop depends on intl ^0.20.0 which doesn't match any versions, version solving failed.";

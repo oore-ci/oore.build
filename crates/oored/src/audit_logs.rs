@@ -13,12 +13,11 @@ use oore_contract::{
 };
 use serde::Deserialize;
 use sqlx::{Row, SqlitePool};
-use tracing::error;
 
 use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -311,14 +310,7 @@ pub async fn list_audit_logs(
     query_audit_logs(&state.db, &params, &order_by, limit, offset)
         .await
         .map(Json)
-        .map_err(|e| {
-            error!(error = %e, "failed to list audit logs");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to list audit logs",
-            )
-        })
+        .map_err(map_store_error("Failed to list audit logs"))
 }
 
 /// The audit log spans every app, so a token limited to chosen apps may not
@@ -637,14 +629,7 @@ pub async fn get_audit_log_activity(
     audit_log_activity(&state.db, now_unix(), days, offset_minutes)
         .await
         .map(Json)
-        .map_err(|e| {
-            error!(error = %e, "failed to summarize audit activity");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to summarize audit activity",
-            )
-        })
+        .map_err(map_store_error("Failed to summarize audit activity"))
 }
 
 #[cfg(test)]
@@ -654,8 +639,7 @@ mod tests {
     const DAY: i64 = SECONDS_PER_DAY;
 
     async fn pool() -> SqlitePool {
-        let pool = crate::store::test_db::pool().await;
-        for statement in [
+        crate::store::test_db::pool_with_sql(&[
             "INSERT INTO users (id, email, oidc_subject, display_name, role, created_at, updated_at) \
              VALUES ('u1', 'alex@example.com', 's1', 'Alex Chen', 'owner', 0, 0), \
                     ('u2', 'sam@example.com', 's2', NULL, 'developer', 0, 0)",
@@ -671,10 +655,8 @@ mod tests {
             "INSERT INTO artifact_download_tokens (id, artifact_id, token_hash, prefix, created_by, \
                                                    expires_at, created_at) \
              VALUES ('t1', 'a1', 'hash', 'bbd83621', 'u1', 0, 0)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
-        pool
+        ])
+        .await
     }
 
     async fn record(

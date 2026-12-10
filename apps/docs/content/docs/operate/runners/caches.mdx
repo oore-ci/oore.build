@@ -73,17 +73,17 @@ Purge the caches when a build fails on a corrupt download or a stale
 DerivedData folder.
 
 1. Open **Settings > Runners**.
-2. Open the runner's actions menu and select **Purge cache**.
-3. Confirm **Purge cache**.
+2. Open the runner. In its menu, select **Purge caches**.
+3. Confirm **Purge caches**.
 
-The runner shows **Purge pending** until its next build. It deletes its pub,
+The purge waits for the runner's next build. It deletes its pub,
 Gradle, and CocoaPods caches and its Xcode DerivedData folders before that
 build starts.
 
 ## Verify the result
 
-- **Settings > Runners** shows the runner's cache size in the **Cache**
-  column after each build.
+- The runner's page in **Settings > Runners** shows its cache size as
+  **Caches** after each build.
 - After a purge, the next build of each app shows **miss** for every cache
   and downloads its dependencies again. The build after that shows **hit**.
 
@@ -106,8 +106,7 @@ and starts again from the plain image every
 
 ### Disk space is low on the runner
 
-**Settings > Runners** shows **Runner disk space is low** when a runner has
-less than 20 GiB free. Purge the caches, delete old Tart images if the runner
+**Settings > Runners** marks a runner that has less than 20 GiB free. Purge the caches, delete old Tart images if the runner
 builds in VMs, or move the caches with `OORE_RUNNER_CACHE_DIR`.
 
 ## Next step

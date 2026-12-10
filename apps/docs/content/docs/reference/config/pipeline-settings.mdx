@@ -1,71 +1,71 @@
 ---
 title: 'Pipeline settings'
 status: implemented
-description: 'Default workflow, per-workflow settings, health, triggers, schedules, concurrency, timeout, approval, and size budget fields on a pipeline, with their UI labels, API fields, and limits.'
+description: 'Workflow, per-workflow settings, health, triggers, schedules, concurrency, timeout, approval, and size budget fields on a pipeline, with their UI labels, API fields, and limits.'
 ---
 
-These settings live on the pipeline, not in the repository. The pipeline page
-sets most of them, in its **Source and triggers** and **Build** rows, and
-[Update a pipeline](/openapi/operations/update_pipeline) sets the same fields
-through the API. A commit cannot change them, except that a `.oore.yaml`
-version 2 file can replace the events, as described in
+These settings live on the pipeline, not in the repository. The pipeline's
+**Edit** sheet sets the workflow, the events, the branches and the timeout.
+[Update a pipeline](/openapi/operations/update_pipeline) sets every field
+through the API, for example with [`oore api`](/reference/cli/oore-api). A
+commit cannot change them, except that a `.oore.yaml` version 2 file can
+replace the events, as described in
 [Triggers in version 2](/reference/config/oore-yaml-v2#triggers).
 
-| UI label                                                       | API field                     |
-| -------------------------------------------------------------- | ----------------------------- |
-| **Default workflow**                                           | `workflow`                    |
-| **Events**                                                     | `trigger_config.events`       |
-| **Branch patterns (optional)**                                 | `trigger_config.branches`     |
-| **Tag patterns (optional)**                                    | `trigger_config.tags`         |
-| **Only these paths (optional)**                                | `trigger_config.paths`        |
-| **Ignore these paths (optional)**                              | `trigger_config.paths_ignore` |
-| **Schedules**                                                  | `trigger_config.schedules`    |
-| **Max concurrent builds (optional)**                           | `concurrency.max_concurrent`  |
-| **Timeout (minutes)**                                          | `timeout_minutes`             |
-| **Builds wait for a maintainer before a runner picks them up** | `approval.required`           |
-| **Which builds**                                               | `approval.events`             |
-| **Size budget** rules                                          | `size_budget.rules`           |
-| **When an artifact is over budget**                            | `size_budget.mode`            |
+| UI label       | API field                     |
+| -------------- | ----------------------------- |
+| **Workflow**   | `workflow`                    |
+| **Starts on**  | `trigger_config.events`       |
+| **Branches**   | `trigger_config.branches`     |
+| API only       | `trigger_config.tags`         |
+| API only       | `trigger_config.paths`        |
+| API only       | `trigger_config.paths_ignore` |
+| API only       | `trigger_config.schedules`    |
+| API only       | `concurrency.max_concurrent`  |
+| **Stop after** | `timeout_minutes`             |
+| API only       | `approval.required`           |
+| API only       | `approval.events`             |
+| API only       | `size_budget.rules`           |
+| API only       | `size_budget.mode`            |
 
-Per-workflow settings live under **Workflows** in the pipeline's **Source and triggers** row and have their
-own API; see [Workflow settings](#workflow-settings). Health is read-only; see
+An update replaces each top-level field it names as a whole. To change one
+list of `trigger_config`, send the others with it.
+
+Per-workflow settings have their own API; see
+[Workflow settings](#workflow-settings). Health is read-only; see
 [Health](#health).
 
 ## Default workflow
 
 `workflow` names the `.oore.yaml` version 2 workflow the pipeline runs when a
-build names none. `null`, shown as **Not set**, leaves the choice to each run.
+build names none. `null`, an empty **Workflow**, leaves the choice to each run.
 
 | A build                                | With a default workflow                                                                                               | Without one                                                                                                                  |
 | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | Started by hand or the API             | Runs the workflow it names, else the default                                                                          | Runs the workflow it names, else the file's only workflow. Several workflows and none named: refused with `invalid_workflow` |
 | Started by a push, pull request or tag | Runs the default if the event matches its `on`; without one, the top-level `on`; without either, the trigger settings | One build per workflow whose `on` matches, or whose trigger settings match when neither it nor the top level sets `on`       |
 
-The **Default workflow** selector lists the workflows in the pipeline's file
-on the app's default branch, and names that branch beneath it. Select
-**Change branch** to read the file from another branch, for example while the
-file is only on `develop`. The branch changes only what the selector shows;
-builds read the file at the commit they build.
+The pipeline page lists the workflows of the pipeline's file on the app's
+default branch under **Workflows**. Builds read the file at the commit they
+build.
 
 When the file on the default branch no longer defines the default workflow,
-the pipeline's health is **Workflow missing**, and builds that fall back to it
-fail.
+the pipeline's health is `workflow_missing`, the pipeline says so in red, and
+builds that fall back to it fail.
 
 ## Workflow settings
 
 Each workflow of the pipeline's file can have settings that replace, for this
-pipeline only, what the file and the pipeline would otherwise decide. Open
-the pipeline's **Source and triggers** row and select **Settings** on a
-workflow. The table
-shows every workflow in the file, what it builds, signs with and publishes,
-and its approval.
+pipeline only, what the file and the pipeline would otherwise decide. They
+are set through the API. The pipeline page lists every workflow in the file
+with what it builds and where it publishes.
 
-| UI label            | API field             | Value                                                                                                                                          |
-| ------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Android signing** | `android_identity_id` | An Android keystore from the [app's signing library](/build/sign/project-library). Replaces the file's `signing.android`                       |
-| **iOS signing**     | `ios_identity_id`     | An iOS distribution identity from the library. Replaces the file's `signing.ios`, and with it the iOS export method                            |
-| **Publishing**      | `publish_enabled`     | `false` stops every store upload of the workflow, whatever the file and the Publishing row say. Unset follows them                             |
-| **Approval**        | `approval_required`   | `true` holds every build of the workflow for approval and `false` none, whatever its event. Unset follows the pipeline's [approval](#approval) |
+| API field             | Value                                                                                                                                          |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `android_identity_id` | An Android keystore from the [app's signing library](/build/sign/project-library). Replaces the file's `signing.android`                       |
+| `ios_identity_id`     | An iOS distribution identity from the library. Replaces the file's `signing.ios`, and with it the iOS export method                            |
+| `publish_enabled`     | `false` stops every store upload of the workflow, whatever the file and the pipeline's store settings say. Unset follows them                  |
+| `approval_required`   | `true` holds every build of the workflow for approval and `false` none, whatever its event. Unset follows the pipeline's [approval](#approval) |
 
 - [List workflow settings](/openapi/operations/list_pipeline_workflow_settings):
   `GET /v1/pipelines/{pipeline_id}/workflow-settings`.
@@ -81,8 +81,8 @@ and its approval.
 - A workflow whose settings pick an ad hoc iOS identity, and that uploads to
   App Store Connect with publishing on, is refused with `invalid_signing`.
 - An identity a workflow's settings pick cannot be deleted from the library.
-- Settings stay when a workflow is removed from the file, and the table marks
-  the row **Not in the file**. They apply again if the workflow comes back.
+- Settings stay when a workflow is removed from the file. They apply again if
+  the workflow comes back.
 
 Each build records the identities and publish choice it was created with, so
 a later change applies to new builds only.
@@ -94,12 +94,12 @@ default branch. Oore reads it from the files it last saw on that branch,
 never from GitHub or GitLab while a page loads, and leaves it out until it has
 read the repository once.
 
-| `health.state`     | UI label             | Meaning                                                                                      |
-| ------------------ | -------------------- | -------------------------------------------------------------------------------------------- |
-| `ok`               | **File OK**          | The file exists and parses, and defines the default workflow when the pipeline has one       |
-| `file_missing`     | **No file**          | No file at the config path, so builds use the settings saved in Oore                         |
-| `file_invalid`     | **Invalid file**     | The file exists but does not parse or validate; builds of this pipeline fail                 |
-| `workflow_missing` | **Workflow missing** | The file no longer defines the pipeline's default workflow; builds that fall back to it fail |
+| `health.state`     | The pipeline says                        | Meaning                                                                                      |
+| ------------------ | ---------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `ok`               | Nothing                                  | The file exists and parses, and defines the default workflow when the pipeline has one       |
+| `file_missing`     | **Android, until .oore.yaml is on main** | No file at the config path, so builds use the settings saved in Oore                         |
+| `file_invalid`     | **.oore.yaml is not valid**              | The file exists but does not parse or validate; builds of this pipeline fail                 |
+| `workflow_missing` | **.oore.yaml has no workflow release**   | The file no longer defines the pipeline's default workflow; builds that fall back to it fail |
 
 | Field        | Value                                                                                    |
 | ------------ | ---------------------------------------------------------------------------------------- |
@@ -116,11 +116,11 @@ When Oore reads the branch is described in
 
 `trigger_config.events` lists the source events that start a build:
 
-| Value          | UI label     | Starts a build when                                    |
-| -------------- | ------------ | ------------------------------------------------------ |
-| `push`         | Push         | A branch receives a push                               |
-| `pull_request` | Pull request | A pull or merge request is opened, reopened or updated |
-| `tag_push`     | Tag push     | A tag is pushed                                        |
+| Value          | UI label      | Starts a build when                                    |
+| -------------- | ------------- | ------------------------------------------------------ |
+| `push`         | Pushes        | A branch receives a push                               |
+| `pull_request` | Pull requests | A pull or merge request is opened, reopened or updated |
+| `tag_push`     | Tags          | A tag is pushed                                        |
 
 An empty list accepts every event. Source events need an app connected to
 GitHub or GitLab. An app that builds a repository on the Oore Mac builds
@@ -245,10 +245,10 @@ with. A re-run uses the pipeline's current timeout.
   canceled with the reason "approval request expired".
 - A re-run of a held build is held again.
 - A waiting build that is canceled or superseded stops waiting.
-- For an app that builds a repository on the Oore Mac, **Which builds**
-  offers only **Manual** and **Schedule**.
+- For an app that builds a repository on the Oore Mac, only `manual` and
+  `schedule` builds exist to hold.
 - Only app maintainers, instance admins, and the instance owner can change
-  `approval`. Developers see it read-only.
+  `approval`.
 
 ## Size budget
 
@@ -266,17 +266,17 @@ never fails the build itself, and it does not change artifacts or releases.
 }
 ```
 
-| Field                  | UI label              | Value                                                         |
-| ---------------------- | --------------------- | ------------------------------------------------------------- |
-| `kind`                 | **Kind**              | Lowercase file extension, such as `aab`, `apk` or `ipa`       |
-| `max_bytes`            | **Max size (MB)**     | Largest size allowed                                          |
-| `max_increase_bytes`   | **Max increase (MB)** | Largest growth allowed compared with the baseline             |
-| `max_increase_percent` | **Max increase (%)**  | Largest growth allowed compared with the baseline, in percent |
+| Field                  | Value                                                         |
+| ---------------------- | ------------------------------------------------------------- |
+| `kind`                 | Lowercase file extension, such as `aab`, `apk` or `ipa`       |
+| `max_bytes`            | Largest size allowed, in bytes                                |
+| `max_increase_bytes`   | Largest growth allowed compared with the baseline, in bytes   |
+| `max_increase_percent` | Largest growth allowed compared with the baseline, in percent |
 
 - A rule needs at least one limit. A pipeline can have up to 20 rules. Empty
   `rules` turns the budget off.
-- The UI shows sizes in binary units, like the rest of Oore: 1 MB is
-  1,048,576 bytes. The API takes bytes.
+- Oore shows sizes in binary units: 1 MB is 1,048,576 bytes. The API takes
+  bytes.
 - Every artifact of the rule's kind on a check's platform must stay within
   every limit the rule sets.
 - An artifact that Oore cannot tie to a platform, such as a `.zip`, counts
@@ -294,10 +294,10 @@ never fails the build itself, and it does not change artifacts or releases.
 
 ### Modes
 
-| `mode` | UI label                                  | An artifact over budget                                                                                                                                                     |
-| ------ | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fail` | **Fail the check**                        | The GitHub check concludes **failure** and lists each artifact, the limit it went over, and its size or change. The GitLab commit status fails and names the first artifact |
-| `warn` | **Warn on the check and keep its result** | The check keeps its result. The GitHub summary shows a warning with the same table, and the GitLab status description mentions it                                           |
+| `mode` | An artifact over budget                                                                                                                                                     |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fail` | The GitHub check concludes **failure** and lists each artifact, the limit it went over, and its size or change. The GitLab commit status fails and names the first artifact |
+| `warn` | The check keeps its result. The GitHub summary shows a warning with the same table, and the GitLab status description mentions it                                           |
 
 If Oore cannot load the sizes, the check keeps the build's result and its
 summary says the size budget could not be checked.

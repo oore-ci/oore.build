@@ -25,7 +25,7 @@ use crate::project_rbac::{
     resolve_effective_project_role,
 };
 use crate::store::write_audit_log;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 const REDACTED_ENV_VALUE: &str = "[REDACTED]";
@@ -204,14 +204,7 @@ pub(crate) async fn fetch_build_events(
             .bind(build_id)
             .fetch_all(pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to fetch build events");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to fetch build events",
-                )
-            })?;
+            .map_err(map_store_error("Failed to fetch build events"))?;
 
     Ok(event_rows.iter().map(row_to_build_event).collect())
 }
@@ -1126,10 +1119,8 @@ fn where_sql(conditions: &[String]) -> String {
     }
 }
 
-/// The `GET /v1/builds` page query: `bind_count` filter values, then the
-/// limit and offset.
-fn build_list_query(where_clause: &str, order_by: &str, bind_count: usize) -> String {
-    format!(
+macro_rules! build_detail_select {
+    () => {
         "SELECT builds.*, projects.name AS project_name, integration_repositories.id AS repository_id, integration_repositories.avatar_url AS project_avatar_url, \
          integration_repositories.full_name AS repository_full_name, integrations.provider AS repository_provider, \
          integrations.host_url AS repository_host_url, pipelines.name AS pipeline_name, runners.name AS runner_name, \
@@ -1150,8 +1141,16 @@ fn build_list_query(where_clause: &str, order_by: &str, bind_count: usize) -> St
          LEFT JOIN integrations ON integrations.id = integration_installations.integration_id \
          LEFT JOIN instance_preferences ON instance_preferences.id = 1 \
          LEFT JOIN pipelines ON pipelines.id = builds.pipeline_id \
-         LEFT JOIN runners ON runners.id = COALESCE(builds.runner_id, CASE WHEN builds.status != 'queued' THEN builds.ran_on_runner_id END) \
-         {where_clause} ORDER BY {order_by} LIMIT ?{} OFFSET ?{}",
+         LEFT JOIN runners ON runners.id = COALESCE(builds.runner_id, CASE WHEN builds.status != 'queued' THEN builds.ran_on_runner_id END)"
+    };
+}
+
+/// The `GET /v1/builds` page query: `bind_count` filter values, then the
+/// limit and offset.
+fn build_list_query(where_clause: &str, order_by: &str, bind_count: usize) -> String {
+    let select = build_detail_select!();
+    format!(
+        "{select} {where_clause} ORDER BY {order_by} LIMIT ?{} OFFSET ?{}",
         bind_count + 1,
         bind_count + 2
     )
@@ -1254,14 +1253,7 @@ async fn save_store_notes(
         .bind(build_id)
         .execute(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to save build release notes");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to save the release notes",
-            )
-        })?;
+        .map_err(map_store_error("Failed to save the release notes"))?;
     Ok(())
 }
 
@@ -1287,14 +1279,7 @@ pub async fn preview_build_changelog(
         .bind(&project_id)
         .fetch_optional(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to fetch project for changelog preview");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch project",
-            )
-        })?
+        .map_err(map_store_error("Failed to fetch project"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Project not found"))?;
     let repository_id: Option<String> = project.get("repository_id");
     let repository_id = repository_id.ok_or_else(|| {
@@ -1354,14 +1339,7 @@ pub async fn preview_build_changelog(
     .bind(&params.pipeline_id)
     .fetch_optional(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to fetch previous build revision");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to fetch previous build revision",
-        )
-    })?;
+    .map_err(map_store_error("Failed to fetch previous build revision"))?;
     let markdown = match base_commit.as_deref() {
         Some(base) if base != target_commit => changelog_markdown(
             crate::integrations::compare_commits(
@@ -1529,14 +1507,7 @@ pub async fn create_build(
             .bind(&project_id)
             .fetch_optional(&pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to fetch project");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to fetch project",
-                )
-            })?
+            .map_err(map_store_error("Failed to fetch project"))?
             .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Project not found"))?;
 
     let repository_id: Option<String> = project_row.get("repository_id");
@@ -1575,14 +1546,7 @@ pub async fn create_build(
     .bind(&project_id)
     .fetch_optional(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to fetch pipeline");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to fetch pipeline",
-        )
-    })?
+    .map_err(map_store_error("Failed to fetch pipeline"))?
     .ok_or_else(|| {
         api_err(
             StatusCode::NOT_FOUND,
@@ -1740,10 +1704,7 @@ pub async fn create_build(
     .bind(now)
     .execute(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to insert initial build event");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to record build event")
-    })?;
+    .map_err(map_store_error("Failed to record build event"))?;
 
     let details = serde_json::json!({
         "project_id": project_id,
@@ -1883,14 +1844,10 @@ pub async fn list_builds(
     }
     list_q = list_q.bind(limit).bind(offset);
 
-    let rows = list_q.fetch_all(pool).await.map_err(|e| {
-        error!(error = %e, "failed to list builds");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to list builds",
-        )
-    })?;
+    let rows = list_q
+        .fetch_all(pool)
+        .await
+        .map_err(map_store_error("Failed to list builds"))?;
 
     let builds = rows.iter().map(row_to_redacted_build).collect();
 
@@ -1943,14 +1900,11 @@ async fn query_build_actors(
     for bind in &binds {
         query = query.bind(bind);
     }
-    query.bind(limit).fetch_all(pool).await.map_err(|e| {
-        error!(error = %e, "failed to list build actors");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to list build actors",
-        )
-    })
+    query
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+        .map_err(map_store_error("Failed to list build actors"))
 }
 
 /// `GET /v1/builds/actors` — who triggered the builds the caller can see.
@@ -2063,14 +2017,7 @@ async fn wait_for_build_change(
             .bind(build_id)
             .fetch_optional(pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to fetch build");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to fetch build",
-                )
-            })
+            .map_err(map_store_error("Failed to fetch build"))
     };
     let Some(row) = load().await? else {
         return Ok(());
@@ -2137,41 +2084,11 @@ pub async fn get_build(
     }
     let pool = &state.db;
 
-    let build_row = sqlx::query(
-        "SELECT builds.*, projects.name AS project_name, integration_repositories.id AS repository_id, integration_repositories.avatar_url AS project_avatar_url, \
-         integration_repositories.full_name AS repository_full_name, integrations.provider AS repository_provider, \
-         integrations.host_url AS repository_host_url, pipelines.name AS pipeline_name, runners.name AS runner_name, \
-         CASE \
-           WHEN builds.status != 'queued' THEN NULL \
-           WHEN integration_repositories.id IS NULL \
-             OR json_extract(builds.config_snapshot, '$.repository_id') IS NULL \
-             OR json_extract(builds.config_snapshot, '$.repository_id') != projects.repository_id \
-             THEN 'repository_unavailable' \
-           WHEN COALESCE(instance_preferences.direct_macos_runner_paused, 0) = 1 THEN 'instance_paused' \
-           ELSE NULL \
-         END AS runner_policy_block_reason, \
-         (SELECT GROUP_CONCAT(r.state) FROM releases r WHERE r.build_id = builds.id) AS release_states \
-         FROM builds \
-         LEFT JOIN projects ON projects.id = builds.project_id \
-         LEFT JOIN integration_repositories ON integration_repositories.id = projects.repository_id \
-         LEFT JOIN integration_installations ON integration_installations.id = integration_repositories.installation_id \
-         LEFT JOIN integrations ON integrations.id = integration_installations.integration_id \
-         LEFT JOIN instance_preferences ON instance_preferences.id = 1 \
-         LEFT JOIN pipelines ON pipelines.id = builds.pipeline_id \
-         LEFT JOIN runners ON runners.id = COALESCE(builds.runner_id, CASE WHEN builds.status != 'queued' THEN builds.ran_on_runner_id END) \
-         WHERE builds.id = ?1",
-    )
+    let build_row = sqlx::query(concat!(build_detail_select!(), " WHERE builds.id = ?1"))
         .bind(&build_id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to fetch build");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch build",
-            )
-        })?
+        .map_err(map_store_error("Failed to fetch build"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
 
     let project_id: String = build_row.get("project_id");
@@ -2307,14 +2224,7 @@ pub async fn cancel_build(
         .bind(&build_id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to fetch build project for cancel");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch build",
-            )
-        })?
+        .map_err(map_store_error("Failed to fetch build"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
 
     let effective = resolve_effective_project_role(
@@ -2417,14 +2327,10 @@ pub(crate) async fn record_build_approval(
         None => format!("{event_reason} by {actor}"),
     };
 
-    let mut tx = pool.begin().await.map_err(|e| {
-        error!(error = %e, "failed to start approval transaction");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to record approval",
-        )
-    })?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(map_store_error("Failed to record approval"))?;
     let updated = sqlx::query(
         "UPDATE builds SET status = ?1, approval_state = ?2, approval_decided_by = ?3, \
                 approval_decided_at = ?4, approval_reason = ?5, updated_at = ?4, \
@@ -2571,14 +2477,7 @@ async fn decide_build_approval(
         .bind(build_id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to fetch build project for approval");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch build",
-            )
-        })?
+        .map_err(map_store_error("Failed to fetch build"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
     let effective = resolve_effective_project_role(
         pool,
@@ -2592,14 +2491,7 @@ async fn decide_build_approval(
     // decided by that environment's approvers, as a promotion would be.
     let environments = crate::signing_identities::job_approval_environments(pool, build_id)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load the build's environments");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch build",
-            )
-        })?;
+        .map_err(map_store_error("Failed to fetch build"))?;
     if environments.is_empty() {
         require_project_permission(&effective, ProjectPermission::ApproveBuild)?;
     } else {
@@ -2674,14 +2566,7 @@ async fn decide_build_approval(
         .bind(build_id)
         .fetch_one(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to reload build after approval");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to reload build",
-            )
-        })?;
+        .map_err(map_store_error("Failed to reload build"))?;
     Ok(Json(BuildApprovalResponse {
         build: row_to_build(&row),
     }))
@@ -2717,14 +2602,7 @@ pub(crate) async fn queue_rerun(
     .bind(&build_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to fetch source build for rerun");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to fetch build",
-        )
-    })?
+    .map_err(map_store_error("Failed to fetch build"))?
     .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
 
     // Verify source build is terminal
@@ -2864,14 +2742,7 @@ pub(crate) async fn queue_rerun(
             .bind(&pipeline_id)
             .fetch_optional(pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to fetch pipeline for rerun");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to fetch pipeline",
-                )
-            })?
+            .map_err(map_store_error("Failed to fetch pipeline"))?
             .ok_or_else(|| {
                 api_err(
                     StatusCode::NOT_FOUND,
@@ -2992,10 +2863,7 @@ pub(crate) async fn queue_rerun(
     .bind(now)
     .execute(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to insert build event for rerun");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to record build event")
-    })?;
+    .map_err(map_store_error("Failed to record build event"))?;
 
     // Audit log
     let details = serde_json::json!({
@@ -3195,14 +3063,7 @@ pub async fn trigger_build_from_webhook(
     .bind(repo_full_name)
     .fetch_all(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to find projects for repo");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to resolve project",
-        )
-    })?;
+    .map_err(map_store_error("Failed to resolve project"))?;
 
     if project_rows.is_empty() {
         info!(repo = %repo_full_name, "no projects linked to this repository");
@@ -3255,14 +3116,7 @@ pub async fn trigger_build_from_webhook(
         .bind(&project_id)
         .fetch_all(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to fetch pipelines");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch pipelines",
-            )
-        })?;
+        .map_err(map_store_error("Failed to fetch pipelines"))?;
 
         for pipeline_row in &pipeline_rows {
             let pipeline_id: String = pipeline_row.get("id");
@@ -3518,10 +3372,7 @@ pub async fn trigger_build_from_webhook(
             .bind(now)
             .execute(pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to insert build event");
-                api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to record build event")
-            })?;
+            .map_err(map_store_error("Failed to record build event"))?;
 
                 if approval_required {
                     announce_pending_approval(pool, encryption_key, &build_id, None).await;
@@ -3602,14 +3453,7 @@ pub async fn create_scheduled_build(
     .bind(pipeline_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to fetch scheduled pipeline");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to fetch pipeline",
-        )
-    })?
+    .map_err(map_store_error("Failed to fetch pipeline"))?
     .ok_or_else(|| {
         api_err(
             StatusCode::NOT_FOUND,
@@ -3749,10 +3593,7 @@ pub async fn create_scheduled_build(
     .bind(now)
     .execute(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to insert scheduled build event");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to record build event")
-    })?;
+    .map_err(map_store_error("Failed to record build event"))?;
 
     if approval_required {
         announce_pending_approval(pool, encryption_key, &build_id, None).await;
@@ -3769,8 +3610,7 @@ mod tests {
         approval_policy: &str,
         timeout_minutes: i64,
     ) -> sqlx::SqlitePool {
-        let pool = crate::store::test_db::pool().await;
-        for statement in [
+        let pool = crate::store::test_db::pool_with_sql(&[
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u1', 'lead@example.com', 'sub', 'owner', 0, 0)",
             "INSERT INTO integrations (id, provider, auth_mode, created_by, created_at, updated_at) \
@@ -3783,9 +3623,8 @@ mod tests {
              VALUES ('p1', 'App', 'r1', 'u1', 0, 0)",
             "INSERT INTO runners (id, name, token_hash, status, labels, created_at, updated_at) \
              VALUES ('run1', 'mac', 'hash', 'online', '[\"macos\"]', 0, 0)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
+        ])
+        .await;
         sqlx::query(
             "INSERT INTO pipelines (id, project_id, name, trigger_config, approval_policy, timeout_minutes, created_at, updated_at) \
              VALUES ('pl1', 'p1', 'release', ?1, ?2, ?3, 0, 0)",

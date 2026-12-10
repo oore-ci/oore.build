@@ -97,46 +97,44 @@ pipeline:
 
 - **Google Play**: with `service_account` in the file, the upload needs no
   Google Play settings: it sends the app version's release notes and
-  uploads `mapping.txt`. Turn Google Play publishing on in the pipeline's
-  **Publishing** row only to set an expected package, notes from files or
-  an in-app update priority.
-- **App Store Connect**: the upload uses the app's App Store Connect
-  connection under **Stores**, and the certificate and profiles come from
+  uploads `mapping.txt`. Turn publishing on in the pipeline's
+  **Google Play** row only when the pipeline's own track and rollout should
+  apply.
+- **App Store Connect**: the upload uses the app's **App Store** connection
+  on its **Settings** tab, and the certificate and profiles come from
   `coin-app-store`. It needs no App Store settings on the pipeline, and the
-  pipeline's own iOS signing can stay ad hoc for the other workflow. Turn App
-  Store Connect publishing on in the **Publishing** row only for release
-  notes from the row, the export compliance answer, or to upload with the
-  pipeline's own API key.
+  pipeline's own iOS signing can stay ad hoc for the other workflow. Turn
+  publishing on in the pipeline's **App Store** row only when the pipeline's
+  own TestFlight groups should apply.
 
 ## 4. Choose what starts each workflow
 
-Commit the file, then open the pipeline's **Source and triggers** row and
-look at **Default workflow**:
+Commit the file, then select **Edit** in the pipeline's menu and look at
+**Workflow**:
 
-- **Not set**: a pull request starts `adhoc` and a push to `main` starts
+- Empty: a pull request starts `adhoc` and a push to `main` starts
   `release`, each matching its own `on`. Use this for the file above.
-- **A workflow**: every push, pull request and tag starts that workflow only,
-  if its `on` matches, and manual builds start it unless they name another.
+- A workflow's name: every push, pull request and tag starts that workflow
+  only, if its `on` matches, and manual builds start it unless they name
+  another.
 
 ## 5. Change a workflow without a commit
 
-Open the pipeline's **Source and triggers** row. Under **Workflows**, each
-row shows what the workflow
-builds, signs with and publishes, and its approval. Select **Settings** on a
-row to:
+The pipeline page lists each workflow under **Workflows**, with what it
+builds and where it publishes. Through the API, a workflow can have settings
+that replace the file's for this pipeline:
 
-- pick another **Android signing** or **iOS signing** identity, in place of the
-  file's;
-- turn **Publishing** off, so the workflow uploads nowhere whatever the file
+- another Android or iOS signing identity, in place of the file's;
+- publishing turned off, so the workflow uploads nowhere whatever the file
   says;
-- make every build of the workflow wait for **Approval**, or none.
+- approval for every build of the workflow, or for none.
 
 See [Workflow settings](/reference/config/pipeline-settings#workflow-settings)
 for the fields and API.
 
 ## 6. Run a workflow by hand
 
-Select **Run build** and pick the workflow, or run:
+Select **Run build** and pick the workflow under **Workflow**, or run:
 
 ```bash
 oore build run --pipeline "$PIPELINE_ID" --workflow release --branch main
@@ -148,14 +146,14 @@ oore build run --pipeline "$PIPELINE_ID" --workflow release --branch main
   installed on a registered device.
 - A push to `main` starts a build labeled `release`, with **Upload to Google Play** and
   **Upload to App Store Connect** steps.
-- The pipeline page's workflow filter shows each workflow's builds.
+- Each build's page names the workflow it ran, after the pipeline's name.
 
 ## Troubleshooting
 
 **A manual build is refused with `invalid_workflow`**
 
 The file has several workflows and the pipeline has no default. Name one with
-**Run build** or `--workflow`, or set **Default workflow**.
+**Run build** or `--workflow`, or set the pipeline's **Workflow**.
 
 **A build is refused with `invalid_signing`**
 
@@ -167,7 +165,7 @@ push.
 
 **The App Store Connect upload fails because App Store Connect is not set up**
 
-Connect App Store Connect in the app's **Stores**, and sign the workflow with
+Connect the **App Store** on the app's **Settings** tab, and sign the workflow with
 an identity that holds App Store profiles (`signing.ios`), or set the
 pipeline's iOS signing to App Store.
 

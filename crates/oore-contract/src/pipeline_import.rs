@@ -750,8 +750,8 @@ fn differences(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AppStoreReleaseType, PublishPreflight};
-    use crate::{GooglePlayReleaseNotesSource, ScheduleTrigger};
+    use crate::ScheduleTrigger;
+    use crate::publish_test_helpers::play;
 
     fn execution(json: serde_json::Value) -> PipelineExecutionConfig {
         serde_json::from_value(json).unwrap()
@@ -761,43 +761,8 @@ mod tests {
         serde_json::from_value(json).unwrap()
     }
 
-    fn play(track: &str, rollout_percent: Option<f64>, draft: bool) -> GooglePlayPublishConfig {
-        GooglePlayPublishConfig {
-            enabled: true,
-            service_account_secret: "PLAY_SERVICE_ACCOUNT_JSON".to_string(),
-            package_name: Some("com.example.app".to_string()),
-            track: track.to_string(),
-            rollout_percent,
-            draft,
-            release_notes: GooglePlayReleaseNotesSource::default(),
-            release_notes_locale: "en-US".to_string(),
-            release_notes_dir: None,
-            listing_dir: None,
-            upload_mapping: true,
-            in_app_update_priority: None,
-            rollout_policy: None,
-            preflight: PublishPreflight::default(),
-        }
-    }
-
     fn app_store(groups: &[&str]) -> AppStorePublishConfig {
-        AppStorePublishConfig {
-            enabled: true,
-            destination: AppStoreDestination::Testflight,
-            testflight_groups: groups.iter().map(|g| g.to_string()).collect(),
-            release_notes: Vec::new(),
-            uses_non_exempt_encryption: false,
-            submit_for_review: false,
-            phased_release: false,
-            release_type: AppStoreReleaseType::default(),
-            earliest_release_date: None,
-            release_notes_dir: None,
-            listing_dir: None,
-            listing: Vec::new(),
-            cancel_previous_submission: false,
-            preflight: PublishPreflight::default(),
-            upload_with_signing_key: false,
-        }
+        crate::publish_test_helpers::app_store(AppStoreDestination::Testflight, groups)
     }
 
     fn import(yaml: &str) -> FormImport {

@@ -13,11 +13,10 @@ use oore_contract::{
 };
 use serde::Deserialize;
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
-use tracing::error;
 
 use crate::AppState;
 use crate::extractors::AuthUser;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -121,14 +120,7 @@ pub async fn get_build_insights(
     load_build_insights(&state.db, &scope, days, offset_minutes, now_unix())
         .await
         .map(Json)
-        .map_err(|e| {
-            error!(error = %e, "failed to load build insights");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load build insights",
-            )
-        })
+        .map_err(map_store_error("Failed to load build insights"))
 }
 
 /// Unix seconds at the start of the caller's local day containing `now`.
@@ -410,8 +402,7 @@ mod tests {
     const NOW: i64 = 1_760_000_000;
 
     async fn pool() -> SqlitePool {
-        let pool = crate::store::test_db::pool().await;
-        for statement in [
+        crate::store::test_db::pool_with_sql(&[
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u1', 'lead@example.com', 'sub', 'owner', 0, 0)",
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
@@ -424,10 +415,8 @@ mod tests {
              VALUES ('pl1', 'p1', 'android', 0, 0)",
             "INSERT INTO pipelines (id, project_id, name, created_at, updated_at) \
              VALUES ('pl2', 'p2', 'ios', 0, 0)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
-        pool
+        ])
+        .await
     }
 
     async fn build(

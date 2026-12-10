@@ -23,15 +23,15 @@ Create a Keycloak OpenID Connect client for Oore. This page covers only Keycloak
 
 ## 2. Save Keycloak in Oore
 
-In Oore's **2. Identity** step, enter:
+In **Settings > General**, open the menu of the **Sign-in** row, select **Edit**, and enter:
 
-| Oore field                   | Keycloak value                           |
-| ---------------------------- | ---------------------------------------- |
-| **Issuer URL**               | `https://<keycloak-host>/realms/<realm>` |
-| **Client ID**                | The Keycloak client ID                   |
-| **Client secret (optional)** | The client secret                        |
+| Oore field        | Keycloak value                           |
+| ----------------- | ---------------------------------------- |
+| **Issuer URL**    | `https://<keycloak-host>/realms/<realm>` |
+| **Client ID**     | The Keycloak client ID                   |
+| **Client secret** | The client secret                        |
 
-Replace both placeholders with the externally reachable host and exact realm name, then select **Save changes**.
+Replace both placeholders with the externally reachable host and exact realm name, then select **Save**.
 
 The issuer must be reachable by the Oore backend and must match the issuer in Keycloak's discovery document. Do not use the Admin Console URL.
 

@@ -58,7 +58,7 @@ const dashboardLightSrcset = cloudflareImageSrcset(dashboardLight)
 const dashboardDarkSrcset = cloudflareImageSrcset(dashboardDark)
 const docs = 'https://docs.oore.build'
 
-const title = 'Oore CI | Your Mac mini is a Flutter CI server'
+const title = 'Oore | Your Mac mini is a Flutter CI server'
 const description =
   'Open-source, self-hosted CI for Flutter teams. Build, sign and ship to testers, Google Play and the App Store on Macs you own, with no per-minute bill.'
 const shortDescription =
@@ -196,7 +196,7 @@ const costInputs = [
 const structuredData = {
   '@context': 'https://schema.org',
   '@type': 'SoftwareApplication',
-  name: 'Oore CI',
+  name: 'Oore',
   url: 'https://oore.build',
   image: 'https://oore.build/og-image.png',
   applicationSubCategory: 'Continuous Integration',
@@ -209,7 +209,7 @@ const structuredData = {
   ],
   offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
   license: 'https://opensource.org/licenses/MIT',
-  author: { '@type': 'Organization', name: 'Oore CI' },
+  author: { '@type': 'Organization', name: 'Oore' },
 }
 ---
 
@@ -251,16 +251,16 @@ const structuredData = {
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="Oore CI dashboard" />
+    <meta property="og:image:alt" content="Oore dashboard" />
     <meta property="og:locale" content="en_US" />
     <meta property="og:url" content="https://oore.build/" />
     <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="Oore CI" />
+    <meta property="og:site_name" content="Oore" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content={title} />
     <meta name="twitter:description" content={shortDescription} />
     <meta name="twitter:image" content="https://oore.build/og-image.png" />
-    <meta name="twitter:image:alt" content="Oore CI dashboard" />
+    <meta name="twitter:image:alt" content="Oore dashboard" />
     <script type="application/ld+json" set:html={JSON.stringify(structuredData)} />
     <script is:inline>
       ;(() => {
@@ -311,10 +311,14 @@ const structuredData = {
         <a
           href="/"
           class="flex items-center gap-2 text-sm font-semibold tracking-tight"
-          aria-label="Oore CI home"
+          aria-label="Oore home"
         >
-          <img src="/logo.svg" width="28" height="28" alt="" />
-          <span>Oore CI</span>
+          <svg viewBox="-2 -2 396 104" height="20" fill="none" stroke="currentColor" stroke-width="20" aria-hidden="true">
+            <circle cx="50" cy="50" r="40" />
+            <circle cx="164" cy="50" r="50" fill="currentColor" stroke="none" />
+            <path d="M238 0V100M238 52A40 40 0 0 1 278 10" />
+            <path d="M302 50H382A40 40 0 1 0 372.6 75.7" stroke-linejoin="round" />
+          </svg>
         </a>
 
         <nav
@@ -443,7 +447,7 @@ const structuredData = {
           <div class="relative min-w-0 lg:translate-x-8">
             <ProductScreenshotFrame
               href="https://demo.oore.build"
-              ariaLabel="Open the Oore CI live demo dashboard"
+              ariaLabel="Open the Oore live demo dashboard"
             >
               <ThemeImage
                 class="w-full"
@@ -452,7 +456,7 @@ const structuredData = {
                 width={1440}
                 height={900}
                 sizes="(max-width: 767px) calc(100vw - 32px), 720px"
-                alt="Oore CI Home showing what needs attention, builds in progress and live store releases"
+                alt="Oore Home showing what needs you and the builds in progress"
                 fetchpriority="high"
               />
             </ProductScreenshotFrame>
@@ -802,9 +806,9 @@ const structuredData = {
             class="mt-16 grid items-center gap-12 lg:grid-cols-[1.2fr_0.8fr]"
           >
             <ProductScreenshotFrame
-              address="ci.oore.build/projects/flutter-shop"
-              href="https://demo.oore.build/projects/proj-demo-001?tab=environments"
-              ariaLabel="Open environments in the Oore CI live demo"
+              address="ci.oore.build/apps/flutter-shop"
+              href="https://demo.oore.build/apps/proj-demo-001?tab=releases"
+              ariaLabel="Open an app's releases in the Oore live demo"
             >
               <ThemeImage
                 class="w-full"
@@ -813,7 +817,7 @@ const structuredData = {
                 width={1440}
                 height={900}
                 sizes="(max-width: 767px) calc(100vw - 32px), 720px"
-                alt="Oore environments for a Flutter app: internal, beta and production on Google Play, TestFlight and the App Store, with a staged rollout at 20% and a build waiting for approval"
+                alt="Oore releases for a Flutter app: TestFlight, the App Store and Google Play tracks, with a staged rollout at 20%, a halted rollout and a blocked App Store release"
                 loading="lazy"
               />
             </ProductScreenshotFrame>
@@ -944,10 +948,14 @@ oore install</code></pre>
           <a
             href="/"
             class="flex w-fit items-center gap-2 text-sm font-semibold"
-            aria-label="Oore CI home"
+            aria-label="Oore home"
           >
-            <img src="/logo.svg" width="26" height="26" alt="" />
-            Oore CI
+            <svg viewBox="-2 -2 396 104" height="18" fill="none" stroke="currentColor" stroke-width="20" aria-hidden="true">
+            <circle cx="50" cy="50" r="40" />
+            <circle cx="164" cy="50" r="50" fill="currentColor" stroke="none" />
+            <path d="M238 0V100M238 52A40 40 0 0 1 278 10" />
+            <path d="M302 50H382A40 40 0 1 0 372.6 75.7" stroke-linejoin="round" />
+          </svg>
           </a>
           <p class="mt-4 text-sm leading-6 text-muted-foreground">
             Open-source Flutter CI that runs on Macs you own.

@@ -24,14 +24,14 @@ checks and audit log entries.
 ## 1. Turn on the MCP server
 
 The server is off on a new instance, and `/mcp` answers `404` while it is off.
-An instance owner opens **Settings** › **General**, and under **AI agents**
-turns on **MCP server**. Other people see the switch but cannot change it.
+An instance owner opens **Settings > General**, and under **Automation**
+turns on **MCP server for agents**, then selects **Save**.
 Turning it off again cuts off every connected agent at once, and the audit log
 records both changes.
 
 ## 2. Create a token for the agent
 
-Open **Settings** › **API tokens** and create a token named for the agent,
+Open **Settings > API tokens** and create a token named for the agent,
 such as `claude-code-laptop`. Give it the smallest role that covers what the
 agent should do: **QA viewer** to read, **Developer** to run builds. See
 [API tokens](/team/api-tokens).
@@ -122,23 +122,23 @@ Chat apps that run in the cloud, such as a web chat with custom connectors,
 cannot take a pasted token. They sign in with OAuth instead, and you approve
 them in Oore:
 
-1. Set **Public URL (HTTPS)** in the **External access** network settings
-   under **Settings** › **General** to the HTTPS address the chat app can
-   reach, such as `https://oore.example.com`. The chat app must reach the
+1. Open **Settings > General**. Under **External access**, open the menu of
+   the **Address** row, select **Edit**, and set **Public URL** to the HTTPS
+   address the chat app can reach, such as `https://oore.example.com`. The chat app must reach the
    daemon on the internet.
 2. In the chat app, add a custom connector with the URL `<OORE_URL>/mcp` and
    no token.
 3. The chat app opens Oore in your browser. Sign in if asked. The **Connect
    an app** page names the app, its address and where it sends you back to.
 4. Choose what it can do (reading and building by default; managing store
-   releases stays off unless you tick it), which apps it reaches, and when the
+   releases stays off unless you turn it on), which apps it reaches, and when the
    token expires (90 days by default). Then **Approve**.
 
 The app gets an API token of yours named after it, such as
 `Example Chat (MCP)`, never with more than your own role. The token works
 only on `/mcp`: the API and the `oore` CLI refuse it with `token_mcp_only`, so
 a leaked chat token cannot be used anywhere else. It is listed in
-**Settings** › **API tokens**, where you revoke it. There are no refresh
+**Settings > API tokens**, where you revoke it. There are no refresh
 tokens: when the token expires or is revoked, the app asks you to connect it
 again. Only people signed in to the web app can approve; an API token cannot.
 The audit log records each approval, refusal and token.
@@ -277,8 +277,8 @@ curl -sS <OORE_URL>/mcp \
 
 **`404 Not Found` from `/mcp`**
 
-The MCP server is off. An instance owner turns it on in **Settings** ›
-**General** › **AI agents**.
+The MCP server is off. An instance owner turns on **MCP server for agents**
+in **Settings > General**.
 
 **`401` and `invalid_session`**
 
@@ -286,7 +286,7 @@ The token is wrong, expired or revoked. Create a new one.
 
 **A chat app says it cannot reach the authorization server**
 
-**Public URL (HTTPS)** is not set, or is not the HTTPS address the chat app uses.
+**Public URL** is not set, or is not the HTTPS address the chat app uses.
 Oore names that address as the authorization server and the resource; it must
 match `<OORE_URL>` exactly.
 
@@ -305,8 +305,8 @@ and are not affected.
 
 **A tool answers `404` for an app or build you expect**
 
-The token's owner is not a member of that app. Add them in the app's
-**Members**, or use a token of someone who is.
+The token's owner is not a member of that app. Add them under **Access** on
+the app's **Settings** tab, or use a token of someone who is.
 
 ## Next step
 

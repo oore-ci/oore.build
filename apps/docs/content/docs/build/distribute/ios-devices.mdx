@@ -11,11 +11,22 @@ profiles.
 ## What you need
 
 - App developer, maintainer, instance admin, or instance owner access.
-- [App Store Connect signing](/build/sign/ios/app-store-connect) in API or
-  hybrid mode for the pipeline, with **Distribution** set to **Ad hoc**.
+- [App Store Connect signing](/build/sign/ios/app-store-connect) for the
+  pipeline, with **Distribution** set to **Ad hoc**.
 - The device name and UDID.
 
-## 1. Find the UDID
+## Register from the iPhone
+
+The person who holds the iPhone opens a build of the pipeline in Oore on
+that iPhone, selects **Register** next to **This iPhone**, then **Get the
+profile**, and installs it from **Settings > Profile Downloaded**. The
+profile sends the UDID to Oore, which registers the device and syncs the
+profiles. The row says when the iPhone is on the team. This needs the HTTPS
+External Access address.
+
+## Register by UDID
+
+### 1. Find the UDID
 
 On a Mac, use either method:
 
@@ -24,30 +35,33 @@ On a Mac, use either method:
 - Open Xcode, choose **Window > Devices and Simulators**, select the device,
   and copy **Identifier**.
 
-## 2. Register the device
+### 2. Register the device
 
-1. Open the app and edit the pipeline.
-2. Find **Registered iOS devices**.
-3. Enter **Device name** and **UDID**.
-4. Select **Register device**.
+Registering by UDID has no screen in the web app yet. Use the
+[Register iOS device](/openapi/operations/register_pipeline_ios_device)
+operation:
 
-Oore registers the device through App Store Connect. In API or hybrid mode it
-also attempts to synchronize provisioning profiles after registration.
-For automation, use the generated
-[List registered iOS devices](/openapi/operations/list_pipeline_ios_devices)
-operation.
+```bash
+oore api register_pipeline_ios_device -p pipeline_id=<PIPELINE_ID> \
+  -f name="QA iPhone 15" -f udid=<UDID>
+```
 
-## 3. Synchronize when needed
+Oore registers the device through App Store Connect, then attempts to
+synchronize provisioning profiles.
 
-If the result says only **Device registered**, select **Sync profiles** and
-note the warning count. A successful automatic path reports
-**Device registered and profiles synced**.
+### 3. Synchronize when needed
+
+If the response has `profile_sync_triggered` as `false`, synchronize the
+profiles yourself with the
+[Sync iOS signing](/openapi/operations/sync_pipeline_ios_signing) operation
+and note the warnings it returns.
 
 ## Verify the result
 
-The device appears under **Registered iOS devices** with its name, normalized
-UDID, and Apple status. The signing summary contains an updated profile for
-each bundle identifier that the device must install.
+[List registered iOS devices](/openapi/operations/list_pipeline_ios_devices)
+returns the device with its name, normalized UDID, and Apple status. The
+pipeline's signing has an updated profile for each bundle identifier that
+the device must install.
 
 ## Troubleshooting
 
@@ -63,7 +77,7 @@ Apple team.
 
 **Registration succeeds but profile sync reports warnings**
 
-Run **Sync profiles** again after confirming the bundle identifiers,
+Synchronize again after confirming the bundle identifiers,
 certificate, and profile access. Do not use an older profile that omits the new
 device.
 

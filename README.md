@@ -1,8 +1,9 @@
 <p align="center">
-  <img src=".github/logo.svg" alt="Oore CI" width="80" height="80" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/wordmark-dark.svg" />
+    <img src=".github/wordmark.svg" alt="Oore" width="188" height="50" />
+  </picture>
 </p>
-
-<h1 align="center">Oore CI</h1>
 
 <p align="center">Self-hosted, Flutter-first mobile CI and internal app distribution platform.</p>
 
@@ -24,7 +25,7 @@
 
 ## Overview
 
-Oore CI builds Flutter apps on Macs you control and ships them to testers, Google Play, and the App Store. Builds, signing keys, and artifacts stay on your own hardware. It runs Android, iOS, and macOS builds on a macOS host.
+Oore builds Flutter apps on Macs you control and ships them to testers, Google Play, and the App Store. Builds, signing keys, and artifacts stay on your own hardware. It runs Android, iOS, and macOS builds on a macOS host.
 
 Oore has three parts:
 
@@ -45,11 +46,11 @@ Oore has three parts:
 
 ## Screenshots
 
-| Home                                                                                                                                                                                                                                                      | Builds                                                                                                                                                                                                                                                   |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="shared/media/product/demo-dashboard-dark.png" /><img src="shared/media/product/demo-dashboard.png" alt="Oore Home with needs attention, builds in progress, and live releases" /></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="shared/media/product/demo-builds-dark.png" /><img src="shared/media/product/demo-builds.png" alt="Oore builds list with status, branch, and trigger" /></picture>                          |
-| **Build**                                                                                                                                                                                                                                                 | **Environments**                                                                                                                                                                                                                                         |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="shared/media/product/demo-build-detail-dark.png" /><img src="shared/media/product/demo-build-detail.png" alt="Oore build page with readable steps and the build log" /></picture>           | <picture><source media="(prefers-color-scheme: dark)" srcset="shared/media/product/demo-environments-dark.png" /><img src="shared/media/product/demo-environments.png" alt="Oore project environments with staged rollouts and an approval" /></picture> |
+| Home                                                                                                                                                                                                                                                 | Builds                                                                                                                                                                                                                                                            |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="shared/media/product/demo-dashboard-dark.png" /><img src="shared/media/product/demo-dashboard.png" alt="Oore Home with what needs you and the builds in progress" /></picture>         | <picture><source media="(prefers-color-scheme: dark)" srcset="shared/media/product/demo-builds-dark.png" /><img src="shared/media/product/demo-builds.png" alt="Oore builds list with status, branch, and trigger" /></picture>                                   |
+| **Build**                                                                                                                                                                                                                                            | **Releases**                                                                                                                                                                                                                                                      |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="shared/media/product/demo-build-detail-dark.png" /><img src="shared/media/product/demo-build-detail.png" alt="Oore build page with failed tests, steps and the build log" /></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="shared/media/product/demo-environments-dark.png" /><img src="shared/media/product/demo-environments.png" alt="Oore app releases with a staged rollout and a blocked App Store release" /></picture> |
 
 ## Prerequisites
 
@@ -123,7 +124,7 @@ make setup-token
 make dev-web
 ```
 
-To explore the UI with seeded data and no daemon, run `bun run dev:demo` in `apps/web` and sign in with any demo account (password `owner`). This is the same demo as [demo.oore.build](https://demo.oore.build).
+To explore the UI with seeded data and no daemon, run `make dev-demo`. It opens signed in as the owner; sign out to pick another demo account. This is the same demo as [demo.oore.build](https://demo.oore.build).
 
 Notes:
 
@@ -137,7 +138,7 @@ Notes:
 ## Project Structure
 
 ```
-apps/web/                React 19 + TanStack Router (product UI)
+apps/web/                Solid 2.0 + UI SDK (product UI)
 apps/docs/               Astro 7 + Fumadocs static documentation
 apps/site/               Landing and install site (oore.build)
 crates/oored/            Daemon — Axum HTTP server

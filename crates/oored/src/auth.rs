@@ -25,7 +25,10 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::session::DEFAULT_SESSION_TTL;
 use crate::store::write_audit_log;
-use crate::util::{api_err, extract_bearer, now_unix};
+use crate::util::{
+    api_err, extract_bearer, local_subject_for_email, log_api_err, map_store_error, now_unix,
+    trusted_proxy_subject_for_email,
+};
 
 /// Maximum lifetime of a pending OIDC auth request before it expires (10 minutes).
 const PENDING_AUTH_TTL_SECS: i64 = 600;
@@ -34,14 +37,6 @@ const OIDC_START_RATE_WINDOW_SECS: i64 = 60;
 const MAX_GLOBAL_OIDC_STARTS_PER_WINDOW: usize = 120;
 const MAX_SOURCE_OIDC_STARTS_PER_WINDOW: usize = 20;
 const AUTO_LOCAL_OWNER_EMAIL: &str = "owner@local";
-
-fn local_subject_for_email(email: &str) -> String {
-    format!("local::{}", email.trim().to_lowercase())
-}
-
-fn trusted_proxy_subject_for_email(email: &str) -> String {
-    format!("trusted-proxy::{}", email.trim().to_lowercase())
-}
 
 fn require_verified_invitation_email(
     email_verified: Option<bool>,
@@ -371,28 +366,14 @@ async fn auto_complete_local_setup_if_needed(
     .bind(now)
     .execute(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to upsert local owner user");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to create local owner",
-        )
-    })?;
+    .map_err(map_store_error("Failed to create local owner"))?;
 
     let owner_user_id: String =
         sqlx::query_scalar("SELECT id FROM users WHERE lower(email) = lower(?1) LIMIT 1")
             .bind(&owner_email)
             .fetch_one(pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to resolve local owner user id");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to load local owner",
-                )
-            })?;
+            .map_err(map_store_error("Failed to load local owner"))?;
 
     let _ = write_audit_log(
         pool,
@@ -408,14 +389,10 @@ async fn auto_complete_local_setup_if_needed(
     state_file.setup_session = None;
     state_file.updated_at = now;
 
-    store.save(state_file).await.map_err(|e| {
-        error!(error = %e, "failed to save setup state during local auto-bootstrap");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to finalize local setup",
-        )
-    })?;
+    store
+        .save(state_file)
+        .await
+        .map_err(map_store_error("Failed to finalize local setup"))?;
 
     info!(
         email = %owner_email,
@@ -432,14 +409,11 @@ pub fn build_http_client() -> Result<reqwest::Client, (StatusCode, Json<ApiError
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|e| {
-            error!(error = %e, "failed to build HTTP client");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "http_client_error",
-                "Failed to create HTTP client",
-            )
-        })
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "http_client_error",
+            "Failed to create HTTP client",
+        ))
 }
 
 /// Load the OIDC configuration from the state file.
@@ -508,14 +482,11 @@ pub(crate) fn oidc_config_from_state_file(
     // C2: Decrypt client secret; the decrypted value is used briefly and dropped
     let secret = if let Some(s) = state_file.oidc_secret.as_ref() {
         let decrypted = crate::crypto::decrypt(&s.encrypted_client_secret, encryption_key)
-            .map_err(|e| {
-                error!(error = %e, "failed to decrypt OIDC client secret");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "decryption_error",
-                    "Failed to decrypt OIDC client secret",
-                )
-            })?;
+            .map_err(log_api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "decryption_error",
+                "Failed to decrypt OIDC client secret",
+            ))?;
         Some(decrypted)
     } else {
         None
@@ -566,40 +537,31 @@ pub async fn oidc_start(
     }
 
     let discovery_result: Result<_, (StatusCode, Json<ApiError>)> = async {
-        let issuer = IssuerUrl::new(oidc_config.issuer_url).map_err(|e| {
-            error!(error = %e, "invalid issuer URL");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "oidc_config_error",
-                "Invalid OIDC issuer URL in configuration",
-            )
-        })?;
+        let issuer = IssuerUrl::new(oidc_config.issuer_url).map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "oidc_config_error",
+            "Invalid OIDC issuer URL in configuration",
+        ))?;
 
         let http_client = build_http_client()?;
         let provider_metadata = CoreProviderMetadata::discover_async(issuer, &http_client)
             .await
-            .map_err(|e| {
-                error!(error = %e, "OIDC discovery failed");
-                api_err(
-                    StatusCode::BAD_GATEWAY,
-                    "oidc_discovery_error",
-                    "Failed to discover OIDC provider metadata",
-                )
-            })?;
+            .map_err(log_api_err(
+                StatusCode::BAD_GATEWAY,
+                "oidc_discovery_error",
+                "Failed to discover OIDC provider metadata",
+            ))?;
 
         let client = openidconnect::core::CoreClient::from_provider_metadata(
             provider_metadata,
             ClientId::new(oidc_config.client_id),
             oidc_config.client_secret.map(ClientSecret::new),
         )
-        .set_redirect_uri(RedirectUrl::new(redirect_uri.clone()).map_err(|e| {
-            error!(error = %e, "invalid redirect URI");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "oidc_config_error",
-                "Invalid redirect URI",
-            )
-        })?);
+        .set_redirect_uri(RedirectUrl::new(redirect_uri.clone()).map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "oidc_config_error",
+            "Invalid redirect URI",
+        ))?);
 
         let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
         let (auth_url, csrf_state, nonce) = client
@@ -696,27 +658,21 @@ pub async fn oidc_callback(
     let oidc_config = load_oidc_config(&state).await?;
 
     // Parse issuer URL
-    let issuer = IssuerUrl::new(oidc_config.issuer_url).map_err(|e| {
-        error!(error = %e, "invalid issuer URL");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "oidc_config_error",
-            "Invalid OIDC issuer URL in configuration",
-        )
-    })?;
+    let issuer = IssuerUrl::new(oidc_config.issuer_url).map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "oidc_config_error",
+        "Invalid OIDC issuer URL in configuration",
+    ))?;
 
     // Perform OIDC discovery and build client
     let http_client = build_http_client()?;
     let provider_metadata = CoreProviderMetadata::discover_async(issuer, &http_client)
         .await
-        .map_err(|e| {
-            error!(error = %e, "OIDC discovery failed");
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "oidc_discovery_error",
-                "Failed to discover OIDC provider metadata",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::BAD_GATEWAY,
+            "oidc_discovery_error",
+            "Failed to discover OIDC provider metadata",
+        ))?;
 
     let oidc_client_id = ClientId::new(oidc_config.client_id);
     let oidc_client_secret = oidc_config.client_secret.map(ClientSecret::new);
@@ -726,39 +682,30 @@ pub async fn oidc_callback(
         oidc_client_id,
         oidc_client_secret,
     )
-    .set_redirect_uri(RedirectUrl::new(pending.redirect_uri).map_err(|e| {
-        error!(error = %e, "invalid redirect URI");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "oidc_config_error",
-            "Invalid redirect URI",
-        )
-    })?);
+    .set_redirect_uri(RedirectUrl::new(pending.redirect_uri).map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "oidc_config_error",
+        "Invalid redirect URI",
+    ))?);
 
     // Exchange the authorization code for tokens
     let code_request = client
         .exchange_code(AuthorizationCode::new(params.code))
-        .map_err(|e| {
-            error!(error = %e, "OIDC token endpoint not configured");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "oidc_config_error",
-                "Token endpoint not available in OIDC configuration",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "oidc_config_error",
+            "Token endpoint not available in OIDC configuration",
+        ))?;
 
     let token_response = code_request
         .set_pkce_verifier(pending.pkce_verifier)
         .request_async(&http_client)
         .await
-        .map_err(|e| {
-            error!(error = %e, "OIDC token exchange failed");
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "token_exchange_error",
-                "Failed to exchange authorization code for tokens",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::BAD_GATEWAY,
+            "token_exchange_error",
+            "Failed to exchange authorization code for tokens",
+        ))?;
 
     // Extract and validate the ID token
     let id_token = token_response.id_token().ok_or_else(|| {
@@ -773,14 +720,13 @@ pub async fn oidc_callback(
     // Verify the ID token signature and claims
     let id_token_verifier = client.id_token_verifier();
     let nonce = pending.nonce;
-    let claims = id_token.claims(&id_token_verifier, &nonce).map_err(|e| {
-        error!(error = %e, "ID token verification failed");
-        api_err(
+    let claims = id_token
+        .claims(&id_token_verifier, &nonce)
+        .map_err(log_api_err(
             StatusCode::BAD_GATEWAY,
             "id_token_verification_error",
             "Failed to verify identity provider's ID token",
-        )
-    })?;
+        ))?;
 
     // Extract user info from claims
     let subject = claims.subject().to_string();
@@ -826,10 +772,7 @@ pub async fn oidc_callback(
     .bind(&subject)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to look up user by oidc_subject");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to look up user")
-    })?;
+    .map_err(map_store_error("Failed to look up user"))?;
 
     // If not found by subject, check for invited user by email and activate
     let (user_id, user_email, user_role, user_avatar_url) = if let Some(row) = user_row {
@@ -864,14 +807,7 @@ pub async fn oidc_callback(
         .bind(&email)
         .fetch_optional(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to look up invited user");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to look up user",
-            )
-        })?;
+        .map_err(map_store_error("Failed to look up user"))?;
 
         if let Some(inv_row) = invited {
             let uid: String = inv_row.get("id");
@@ -888,10 +824,7 @@ pub async fn oidc_callback(
             .bind(&uid)
             .execute(pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to activate invited user");
-                api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to activate user")
-            })?;
+            .map_err(map_store_error("Failed to activate user"))?;
 
             let _ =
                 write_audit_log(pool, Some(&uid), "user_activated", "user", Some(&uid), None).await;
@@ -912,27 +845,21 @@ pub async fn oidc_callback(
         .sessions
         .create_session(&user_id, DEFAULT_SESSION_TTL)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to create session");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "session_error",
-                "Failed to create session",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "session_error",
+            "Failed to create session",
+        ))?;
 
     let session_info = state
         .sessions
         .validate_session(&session_token)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to validate just-created session");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "session_error",
-                "Failed to validate session",
-            )
-        })?
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "session_error",
+            "Failed to validate session",
+        ))?
         .ok_or_else(|| {
             error!("just-created session could not be validated — possible race condition");
             api_err(
@@ -972,14 +899,15 @@ pub async fn logout(
     })?;
 
     // Validate the session exists before revoking
-    let session = state.sessions.validate_session(token).await.map_err(|e| {
-        error!(error = %e, "session validation failed");
-        api_err(
+    let session = state
+        .sessions
+        .validate_session(token)
+        .await
+        .map_err(log_api_err(
             StatusCode::INTERNAL_SERVER_ERROR,
             "session_error",
             "Session validation failed",
-        )
-    })?;
+        ))?;
 
     if session.is_none() {
         return Err(api_err(
@@ -989,14 +917,15 @@ pub async fn logout(
         ));
     }
 
-    state.sessions.revoke_session(token).await.map_err(|e| {
-        error!(error = %e, "session revocation failed");
-        api_err(
+    state
+        .sessions
+        .revoke_session(token)
+        .await
+        .map_err(log_api_err(
             StatusCode::INTERNAL_SERVER_ERROR,
             "session_error",
             "Session revocation failed",
-        )
-    })?;
+        ))?;
 
     Ok(Json(LogoutResponse { ok: true }))
 }
@@ -1023,24 +952,13 @@ pub async fn local_login(
         .filter(|value| !value.is_empty());
 
     let store = state.store.lock().await;
-    let mut sf = store.load().await.map_err(|e| {
-        error!(error = %e, "failed to load setup state");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load setup state",
-        )
-    })?;
+    let mut sf = store
+        .load()
+        .await
+        .map_err(map_store_error("Failed to load setup state"))?;
     let mode = crate::instance_settings::load_runtime_mode(&state.db)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load runtime mode");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to determine runtime mode",
-            )
-        })?;
+        .map_err(map_store_error("Failed to determine runtime mode"))?;
     if mode == RuntimeMode::Local && !effective_ip.is_loopback() {
         warn!(
             peer_ip = %peer_addr.ip(),
@@ -1128,14 +1046,7 @@ pub async fn local_login(
         .bind(user_id)
         .fetch_optional(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to look up recovery user");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to look up recovery user",
-            )
-        })?
+        .map_err(map_store_error("Failed to look up recovery user"))?
     } else if let Some(email) = requested_email {
         sqlx::query(
             "SELECT id, email, role, oidc_subject, avatar_url \
@@ -1144,28 +1055,14 @@ pub async fn local_login(
         .bind(&email)
         .fetch_optional(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to look up local user");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to look up user",
-            )
-        })?
+        .map_err(map_store_error("Failed to look up user"))?
     } else {
         let active_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM users WHERE status = 'active' AND kind = 'person'",
         )
         .fetch_one(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to count active users");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to look up users",
-            )
-        })?;
+        .map_err(map_store_error("Failed to look up users"))?;
 
         if active_count != 1 {
             return Err(api_err(
@@ -1181,14 +1078,7 @@ pub async fn local_login(
         )
         .fetch_optional(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to select local user");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to look up user",
-            )
-        })?
+        .map_err(map_store_error("Failed to look up user"))?
     };
     let row = row.ok_or_else(|| {
         api_err(
@@ -1208,27 +1098,21 @@ pub async fn local_login(
         .sessions
         .create_session(&user_id, DEFAULT_SESSION_TTL)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to create session");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "session_error",
-                "Failed to create session",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "session_error",
+            "Failed to create session",
+        ))?;
 
     let session_info = state
         .sessions
         .validate_session(&session_token)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to validate session");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "session_error",
-                "Failed to validate session",
-            )
-        })?
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "session_error",
+            "Failed to validate session",
+        ))?
         .ok_or_else(|| {
             api_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -1326,14 +1210,10 @@ pub async fn trusted_proxy_login(
 ) -> Result<Json<LocalLoginResponse>, (StatusCode, Json<ApiError>)> {
     let setup_state = {
         let store = state.store.lock().await;
-        let sf = store.load().await.map_err(|e| {
-            error!(error = %e, "failed to load setup state for trusted proxy login");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load setup state",
-            )
-        })?;
+        let sf = store
+            .load()
+            .await
+            .map_err(map_store_error("Failed to load setup state"))?;
         sf.setup_state
     };
 
@@ -1347,14 +1227,7 @@ pub async fn trusted_proxy_login(
 
     let runtime_mode = crate::instance_settings::load_runtime_mode(&state.db)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load runtime mode for trusted proxy login");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to determine runtime mode",
-            )
-        })?;
+        .map_err(map_store_error("Failed to determine runtime mode"))?;
     if runtime_mode != RuntimeMode::Remote {
         return Err(api_err(
             StatusCode::FORBIDDEN,
@@ -1365,14 +1238,7 @@ pub async fn trusted_proxy_login(
 
     let remote_auth_mode = crate::instance_settings::load_remote_auth_mode(&state.db)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load remote auth mode for trusted proxy login");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to determine remote auth mode",
-            )
-        })?;
+        .map_err(map_store_error("Failed to determine remote auth mode"))?;
     if remote_auth_mode != RemoteAuthMode::TrustedProxy {
         return Err(api_err(
             StatusCode::FORBIDDEN,
@@ -1385,14 +1251,7 @@ pub async fn trusted_proxy_login(
 
     let proxy_settings = crate::instance_settings::load_effective_trusted_proxy_settings(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load trusted proxy settings");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load trusted proxy settings",
-            )
-        })?;
+        .map_err(map_store_error("Failed to load trusted proxy settings"))?;
 
     if !crate::instance_settings::is_trusted_proxy_peer(peer_addr.ip(), &proxy_settings) {
         let details = serde_json::json!({
@@ -1432,14 +1291,7 @@ pub async fn trusted_proxy_login(
     .bind(&email)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to look up user for trusted proxy login");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to look up user",
-        )
-    })?
+    .map_err(map_store_error("Failed to look up user"))?
     .ok_or_else(|| {
         api_err(
             StatusCode::FORBIDDEN,
@@ -1473,14 +1325,7 @@ pub async fn trusted_proxy_login(
         .bind(&user_id)
         .execute(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to activate invited trusted proxy user");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to activate user",
-            )
-        })?;
+        .map_err(map_store_error("Failed to activate user"))?;
 
         let _ = write_audit_log(
             pool,
@@ -1500,27 +1345,21 @@ pub async fn trusted_proxy_login(
         .sessions
         .create_session(&user_id, DEFAULT_SESSION_TTL)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to create trusted proxy session");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "session_error",
-                "Failed to create session",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "session_error",
+            "Failed to create session",
+        ))?;
 
     let session_info = state
         .sessions
         .validate_session(&session_token)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to validate trusted proxy session");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "session_error",
-                "Failed to validate session",
-            )
-        })?
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "session_error",
+            "Failed to validate session",
+        ))?
         .ok_or_else(|| {
             api_err(
                 StatusCode::INTERNAL_SERVER_ERROR,

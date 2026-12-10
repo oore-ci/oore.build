@@ -10,14 +10,14 @@ use oore_contract::{
 };
 use serde::Deserialize;
 use sqlx::{QueryBuilder, Row, Sqlite};
-use tracing::{error, info};
+use tracing::info;
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
 use crate::store::write_audit_log;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -50,14 +50,7 @@ async fn fetch_user_by_id(
     .bind(user_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to fetch user");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to fetch user",
-        )
-    })?
+    .map_err(map_store_error("Failed to fetch user"))?
     .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "user_not_found", "User not found"))?;
 
     Ok(row_to_user(&row))
@@ -115,14 +108,7 @@ pub async fn list_users(
         .build_query_scalar()
         .fetch_one(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to count users");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to list users",
-            )
-        })?;
+        .map_err(map_store_error("Failed to list users"))?;
 
     let mut query = QueryBuilder::<Sqlite>::new(
         "SELECT id, email, display_name, role, status, avatar_url, kind, created_at, updated_at FROM users WHERE 1 = 1",
@@ -138,14 +124,11 @@ pub async fn list_users(
         .push(" OFFSET ")
         .push_bind(offset);
 
-    let rows = query.build().fetch_all(pool).await.map_err(|e| {
-        error!(error = %e, "failed to list users");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to list users",
-        )
-    })?;
+    let rows = query
+        .build()
+        .fetch_all(pool)
+        .await
+        .map_err(map_store_error("Failed to list users"))?;
 
     let users = rows.iter().map(row_to_user).collect();
 
@@ -214,14 +197,7 @@ pub async fn create_service_account(
     .bind(name)
     .fetch_one(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to check service account name");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to create service account",
-        )
-    })?;
+    .map_err(map_store_error("Failed to create service account"))?;
     if taken > 0 {
         return Err(api_err(
             StatusCode::CONFLICT,
@@ -245,14 +221,7 @@ pub async fn create_service_account(
     .bind(now)
     .execute(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to create service account");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to create service account",
-        )
-    })?;
+    .map_err(map_store_error("Failed to create service account"))?;
 
     let details = serde_json::json!({ "name": name, "role": role }).to_string();
     let _ = write_audit_log(
@@ -307,14 +276,7 @@ pub async fn invite_user(
         .bind(&req.email)
         .fetch_one(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to check duplicate email");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to check user",
-            )
-        })?;
+        .map_err(map_store_error("Failed to check user"))?;
 
     if count > 0 {
         return Err(api_err(
@@ -340,10 +302,7 @@ pub async fn invite_user(
     .bind(now)
     .execute(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to insert invited user");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to create user")
-    })?;
+    .map_err(map_store_error("Failed to create user"))?;
 
     let details = serde_json::json!({
         "email": req.email,
@@ -408,14 +367,7 @@ pub async fn update_user_role(
         .bind(&user_id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to look up user");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to look up user",
-            )
-        })?;
+        .map_err(map_store_error("Failed to look up user"))?;
 
     let current_role = target_role
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "user_not_found", "User not found"))?;
@@ -440,14 +392,7 @@ pub async fn update_user_role(
         .bind(&user_id)
         .execute(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to update user role");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to update user role",
-            )
-        })?;
+        .map_err(map_store_error("Failed to update user role"))?;
 
     let details = serde_json::json!({
         "from_role": current_role,
@@ -494,14 +439,7 @@ pub async fn delete_user(
         .bind(&user_id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to look up user");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to look up user",
-            )
-        })?;
+        .map_err(map_store_error("Failed to look up user"))?;
 
     let current_role = target_role
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "user_not_found", "User not found"))?;
@@ -520,27 +458,16 @@ pub async fn delete_user(
     }
 
     let now = now_unix();
-    let mut transaction = pool.begin().await.map_err(|e| {
-        error!(error = %e, "failed to begin user disable transaction");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to disable user",
-        )
-    })?;
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(map_store_error("Failed to disable user"))?;
     sqlx::query("UPDATE users SET status = 'disabled', updated_at = ?1 WHERE id = ?2")
         .bind(now)
         .bind(&user_id)
         .execute(&mut *transaction)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to disable user");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to disable user",
-            )
-        })?;
+        .map_err(map_store_error("Failed to disable user"))?;
 
     let revoked_tokens = sqlx::query(
         "UPDATE api_tokens SET revoked_at = ?1 WHERE created_by = ?2 AND revoked_at IS NULL",
@@ -549,38 +476,20 @@ pub async fn delete_user(
     .bind(&user_id)
     .execute(&mut *transaction)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to revoke user API tokens");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to disable user",
-        )
-    })?
+    .map_err(map_store_error("Failed to disable user"))?
     .rows_affected();
 
     let revoked_sessions = sqlx::query("DELETE FROM sessions WHERE user_id = ?1")
         .bind(&user_id)
         .execute(&mut *transaction)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to revoke user sessions");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to disable user",
-            )
-        })?
+        .map_err(map_store_error("Failed to disable user"))?
         .rows_affected();
 
-    transaction.commit().await.map_err(|e| {
-        error!(error = %e, "failed to commit user disable transaction");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to disable user",
-        )
-    })?;
+    transaction
+        .commit()
+        .await
+        .map_err(map_store_error("Failed to disable user"))?;
 
     let details = serde_json::json!({
         "disabled_by": auth.0.email,
@@ -627,14 +536,7 @@ pub async fn re_enable_user(
         .bind(&user_id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to look up user");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to look up user",
-            )
-        })?
+        .map_err(map_store_error("Failed to look up user"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "user_not_found", "User not found"))?;
 
     let current_role: String = row.get("role");
@@ -669,14 +571,7 @@ pub async fn re_enable_user(
         .bind(&user_id)
         .execute(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to enable user");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to enable user",
-            )
-        })?;
+        .map_err(map_store_error("Failed to enable user"))?;
 
     let details = serde_json::json!({
         "enabled_by": auth.0.email,

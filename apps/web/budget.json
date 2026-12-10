@@ -1,0 +1,18 @@
+{
+  "runtime": [
+    "@fontsource-variable/dm-sans",
+    "@fontsource-variable/jetbrains-mono",
+    "@oore/client",
+    "@solidjs/router",
+    "@solidjs/web",
+    "@tanstack/solid-query",
+    "@ui-sdk/core",
+    "@ui-sdk/solid",
+    "shiki",
+    "solid-js",
+    "uqr",
+    "valibot"
+  ],
+  "entryGzipKb": 104,
+  "stylesheetGzipKb": 9
+}

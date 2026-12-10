@@ -43,7 +43,7 @@ filters builds by workflow.
 ## Which workflow runs
 
 A build started from **Run build**, `oore build run` or the API runs the
-workflow it names. Without one, it runs the pipeline's **Default workflow**,
+workflow it names. Without one, it runs the pipeline's **Workflow**,
 then the file's only workflow. A file with several workflows and no default
 refuses the build until one is named.
 
@@ -57,16 +57,17 @@ side.
 For each build, Oore resolves signing, publishing and approval in this order.
 The first one that is set wins.
 
-| Decision        | 1. Pipeline's workflow settings | 2. The file                                  | 3. The pipeline                 |
-| --------------- | ------------------------------- | -------------------------------------------- | ------------------------------- |
-| Android signing | **Android signing** identity    | `signing.android`, workflow first            | The pipeline's Android signing  |
-| iOS signing     | **iOS signing** identity        | `signing.ios`, workflow first                | The pipeline's iOS signing      |
-| Store uploads   | **Publishing** off stops them   | `publish` on the targets, workflow first     | **Publishing** row              |
-| Approval        | **Approval** required or not    | Not set in files                             | The pipeline's approval policy  |
-| Triggers        | Not set per workflow            | The workflow's `on`, else the top-level `on` | The pipeline's trigger settings |
+| Decision        | 1. Pipeline's workflow settings  | 2. The file                                  | 3. The pipeline                        |
+| --------------- | -------------------------------- | -------------------------------------------- | -------------------------------------- |
+| Android signing | `android_identity_id`            | `signing.android`, workflow first            | The pipeline's Android signing         |
+| iOS signing     | `ios_identity_id`                | `signing.ios`, workflow first                | The pipeline's iOS signing             |
+| Store uploads   | `publish_enabled` off stops them | `publish` on the targets, workflow first     | **App Store** and **Google Play** rows |
+| Approval        | `approval_required`              | Not set in files                             | The pipeline's approval policy         |
+| Triggers        | Not set per workflow             | The workflow's `on`, else the top-level `on` | The pipeline's trigger settings        |
 
-The per-workflow settings are under **Workflows** in the pipeline's
-**Source and triggers** row. They let an
+The per-workflow settings are set through the
+[Update workflow settings](/openapi/operations/update_pipeline_workflow_settings)
+operation. They let an
 admin change a workflow's identity, or stop its uploads, without a commit.
 
 Some things still come only from the pipeline: the App Store Connect API key,

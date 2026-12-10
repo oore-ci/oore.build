@@ -377,6 +377,109 @@ const failedPublishLogs = withStepMarkers([
   },
 ])
 
+const GRADLE_MODULES = [
+  'app',
+  'cached_network_image',
+  'connectivity_plus',
+  'firebase_core',
+  'firebase_messaging',
+  'flutter_secure_storage',
+  'image_picker_android',
+  'mobile_scanner',
+  'path_provider_android',
+  'share_plus',
+  'shared_preferences_android',
+  'sqflite_android',
+  'url_launcher_android',
+  'webview_flutter_android',
+]
+
+const GRADLE_TASKS = [
+  'preBuild',
+  'preDebugBuild',
+  'generateDebugBuildConfig',
+  'generateDebugResValues',
+  'processDebugManifest',
+  'compileDebugAidl',
+  'packageDebugResources',
+  'parseDebugLocalResources',
+  'generateDebugRFile',
+  'compileDebugKotlin',
+  'javaPreCompileDebug',
+  'compileDebugJavaWithJavac',
+  'bundleLibCompileToJarDebug',
+  'mergeDebugJniLibFolders',
+  'mergeDebugNativeLibs',
+  'stripDebugDebugSymbols',
+  'copyDebugJniLibsProjectOnly',
+  'extractDebugAnnotations',
+  'mergeDebugGeneratedProguardFiles',
+  'mergeDebugConsumerProguardFiles',
+  'mergeDebugJavaResource',
+  'syncDebugLibJars',
+  'bundleDebugAar',
+  'assembleDebug',
+]
+
+/** What Gradle prints for a debug build of an app with a dozen plugins. */
+function gradleTaskLines(): Array<string> {
+  return GRADLE_MODULES.filter((module) => module !== 'app').flatMap(
+    (module, moduleIndex) =>
+      GRADLE_TASKS.map((task, taskIndex) =>
+        (moduleIndex + taskIndex) % 5 === 0
+          ? `> Task :${module}:${task} UP-TO-DATE`
+          : `> Task :${module}:${task}`,
+      ),
+  )
+}
+
+// A Gradle build that fails late: a few hundred task lines, then the error.
+const gradleFailureLogs = withStepMarkers([
+  {
+    name: 'flutter pub get',
+    command: 'flutter pub get',
+    status: 'succeeded',
+    logs: lines([
+      '$ flutter pub get',
+      'Resolving dependencies...',
+      'Got dependencies!',
+    ]),
+  },
+  {
+    name: 'flutter build apk --debug',
+    command: 'flutter build apk --debug',
+    status: 'failed',
+    logs: lines([
+      '$ flutter build apk --debug',
+      "Running Gradle task 'assembleDebug'...",
+      ...gradleTaskLines(),
+      '> Task :app:preBuild UP-TO-DATE',
+      '> Task :app:preDebugBuild UP-TO-DATE',
+      '> Task :app:generateDebugBuildConfig',
+      '> Task :app:processDebugMainManifest',
+      '> Task :app:mergeDebugResources',
+      '> Task :app:processDebugResources',
+      '> Task :app:compileDebugKotlin FAILED',
+      'e: file:///Users/oore/work/internal_admin/android/app/src/main/kotlin/build/oore/admin/DeliverySlots.kt:42:31 Unresolved reference: toLocalDateTime',
+      'e: file:///Users/oore/work/internal_admin/android/app/src/main/kotlin/build/oore/admin/DeliverySlots.kt:57:18 Type mismatch: inferred type is String but Instant was expected',
+      '',
+      'FAILURE: Build failed with an exception.',
+      '',
+      '* What went wrong:',
+      "Execution failed for task ':app:compileDebugKotlin'.",
+      '> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction',
+      '   > Compilation error. See log for more details',
+      '',
+      '* Try:',
+      '> Run with --stacktrace option to get the stack trace.',
+      '',
+      'BUILD FAILED in 3m 52s',
+      '319 actionable tasks: 247 executed, 72 up-to-date',
+      'Build failed: flutter build apk exited with code 2',
+    ]),
+  },
+])
+
 export const demoBuildLogs = {
   [BUILD_IDS.failedPublish1]: failedPublishLogs,
   [BUILD_IDS.running1]: runningBuildLogsWithSteps,
@@ -402,35 +505,5 @@ export const demoBuildLogs = {
   ]),
   [BUILD_IDS.failed1]: failedBuildLogsWithSteps,
   [BUILD_IDS.deviceTestsFailed]: deviceTestsFailedLogs,
-  [BUILD_IDS.failed2]: [
-    { sequence: 0, content: '$ flutter pub get', stream: 'stdout' },
-    { sequence: 1, content: 'Got dependencies!', stream: 'stdout' },
-    { sequence: 2, content: '$ flutter build apk --debug', stream: 'stdout' },
-    {
-      sequence: 3,
-      content: "Running Gradle task 'assembleDebug'...",
-      stream: 'stdout',
-    },
-    {
-      sequence: 4,
-      content: 'FAILURE: Build failed with an exception.',
-      stream: 'stderr',
-    },
-    { sequence: 5, content: '* What went wrong:', stream: 'stderr' },
-    {
-      sequence: 6,
-      content: "Execution failed for task ':app:compileDebugKotlin'.",
-      stream: 'stderr',
-    },
-    {
-      sequence: 7,
-      content: '> Compilation error. See log for more details',
-      stream: 'stderr',
-    },
-    {
-      sequence: 8,
-      content: 'Build failed: flutter build apk exited with code 2',
-      stream: 'stderr',
-    },
-  ],
+  [BUILD_IDS.failed2]: gradleFailureLogs,
 } satisfies Record<string, Array<BuildLogChunk>>

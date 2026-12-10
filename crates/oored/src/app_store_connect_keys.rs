@@ -17,7 +17,7 @@ use oore_contract::{
     UpdateAppStoreConnectKeyRequest,
 };
 use sqlx::{FromRow, SqlitePool};
-use tracing::{error, info};
+use tracing::info;
 use uuid::Uuid;
 
 use crate::AppState;
@@ -26,7 +26,7 @@ use crate::crypto;
 use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
 use crate::store::write_audit_log;
-use crate::util::{api_err, is_foreign_key_violation, is_unique_violation, now_unix};
+use crate::util::{api_err, is_foreign_key_violation, is_unique_violation, log_api_err, now_unix};
 
 type ApiFailure = (StatusCode, Json<ApiError>);
 type ApiResult<T> = Result<Json<T>, ApiFailure>;
@@ -258,14 +258,11 @@ pub async fn create_app_store_connect_key(
     let pem = parse_private_key(&req.private_key_base64)?;
     ensure_name_free(&state.db, &name, None).await?;
 
-    let encrypted = crypto::encrypt(&pem, &state.encryption_key).map_err(|e| {
-        error!(error = %e, "failed to encrypt App Store Connect key");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "encryption_error",
-            "Failed to encrypt the private key",
-        )
-    })?;
+    let encrypted = crypto::encrypt(&pem, &state.encryption_key).map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "encryption_error",
+        "Failed to encrypt the private key",
+    ))?;
     let id = Uuid::new_v4().to_string();
     let now = now_unix();
     sqlx::query(
@@ -351,14 +348,11 @@ pub async fn update_app_store_connect_key(
     let encrypted = pem
         .map(|pem| crypto::encrypt(&pem, &state.encryption_key))
         .transpose()
-        .map_err(|e| {
-            error!(error = %e, "failed to encrypt App Store Connect key");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "encryption_error",
-                "Failed to encrypt the private key",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "encryption_error",
+            "Failed to encrypt the private key",
+        ))?;
 
     sqlx::query(
         "UPDATE app_store_connect_keys

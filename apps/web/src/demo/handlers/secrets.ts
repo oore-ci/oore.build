@@ -2,11 +2,11 @@ import { HttpResponse, delay, http } from 'msw'
 import * as z from 'zod'
 
 import type {
-  GooglePlayCredentialsTest,
+  GooglePlayCredentialsTestResponse as GooglePlayCredentialsTest,
   GooglePlayPublishConfig,
-  GooglePlayPublishResponse,
-} from '@/hooks/use-pipeline-publish'
-import type { SecretSummary } from '@/hooks/use-secrets'
+  PipelineGooglePlayPublishResponse as GooglePlayPublishResponse,
+  SecretSummary,
+} from '@oore/client/models'
 import {
   requireDemoInstancePermission,
   requireDemoProjectPermission,
@@ -25,6 +25,13 @@ const demoSecrets: Array<SecretSummary> = [
     scope: 'instance',
     created_at: ago(30 * 86_400),
     updated_at: ago(12 * 86_400),
+  },
+  {
+    // The shared Google Play service account, shown under store keys.
+    name: 'PLAY_SERVICE_ACCOUNT',
+    scope: 'instance',
+    created_at: ago(40 * 86_400),
+    updated_at: ago(40 * 86_400),
   },
   {
     name: 'PLAY_SERVICE_ACCOUNT',

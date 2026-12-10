@@ -9,7 +9,7 @@ use oore_contract::{
     ProjectMemberCandidate, ProjectRole, RemoveProjectMemberResponse, UpdateProjectMemberRequest,
     UpdateProjectMemberResponse,
 };
-use sqlx::Row;
+use sqlx::{Row, SqlitePool};
 use tracing::{error, info};
 use uuid::Uuid;
 
@@ -20,7 +20,7 @@ use crate::project_rbac::{
     ProjectPermission, require_project_permission, resolve_effective_project_role,
 };
 use crate::store::write_audit_log;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -76,14 +76,7 @@ pub async fn list_project_members(
     .bind(&project_id)
     .fetch_all(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to list project members");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to list project members",
-        )
-    })?;
+    .map_err(map_store_error("Failed to list project members"))?;
 
     let members: Vec<ProjectMember> = rows
         .iter()
@@ -93,19 +86,16 @@ pub async fn list_project_members(
     Ok(Json(ListProjectMembersResponse { members }))
 }
 
-/// `GET /v1/projects/{project_id}/members/candidates` — list users eligible for project access.
-pub async fn list_project_member_candidates(
-    State(state): State<Arc<AppState>>,
-    auth: AuthUser,
-    AxumPath(project_id): AxumPath<String>,
-) -> ApiResult<ListProjectMemberCandidatesResponse> {
-    let pool = state.db.clone();
-
+async fn require_manage_members_and_project(
+    pool: &SqlitePool,
+    auth: &AuthUser,
+    project_id: &str,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
     let effective = resolve_effective_project_role(
-        &pool,
+        pool,
         &auth.0.user_id,
         &auth.0.role,
-        &project_id,
+        project_id,
         &auth.0.auth_source,
     )
     .await?;
@@ -113,8 +103,8 @@ pub async fn list_project_member_candidates(
 
     let project_exists: bool =
         sqlx::query_scalar("SELECT COUNT(*) > 0 FROM projects WHERE id = ?1")
-            .bind(&project_id)
-            .fetch_one(&pool)
+            .bind(project_id)
+            .fetch_one(pool)
             .await
             .unwrap_or(false);
     if !project_exists {
@@ -124,6 +114,17 @@ pub async fn list_project_member_candidates(
             "Project not found",
         ));
     }
+    Ok(())
+}
+
+/// `GET /v1/projects/{project_id}/members/candidates` — list users eligible for project access.
+pub async fn list_project_member_candidates(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    AxumPath(project_id): AxumPath<String>,
+) -> ApiResult<ListProjectMemberCandidatesResponse> {
+    let pool = state.db.clone();
+    require_manage_members_and_project(&pool, &auth, &project_id).await?;
 
     let rows = sqlx::query(
         "SELECT u.id, u.email, u.display_name, u.role, u.status \
@@ -139,14 +140,7 @@ pub async fn list_project_member_candidates(
     .bind(&project_id)
     .fetch_all(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to list project member candidates");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to list eligible project members",
-        )
-    })?;
+    .map_err(map_store_error("Failed to list eligible project members"))?;
 
     let candidates = rows
         .iter()
@@ -170,31 +164,7 @@ pub async fn add_project_member(
     Json(req): Json<AddProjectMemberRequest>,
 ) -> Result<(StatusCode, Json<AddProjectMemberResponse>), (StatusCode, Json<ApiError>)> {
     let pool = state.db.clone();
-
-    let effective = resolve_effective_project_role(
-        &pool,
-        &auth.0.user_id,
-        &auth.0.role,
-        &project_id,
-        &auth.0.auth_source,
-    )
-    .await?;
-    require_project_permission(&effective, ProjectPermission::ManageMembers)?;
-
-    // Verify project exists
-    let project_exists: bool =
-        sqlx::query_scalar("SELECT COUNT(*) > 0 FROM projects WHERE id = ?1")
-            .bind(&project_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap_or(false);
-    if !project_exists {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Project not found",
-        ));
-    }
+    require_manage_members_and_project(&pool, &auth, &project_id).await?;
 
     // Invited users can be assigned before their first sign-in; disabled users
     // remain ineligible until re-enabled.
@@ -202,10 +172,7 @@ pub async fn add_project_member(
         .bind(&req.user_id)
         .fetch_optional(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to query target user");
-            api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to verify user")
-        })?
+        .map_err(map_store_error("Failed to verify user"))?
         .ok_or_else(|| api_err(StatusCode::BAD_REQUEST, "invalid_user", "User not found or not eligible for project access"))?;
 
     let target_instance_role: String = target_user.get("role");
@@ -258,10 +225,7 @@ pub async fn add_project_member(
     .bind(now)
     .execute(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to add project member");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to add project member")
-    })?;
+    .map_err(map_store_error("Failed to add project member"))?;
 
     let details = serde_json::json!({
         "added_user_id": req.user_id,
@@ -324,14 +288,7 @@ pub async fn update_project_member(
             .bind(&user_id)
             .fetch_optional(&pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to check target user role");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to check target user role",
-                )
-            })?;
+            .map_err(map_store_error("Failed to check target user role"))?;
     if target_instance_role.as_deref() == Some("qa_viewer") && req.role != ProjectRole::Viewer {
         return Err(api_err(
             StatusCode::BAD_REQUEST,
@@ -351,14 +308,7 @@ pub async fn update_project_member(
         .bind(&user_id)
         .fetch_optional(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to check current member role");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to check member role",
-            )
-        })?;
+        .map_err(map_store_error("Failed to check member role"))?;
 
         if current_role.as_deref() == Some("maintainer") {
             let maintainer_count: i64 = sqlx::query_scalar(
@@ -379,15 +329,10 @@ pub async fn update_project_member(
         }
     }
 
-    let update_failed = |e: sqlx::Error| {
-        error!(error = %e, "failed to update project member");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to update project member",
-        )
-    };
-    let mut tx = pool.begin().await.map_err(update_failed)?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(map_store_error("Failed to update project member"))?;
     let result = sqlx::query(
         "UPDATE project_members SET role = ?1, updated_at = ?2 WHERE project_id = ?3 AND user_id = ?4",
     )
@@ -397,7 +342,7 @@ pub async fn update_project_member(
     .bind(&user_id)
     .execute(&mut *tx)
     .await
-    .map_err(update_failed)?;
+    .map_err(map_store_error("Failed to update project member"))?;
 
     if result.rows_affected() == 0 {
         return Err(api_err(
@@ -411,9 +356,11 @@ pub async fn update_project_member(
     if req.role == ProjectRole::Viewer {
         forget_approver(&mut tx, &project_id, &user_id)
             .await
-            .map_err(update_failed)?;
+            .map_err(map_store_error("Failed to update project member"))?;
     }
-    tx.commit().await.map_err(update_failed)?;
+    tx.commit()
+        .await
+        .map_err(map_store_error("Failed to update project member"))?;
 
     let details = serde_json::json!({
         "target_user_id": user_id,
@@ -446,14 +393,7 @@ pub async fn update_project_member(
     .bind(&user_id)
     .fetch_one(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to fetch updated project member");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to fetch updated member",
-        )
-    })?;
+    .map_err(map_store_error("Failed to fetch updated member"))?;
 
     let member = row_to_project_member(&row).map_err(|_| {
         api_err(
@@ -492,14 +432,7 @@ pub async fn remove_project_member(
     .bind(&user_id)
     .fetch_optional(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to check target member role");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to check member role",
-        )
-    })?;
+    .map_err(map_store_error("Failed to check member role"))?;
 
     if target_role.as_deref() == Some("maintainer") {
         let maintainer_count: i64 = sqlx::query_scalar(
