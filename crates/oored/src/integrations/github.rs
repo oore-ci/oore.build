@@ -21,7 +21,7 @@ use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
 use crate::store::write_audit_log;
 use crate::token::hash_token;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, log_api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -84,43 +84,6 @@ async fn current_integration_writer(
 
 fn build_http_client() -> Result<&'static reqwest::Client, &'static str> {
     super::scm_http_client()
-}
-
-fn validate_redirect_origin(
-    url: &str,
-    allowed_origins: &[String],
-) -> Result<(), (StatusCode, Json<ApiError>)> {
-    let parsed = url::Url::parse(url).map_err(|_| {
-        api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_redirect_url",
-            "redirect_url is not a valid URL",
-        )
-    })?;
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_redirect_url",
-            "redirect_url must not contain credentials",
-        ));
-    }
-
-    let matches_allowed = allowed_origins.iter().any(|candidate| {
-        let Ok(candidate_url) = url::Url::parse(candidate) else {
-            return false;
-        };
-        parsed.scheme() == candidate_url.scheme()
-            && parsed.host_str() == candidate_url.host_str()
-            && parsed.port_or_known_default() == candidate_url.port_or_known_default()
-    });
-    if !matches_allowed {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_redirect_url",
-            "redirect_url must match a configured redirect origin",
-        ));
-    }
-    Ok(())
 }
 
 pub(crate) fn preferred_frontend_origin(
@@ -358,14 +321,11 @@ pub async fn github_start(
         created_at: now_unix(),
     };
 
-    let token = seal_state(&oauth_state, &state.encryption_key).map_err(|e| {
-        error!(error = %e, "failed to seal state token");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "encryption_error",
-            "Failed to create state token",
-        )
-    })?;
+    let token = seal_state(&oauth_state, &state.encryption_key).map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "encryption_error",
+        "Failed to create state token",
+    ))?;
     register_pending_state(pending_oauth_states(), &token, STATE_MAX_AGE_SECS).await;
 
     let base_url = base_url_from_webhook(&req.webhook_url);
@@ -417,17 +377,38 @@ pub async fn github_create_page(
     let manifest = build_manifest(&oauth_state.webhook_url, &callback_url, &setup_url);
     let manifest_json = manifest.to_string();
 
-    // Re-seal the state for the callback (fresh timestamp not needed — same token)
-    let html = format!(
+    let html = render_redirect_page(
+        "Creating GitHub App...",
+        "",
+        "",
+        &format!(
+            r##"  <div class="container">
+    <div class="spinner"></div>
+    <p>Redirecting to GitHub...</p>
+  </div>
+  <form id="manifest-form" action="https://github.com/settings/apps/new?state={state}" method="post" style="display:none">
+    <input type="hidden" name="manifest" value="{manifest_escaped}">
+  </form>
+  <script>document.getElementById('manifest-form').submit();</script>"##,
+            state = urlencoding::encode(&params.state),
+            manifest_escaped = html_escape(&manifest_json),
+        ),
+    );
+
+    Html(html).into_response()
+}
+
+fn render_redirect_page(title: &str, extra_head: &str, extra_css: &str, body: &str) -> String {
+    format!(
         r##"<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="icon" href="{favicon}">
+{extra_head}  <link rel="icon" href="{favicon}">
   <link rel="apple-touch-icon" href="{favicon}">
   <meta name="theme-color" content="#2457c5">
-  <title>Creating GitHub App...</title>
+  <title>{title}</title>
   <style>
     body {{
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -441,25 +422,14 @@ pub async fn github_create_page(
       animation: spin 0.8s linear infinite; margin: 0 auto 16px;
     }}
     @keyframes spin {{ to {{ transform: rotate(360deg); }} }}
-  </style>
+{extra_css}  </style>
 </head>
 <body>
-  <div class="container">
-    <div class="spinner"></div>
-    <p>Redirecting to GitHub...</p>
-  </div>
-  <form id="manifest-form" action="https://github.com/settings/apps/new?state={state}" method="post" style="display:none">
-    <input type="hidden" name="manifest" value="{manifest_escaped}">
-  </form>
-  <script>document.getElementById('manifest-form').submit();</script>
+{body}
 </body>
 </html>"##,
         favicon = favicon_data_uri(),
-        state = urlencoding::encode(&params.state),
-        manifest_escaped = html_escape(&manifest_json),
-    );
-
-    Html(html).into_response()
+    )
 }
 
 // ── Step 3: GET /v1/integrations/github/callback ─────────────────
@@ -721,46 +691,21 @@ pub async fn github_installed(
         format!("{}/settings/integrations?github=success", frontend_base)
     };
 
-    let html = format!(
-        r##"<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="refresh" content="2;url={redirect_url}">
-  <link rel="icon" href="{favicon}">
-  <link rel="apple-touch-icon" href="{favicon}">
-  <meta name="theme-color" content="#2457c5">
-  <title>GitHub App Installed</title>
-  <style>
-    body {{
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      display: flex; align-items: center; justify-content: center;
-      min-height: 100vh; margin: 0; background: #0a0a0a; color: #fafafa;
-    }}
-    .container {{ text-align: center; }}
-    .spinner {{
-      width: 32px; height: 32px; border: 3px solid #333;
-      border-top-color: #fafafa; border-radius: 50%;
-      animation: spin 0.8s linear infinite; margin: 0 auto 16px;
-    }}
-    @keyframes spin {{ to {{ transform: rotate(360deg); }} }}
-    a {{ color: #fbbf24; }}
-  </style>
-</head>
-<body>
-  <div class="container">
+    let redirect_url = html_escape(&redirect_target);
+    let html = render_redirect_page(
+        "GitHub App Installed",
+        &format!("  <meta http-equiv=\"refresh\" content=\"2;url={redirect_url}\">\n"),
+        "    a { color: #fbbf24; }\n",
+        &format!(
+            r##"  <div class="container">
     <div class="spinner"></div>
     <p>GitHub App installed successfully!</p>
     <p style="color: #a1a1a1; font-size: 0.875rem;">Syncing and redirecting to Oore...</p>
     <p style="font-size: 0.75rem; margin-top: 16px;">
       <a href="{redirect_url}">Click here if not redirected</a>
     </p>
-  </div>
-</body>
-    </html>"##,
-        favicon = favicon_data_uri(),
-        redirect_url = html_escape(&redirect_target),
+  </div>"##,
+        ),
     );
 
     let mut resp = Html(html).into_response();
@@ -1010,24 +955,18 @@ fn generate_github_jwt(
         iss: app_id.to_string(),
     };
 
-    let key = EncodingKey::from_rsa_pem(private_key_pem.as_bytes()).map_err(|e| {
-        error!(error = %e, "failed to parse GitHub App private key");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "key_error",
-            "Invalid GitHub App private key",
-        )
-    })?;
+    let key = EncodingKey::from_rsa_pem(private_key_pem.as_bytes()).map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "key_error",
+        "Invalid GitHub App private key",
+    ))?;
 
     let header = Header::new(Algorithm::RS256);
-    jsonwebtoken::encode(&header, &claims, &key).map_err(|e| {
-        error!(error = %e, "failed to generate GitHub JWT");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "jwt_error",
-            "Failed to generate authentication token",
-        )
-    })
+    jsonwebtoken::encode(&header, &claims, &key).map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "jwt_error",
+        "Failed to generate authentication token",
+    ))
 }
 
 async fn installation_access_token(
@@ -1046,14 +985,11 @@ async fn installation_access_token(
         .header("User-Agent", "oore-ci")
         .send()
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to get GitHub installation access token");
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "github_api_error",
-                "Failed to authenticate with GitHub",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::BAD_GATEWAY,
+            "github_api_error",
+            "Failed to authenticate with GitHub",
+        ))?;
     if !response.status().is_success() {
         return Err(api_err(
             StatusCode::BAD_GATEWAY,
@@ -1071,14 +1007,11 @@ async fn installation_access_token(
         .json::<TokenResponse>()
         .await
         .map(|response| response.token)
-        .map_err(|e| {
-            error!(error = %e, "failed to parse GitHub access token response");
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "github_parse_error",
-                "Failed to parse GitHub response",
-            )
-        })
+        .map_err(log_api_err(
+            StatusCode::BAD_GATEWAY,
+            "github_parse_error",
+            "Failed to parse GitHub response",
+        ))
 }
 
 pub(crate) async fn load_installation_access_token(
@@ -1096,14 +1029,7 @@ pub(crate) async fn load_installation_access_token(
     .bind(integration_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to load GitHub credentials");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load source credentials",
-        )
-    })?
+    .map_err(map_store_error("Failed to load source credentials"))?
     .ok_or_else(|| {
         api_err(
             StatusCode::CONFLICT,
@@ -1113,14 +1039,11 @@ pub(crate) async fn load_installation_access_token(
     })?;
     let app_id: Option<String> = row.get("app_id");
     let encrypted_key: String = row.get("encrypted_value");
-    let private_key = crypto::decrypt(&encrypted_key, encryption_key).map_err(|e| {
-        error!(error = %e, "failed to decrypt GitHub credentials");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "encryption_error",
-            "Failed to decrypt source credentials",
-        )
-    })?;
+    let private_key = crypto::decrypt(&encrypted_key, encryption_key).map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "encryption_error",
+        "Failed to decrypt source credentials",
+    ))?;
     installation_access_token(
         client,
         app_id.as_deref().ok_or_else(|| {
@@ -1144,14 +1067,11 @@ pub(crate) async fn resolve_branch_commit(
     full_name: &str,
     branch: &str,
 ) -> Result<super::BranchHead, (StatusCode, Json<ApiError>)> {
-    let client = build_http_client().map_err(|e| {
-        error!(error = %e, "failed to build GitHub client");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "http_client_error",
-            "Failed to create GitHub client",
-        )
-    })?;
+    let client = build_http_client().map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "http_client_error",
+        "Failed to create GitHub client",
+    ))?;
     let token = load_installation_access_token(
         client,
         pool,
@@ -1170,14 +1090,11 @@ pub(crate) async fn resolve_branch_commit(
         .header("User-Agent", "oore-ci")
         .send()
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to resolve GitHub branch");
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "github_api_error",
-                "Failed to resolve the GitHub branch",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::BAD_GATEWAY,
+            "github_api_error",
+            "Failed to resolve the GitHub branch",
+        ))?;
     if response.status() == StatusCode::NOT_FOUND {
         return Err(api_err(
             StatusCode::BAD_REQUEST,
@@ -1215,14 +1132,11 @@ pub(crate) async fn resolve_branch_commit(
                 .and_then(|commit| commit.message.lines().next().map(str::to_string))
                 .filter(|title| !title.trim().is_empty()),
         })
-        .map_err(|e| {
-            error!(error = %e, "failed to parse GitHub commit response");
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "github_parse_error",
-                "Failed to parse GitHub commit response",
-            )
-        })
+        .map_err(log_api_err(
+            StatusCode::BAD_GATEWAY,
+            "github_parse_error",
+            "Failed to parse GitHub commit response",
+        ))
 }
 
 /// Files changed between `base` and `head` (three-dot, so from their merge
@@ -1317,14 +1231,11 @@ pub(crate) async fn compare_commits(
         name: String,
     }
 
-    let client = build_http_client().map_err(|e| {
-        error!(error = %e, "failed to build GitHub client");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "http_client_error",
-            "Failed to create GitHub client",
-        )
-    })?;
+    let client = build_http_client().map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "http_client_error",
+        "Failed to create GitHub client",
+    ))?;
     let token = load_installation_access_token(
         client,
         pool,
@@ -1344,14 +1255,11 @@ pub(crate) async fn compare_commits(
         .header("User-Agent", "oore-ci")
         .send()
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to compare GitHub commits");
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "github_api_error",
-                "Failed to compare repository revisions",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::BAD_GATEWAY,
+            "github_api_error",
+            "Failed to compare repository revisions",
+        ))?;
     if !response.status().is_success() {
         return Err(api_err(
             StatusCode::BAD_GATEWAY,
@@ -1384,14 +1292,11 @@ pub(crate) async fn compare_commits(
                 })
                 .collect()
         })
-        .map_err(|e| {
-            error!(error = %e, "failed to parse GitHub comparison");
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "github_parse_error",
-                "Failed to read repository comparison",
-            )
-        })
+        .map_err(log_api_err(
+            StatusCode::BAD_GATEWAY,
+            "github_parse_error",
+            "Failed to read repository comparison",
+        ))
 }
 
 /// Create a check run, or update `existing_id` in place. Returns the run's id.
@@ -1877,14 +1782,10 @@ async fn sync_installation_repos_with_token(
         page += 1;
     }
 
-    let mut tx = pool.begin().await.map_err(|e| {
-        error!(error = %e, "failed to begin GitHub repository sync transaction");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to sync repositories",
-        )
-    })?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(map_store_error("Failed to sync repositories"))?;
 
     let mut synced_repo_ids: Vec<String> = Vec::with_capacity(repositories.len());
 
@@ -1931,24 +1832,10 @@ async fn sync_installation_repos_with_token(
     .bind(&synced_json)
     .fetch_all(&mut *tx)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to load stale GitHub repositories");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to clean up stale repositories",
-        )
-    })?;
+    .map_err(map_store_error("Failed to clean up stale repositories"))?;
     super::cancel_unassigned_builds_for_removed_repositories(&mut tx, &repository_ids)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to cancel builds from stale GitHub repositories");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to clean up stale repositories",
-            )
-        })?;
+        .map_err(map_store_error("Failed to clean up stale repositories"))?;
     sqlx::query(
         "UPDATE projects SET repository_id = NULL \
          WHERE repository_id IN (\
@@ -1961,14 +1848,7 @@ async fn sync_installation_repos_with_token(
     .bind(&synced_json)
     .execute(&mut *tx)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to unlink projects from stale GitHub repositories");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to clean up stale repositories",
-        )
-    })?;
+    .map_err(map_store_error("Failed to clean up stale repositories"))?;
 
     let deleted = sqlx::query(
         "DELETE FROM integration_repositories \
@@ -1984,23 +1864,11 @@ async fn sync_installation_repos_with_token(
     .bind(&synced_json)
     .execute(&mut *tx)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to clean up stale repos");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to clean up stale repositories",
-        )
-    })?;
+    .map_err(map_store_error("Failed to clean up stale repositories"))?;
 
-    tx.commit().await.map_err(|e| {
-        error!(error = %e, "failed to commit GitHub repository sync");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to sync repositories",
-        )
-    })?;
+    tx.commit()
+        .await
+        .map_err(map_store_error("Failed to sync repositories"))?;
 
     if deleted.rows_affected() > 0 {
         info!(
@@ -2020,4 +1888,6 @@ async fn sync_installation_repos_with_token(
 }
 
 // ── HTML helpers (re-exported from parent module) ─────────────────
-use super::{error_page, favicon_data_uri, html_escape, require_remote_mode};
+use super::{
+    error_page, favicon_data_uri, html_escape, require_remote_mode, validate_redirect_origin,
+};

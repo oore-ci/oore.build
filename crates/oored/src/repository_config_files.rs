@@ -17,7 +17,7 @@ use oore_contract::{
     RepositoryWorkflowPreview,
 };
 use sqlx::Row;
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
 use crate::AppState;
 use crate::extractors::AuthUser;
@@ -27,7 +27,7 @@ use crate::project_rbac::{
 use crate::repository_workflows::{
     config_path_candidates, discover_at, load_project_source, resolve_source_branch,
 };
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -292,15 +292,6 @@ async fn record_scan_error(pool: &sqlx::SqlitePool, project_id: &str, branch: &s
     }
 }
 
-fn store_error(e: sqlx::Error) -> (StatusCode, Json<ApiError>) {
-    error!(error = %e, "repository config cache store error");
-    api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "store_error",
-        "Failed to update the repository config cache",
-    )
-}
-
 /// Read the project's default branch and rewrite its cache. `pushed` is a
 /// `(branch, commit)` a webhook reported; a push to another branch is
 /// skipped. Without `force`, a commit the cache already holds is not read
@@ -315,7 +306,9 @@ pub(crate) async fn refresh(
     let _guard = REFRESH_LOCK.lock().await;
     let Some(branch) = default_branch(pool, project_id)
         .await
-        .map_err(store_error)?
+        .map_err(map_store_error(
+            "Failed to update the repository config cache",
+        ))?
     else {
         return Ok(RefreshOutcome::Skipped);
     };
@@ -335,7 +328,9 @@ pub(crate) async fn refresh(
     };
     let previous = load_cache(pool, project_id, &branch)
         .await
-        .map_err(store_error)?;
+        .map_err(map_store_error(
+            "Failed to update the repository config cache",
+        ))?;
     if !force
         && previous.as_ref().is_some_and(|cache| {
             cache.sha.as_deref() == Some(sha.as_str()) && cache.error.is_none()
@@ -369,20 +364,30 @@ pub(crate) async fn refresh(
         now,
     )
     .await
-    .map_err(store_error)?;
+    .map_err(map_store_error(
+        "Failed to update the repository config cache",
+    ))?;
     let cache = load_cache(pool, project_id, &branch)
         .await
-        .map_err(store_error)?
+        .map_err(map_store_error(
+            "Failed to update the repository config cache",
+        ))?
         .expect("cache just written");
     resolve_legacy_config_paths(pool, project_id, &cache)
         .await
-        .map_err(store_error)?;
+        .map_err(map_store_error(
+            "Failed to update the repository config cache",
+        ))?;
     let added_pipelines = auto_add_pipelines(pool, project_id, &cache, &found, &previous_seen)
         .await
-        .map_err(store_error)?;
+        .map_err(map_store_error(
+            "Failed to update the repository config cache",
+        ))?;
     sync_file_runner_labels(pool, project_id, &cache, &found)
         .await
-        .map_err(store_error)?;
+        .map_err(map_store_error(
+            "Failed to update the repository config cache",
+        ))?;
     info!(
         project_id,
         branch = %branch,
@@ -764,7 +769,9 @@ async fn authorize(
         .bind(project_id)
         .fetch_one(&state.db)
         .await
-        .map_err(store_error)?;
+        .map_err(map_store_error(
+            "Failed to update the repository config cache",
+        ))?;
     if !exists {
         return Err(api_err(
             StatusCode::NOT_FOUND,
@@ -784,9 +791,12 @@ pub async fn list_repository_config_files(
     Path(project_id): Path<String>,
 ) -> ApiResult<RepositoryConfigFilesResponse> {
     authorize(&state, &auth, &project_id, ProjectPermission::Read).await?;
-    let (body, scanned) = response(&state.db, project_id.clone())
-        .await
-        .map_err(store_error)?;
+    let (body, scanned) =
+        response(&state.db, project_id.clone())
+            .await
+            .map_err(map_store_error(
+                "Failed to update the repository config cache",
+            ))?;
     if !scanned && body.branch.is_some() {
         spawn_refresh(state.db.clone(), state.encryption_key.to_vec(), project_id);
     }
@@ -816,7 +826,11 @@ pub async fn refresh_repository_config_files(
         }
         Err(error) => return Err(error),
     }
-    let (body, _) = response(&state.db, project_id).await.map_err(store_error)?;
+    let (body, _) = response(&state.db, project_id)
+        .await
+        .map_err(map_store_error(
+            "Failed to update the repository config cache",
+        ))?;
     Ok(Json(body))
 }
 

@@ -33,7 +33,9 @@ use crate::extractors::AuthUser;
 use crate::project_rbac::{ProjectPermission, require_pipeline_project_permission};
 use crate::runners::{RunnerAuth, require_active_job_signing_grant};
 use crate::store::write_audit_log;
-use crate::util::{api_err, is_foreign_key_violation, now_unix};
+use crate::util::{
+    api_err, is_foreign_key_violation, log_api_err, map_store_error, now_unix, trim_opt,
+};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -215,17 +217,6 @@ impl Drop for SigningScratch {
         }
         let _ = fs::remove_dir_all(&self.dir);
     }
-}
-
-fn trim_opt(value: Option<String>) -> Option<String> {
-    value.and_then(|raw| {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        }
-    })
 }
 
 fn validate_materialized_filename(
@@ -929,14 +920,11 @@ async fn generate_api_certificate_bundle(
     client: &reqwest::Client,
     creds: &AppleApiCredentials,
 ) -> Result<GeneratedApiCertificateBundle, (StatusCode, Json<ApiError>)> {
-    let scratch = SigningScratch::new().map_err(|e| {
-        error!(error = %e, "failed to create private iOS signing scratch directory");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "ios_signing_error",
-            "Failed to prepare iOS certificate generation",
-        )
-    })?;
+    let scratch = SigningScratch::new().map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "ios_signing_error",
+        "Failed to prepare iOS certificate generation",
+    ))?;
     let token = Uuid::new_v4().to_string();
     let key_path = scratch.path(&format!("key-{token}.pem"));
     let csr_path = scratch.path(&format!("csr-{token}.pem"));
@@ -968,14 +956,11 @@ async fn generate_api_certificate_bundle(
                     "2048",
                 ])
                 .output()
-                .map_err(|e| {
-                    error!(error = %e, "failed to execute openssl genrsa for API certificate");
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "ios_signing_error",
-                        "Failed to generate iOS certificate key material",
-                    )
-                })?;
+                .map_err(log_api_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "ios_signing_error",
+                    "Failed to generate iOS certificate key material",
+                ))?;
             if !gen_key.status.success() {
                 let stderr = String::from_utf8_lossy(&gen_key.stderr);
                 cleanup_temp_paths(&cleanup_paths);
@@ -999,14 +984,11 @@ async fn generate_api_certificate_bundle(
                     csr_path.to_string_lossy().as_ref(),
                 ])
                 .output()
-                .map_err(|e| {
-                    error!(error = %e, "failed to execute openssl req for API certificate");
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "ios_signing_error",
-                        "Failed to generate iOS certificate signing request",
-                    )
-                })?;
+                .map_err(log_api_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "ios_signing_error",
+                    "Failed to generate iOS certificate signing request",
+                ))?;
             if !gen_csr.status.success() {
                 let stderr = String::from_utf8_lossy(&gen_csr.stderr);
                 cleanup_temp_paths(&cleanup_paths);
@@ -1029,14 +1011,11 @@ async fn generate_api_certificate_bundle(
             Ok(csr_content)
         })
         .await
-        .map_err(|e| {
-            error!(error = %e, "generate_api_certificate_bundle key/CSR task panicked");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "ios_signing_error",
-                "Failed to generate iOS certificate key material",
-            )
-        })??
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ios_signing_error",
+            "Failed to generate iOS certificate key material",
+        ))??
     };
 
     // Phase 2: Submit CSR to Apple API (async)
@@ -1178,27 +1157,21 @@ async fn generate_api_certificate_bundle(
             Ok((p12_bytes, p12_password))
         })
         .await
-        .map_err(|e| {
-            error!(error = %e, "generate_api_certificate_bundle export task panicked");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "ios_signing_error",
-                "Failed to export generated iOS certificate bundle",
-            )
-        })??
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ios_signing_error",
+            "Failed to export generated iOS certificate bundle",
+        ))??
     };
 
     // Phase 4: Parse p12 metadata (already async via spawn_blocking)
     let mut metadata = parse_p12_metadata(p12_bytes.clone(), p12_password.clone())
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to inspect generated p12 metadata");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "ios_signing_error",
-                "Failed to inspect generated iOS certificate metadata",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "ios_signing_error",
+            "Failed to inspect generated iOS certificate metadata",
+        ))?;
 
     // Ensure generated certificate material can actually be imported by macOS security tooling.
     if let Err(err) =
@@ -1258,14 +1231,6 @@ async fn generate_api_certificate_bundle(
         p12_password,
         metadata,
     })
-}
-
-async fn ensure_pipeline_exists(pool: &SqlitePool, pipeline_id: &str) -> anyhow::Result<bool> {
-    let exists: Option<String> = sqlx::query_scalar("SELECT id FROM pipelines WHERE id = ?1")
-        .bind(pipeline_id)
-        .fetch_optional(pool)
-        .await?;
-    Ok(exists.is_some())
 }
 
 async fn load_ios_settings(
@@ -1586,23 +1551,19 @@ async fn sync_ios_signing_assets(
     let mode = parse_mode(&settings.mode);
 
     let mut existing_p12 =
-        decrypt_opt(settings.p12_encrypted.as_deref(), encryption_key).map_err(|e| {
-            error!(error = %e, "failed to decrypt stored iOS p12 during sync");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "decryption_error",
-                "Failed to load stored iOS certificate material",
-            )
-        })?;
+        decrypt_opt(settings.p12_encrypted.as_deref(), encryption_key).map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "decryption_error",
+            "Failed to load stored iOS certificate material",
+        ))?;
     let mut existing_password =
-        decrypt_opt(settings.p12_password_encrypted.as_deref(), encryption_key).map_err(|e| {
-            error!(error = %e, "failed to decrypt stored iOS p12 password during sync");
-            api_err(
+        decrypt_opt(settings.p12_password_encrypted.as_deref(), encryption_key).map_err(
+            log_api_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "decryption_error",
                 "Failed to load stored iOS certificate password",
-            )
-        })?;
+            ),
+        )?;
 
     if matches!(mode, IosSigningMode::Api) && (existing_p12.is_some() ^ existing_password.is_some())
     {
@@ -1912,14 +1873,9 @@ async fn sync_ios_signing_assets(
 
     prune_ios_profiles(pool, pipeline_id, &bundle_ids)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to prune inactive iOS profiles during sync");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to reconcile generated provisioning profiles",
-            )
-        })?;
+        .map_err(map_store_error(
+            "Failed to reconcile generated provisioning profiles",
+        ))?;
 
     upsert_cached_apple_devices(pool, pipeline_id, actor_id, &remote_devices).await?;
 
@@ -1933,10 +1889,16 @@ async fn persist_reexported_ios_certificate(
     p12_base64: &str,
     password: &str,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
-    let p12_encrypted =
-        encrypt_opt(Some(p12_base64), encryption_key).map_err(certificate_encryption_error)?;
-    let password_encrypted =
-        encrypt_opt(Some(password), encryption_key).map_err(certificate_encryption_error)?;
+    let p12_encrypted = encrypt_opt(Some(p12_base64), encryption_key).map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "encryption_error",
+        "Failed to persist iOS certificate material",
+    ))?;
+    let password_encrypted = encrypt_opt(Some(password), encryption_key).map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "encryption_error",
+        "Failed to persist iOS certificate material",
+    ))?;
     let fingerprint = decode_b64(p12_base64)
         .ok()
         .map(|bytes| hex::encode(Sha256::digest(bytes)));
@@ -1955,7 +1917,9 @@ async fn persist_reexported_ios_certificate(
     .bind(&settings.id)
     .execute(pool)
     .await
-    .map_err(certificate_store_error)?;
+    .map_err(map_store_error(
+        "Failed to persist iOS certificate material",
+    ))?;
     Ok(())
 }
 
@@ -1966,10 +1930,18 @@ async fn store_api_certificate(
     actor_id: &str,
     certificate: &GeneratedApiCertificateBundle,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
-    let p12_encrypted = encrypt_opt(Some(&certificate.p12_base64), encryption_key)
-        .map_err(certificate_encryption_error)?;
-    let password_encrypted = encrypt_opt(Some(&certificate.p12_password), encryption_key)
-        .map_err(certificate_encryption_error)?;
+    let p12_encrypted =
+        encrypt_opt(Some(&certificate.p12_base64), encryption_key).map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "encryption_error",
+            "Failed to persist iOS certificate material",
+        ))?;
+    let password_encrypted =
+        encrypt_opt(Some(&certificate.p12_password), encryption_key).map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "encryption_error",
+            "Failed to persist iOS certificate material",
+        ))?;
     sqlx::query(
         "UPDATE pipeline_ios_signing_settings
          SET p12_filename = 'ios-distribution-api.p12',
@@ -1990,7 +1962,9 @@ async fn store_api_certificate(
     .bind(settings_id)
     .execute(pool)
     .await
-    .map_err(certificate_store_error)?;
+    .map_err(map_store_error(
+        "Failed to persist iOS certificate material",
+    ))?;
     Ok(())
 }
 
@@ -2056,14 +2030,7 @@ async fn find_team_certificate(
     .bind(issuer_id)
     .fetch_all(pool)
     .await
-    .map_err(|error| {
-        error!(%error, "failed to load team iOS certificates");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load iOS certificate material",
-        )
-    })?;
+    .map_err(map_store_error("Failed to load iOS certificate material"))?;
 
     for (p12_encrypted, password_encrypted) in candidates {
         let (Ok(p12_base64), Ok(p12_password)) = (
@@ -2148,24 +2115,6 @@ async fn obtain_team_certificate(
     Ok(certificate)
 }
 
-fn certificate_encryption_error(error: anyhow::Error) -> (StatusCode, Json<ApiError>) {
-    error!(%error, "failed to encrypt iOS certificate material");
-    api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "encryption_error",
-        "Failed to persist iOS certificate material",
-    )
-}
-
-fn certificate_store_error(error: sqlx::Error) -> (StatusCode, Json<ApiError>) {
-    error!(%error, "failed to store iOS certificate material");
-    api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "store_error",
-        "Failed to persist iOS certificate material",
-    )
-}
-
 async fn generate_ios_profiles(
     client: &reqwest::Client,
     creds: &AppleApiCredentials,
@@ -2244,6 +2193,64 @@ async fn generate_ios_profiles(
     Ok((profiles, warnings))
 }
 
+struct IosProfileRowUpsert<'a> {
+    pipeline_id: &'a str,
+    bundle_id: String,
+    filename: Option<String>,
+    encrypted: Option<String>,
+    profile_uuid: Option<String>,
+    profile_name: Option<String>,
+    team_id: Option<String>,
+    expires_at: Option<i64>,
+    checksum: String,
+    actor_id: &'a str,
+    now: i64,
+}
+
+async fn upsert_ios_profile_row<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
+    executor: E,
+    row: IosProfileRowUpsert<'_>,
+    error_message: &'static str,
+) -> Result<(), (StatusCode, Json<ApiError>)> {
+    sqlx::query(
+        "INSERT INTO pipeline_ios_provisioning_profiles (
+            id, pipeline_id, bundle_id, profile_filename, profile_encrypted,
+            profile_uuid, profile_name, team_id, expires_at, checksum,
+            created_by, updated_by, created_at, updated_at
+         ) VALUES (
+            ?1, ?2, ?3, ?4, ?5,
+            ?6, ?7, ?8, ?9, ?10,
+            ?11, ?11, ?12, ?12
+         )
+         ON CONFLICT(pipeline_id, bundle_id) DO UPDATE SET
+            profile_filename = excluded.profile_filename,
+            profile_encrypted = excluded.profile_encrypted,
+            profile_uuid = excluded.profile_uuid,
+            profile_name = excluded.profile_name,
+            team_id = excluded.team_id,
+            expires_at = excluded.expires_at,
+            checksum = excluded.checksum,
+            updated_by = excluded.updated_by,
+            updated_at = excluded.updated_at",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(row.pipeline_id)
+    .bind(row.bundle_id)
+    .bind(row.filename)
+    .bind(row.encrypted)
+    .bind(row.profile_uuid)
+    .bind(row.profile_name)
+    .bind(row.team_id)
+    .bind(row.expires_at)
+    .bind(row.checksum)
+    .bind(row.actor_id)
+    .bind(row.now)
+    .execute(executor)
+    .await
+    .map_err(map_store_error(error_message))?;
+    Ok(())
+}
+
 async fn persist_generated_ios_profiles(
     pool: &SqlitePool,
     encryption_key: &[u8],
@@ -2255,14 +2262,11 @@ async fn persist_generated_ios_profiles(
     let now = now_unix();
     for (bundle_id, bytes, parsed, created) in profiles {
         let canonical_b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        let encrypted = encrypt_opt(Some(&canonical_b64), encryption_key).map_err(|error| {
-            error!(%error, "failed to encrypt generated iOS profile");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "encryption_error",
-                "Failed to encrypt generated iOS provisioning profile",
-            )
-        })?;
+        let encrypted = encrypt_opt(Some(&canonical_b64), encryption_key).map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "encryption_error",
+            "Failed to encrypt generated iOS provisioning profile",
+        ))?;
         let checksum = hex::encode(Sha256::digest(&bytes));
         let profile_uuid = parsed
             .as_ref()
@@ -2281,49 +2285,24 @@ async fn persist_generated_ios_profiles(
             .or_else(|| fallback_team_id.map(str::to_string));
         let filename = generate_profile_filename(&bundle_id, profile_uuid.as_ref());
 
-        sqlx::query(
-            "INSERT INTO pipeline_ios_provisioning_profiles (
-                id, pipeline_id, bundle_id, profile_filename, profile_encrypted,
-                profile_uuid, profile_name, team_id, expires_at, checksum,
-                created_by, updated_by, created_at, updated_at
-             ) VALUES (
-                ?1, ?2, ?3, ?4, ?5,
-                ?6, ?7, ?8, ?9, ?10,
-                ?11, ?11, ?12, ?12
-             )
-             ON CONFLICT(pipeline_id, bundle_id) DO UPDATE SET
-                profile_filename = excluded.profile_filename,
-                profile_encrypted = excluded.profile_encrypted,
-                profile_uuid = excluded.profile_uuid,
-                profile_name = excluded.profile_name,
-                team_id = excluded.team_id,
-                expires_at = excluded.expires_at,
-                checksum = excluded.checksum,
-                updated_by = excluded.updated_by,
-                updated_at = excluded.updated_at",
+        upsert_ios_profile_row(
+            pool,
+            IosProfileRowUpsert {
+                pipeline_id,
+                bundle_id,
+                filename: Some(filename),
+                encrypted,
+                profile_uuid,
+                profile_name,
+                team_id,
+                expires_at,
+                checksum,
+                actor_id,
+                now,
+            },
+            "Failed to persist generated provisioning profile",
         )
-        .bind(Uuid::new_v4().to_string())
-        .bind(pipeline_id)
-        .bind(bundle_id)
-        .bind(filename)
-        .bind(encrypted)
-        .bind(profile_uuid)
-        .bind(profile_name)
-        .bind(team_id)
-        .bind(expires_at)
-        .bind(checksum)
-        .bind(actor_id)
-        .bind(now)
-        .execute(pool)
-        .await
-        .map_err(|error| {
-            error!(%error, "failed to persist generated iOS profile");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to persist generated provisioning profile",
-            )
-        })?;
+        .await?;
     }
     Ok(())
 }
@@ -2344,16 +2323,9 @@ pub async fn get_pipeline_ios_signing(
     )
     .await?;
 
-    if !ensure_pipeline_exists(&pool, &pipeline_id)
+    if !crate::util::pipeline_exists(&pool, &pipeline_id)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to verify pipeline");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load iOS signing settings",
-            )
-        })?
+        .map_err(map_store_error("Failed to load iOS signing settings"))?
     {
         return Err(api_err(
             StatusCode::NOT_FOUND,
@@ -2364,14 +2336,7 @@ pub async fn get_pipeline_ios_signing(
 
     let response = build_public_response(&pool, &pipeline_id)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to build iOS signing response");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load iOS signing settings",
-            )
-        })?;
+        .map_err(map_store_error("Failed to load iOS signing settings"))?;
     Ok(Json(response))
 }
 
@@ -2391,16 +2356,9 @@ pub async fn update_pipeline_ios_signing(
         ProjectPermission::ManagePipelines,
     )
     .await?;
-    if !ensure_pipeline_exists(&pool, &pipeline_id)
+    if !crate::util::pipeline_exists(&pool, &pipeline_id)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to verify pipeline");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to save iOS signing settings",
-            )
-        })?
+        .map_err(map_store_error("Failed to save iOS signing settings"))?
     {
         return Err(api_err(
             StatusCode::NOT_FOUND,
@@ -2456,14 +2414,7 @@ pub async fn update_pipeline_ios_signing(
 
     let response = build_public_response(&pool, &pipeline_id)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to build iOS signing response");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load iOS signing settings",
-            )
-        })?;
+        .map_err(map_store_error("Failed to load iOS signing settings"))?;
     Ok(Json(response))
 }
 
@@ -2498,14 +2449,9 @@ async fn save_ios_signing(
     req: UpdatePipelineIosSigningRequest,
 ) -> Result<SavedIosSigning, (StatusCode, Json<ApiError>)> {
     let now = now_unix();
-    let settings_existing = load_ios_settings(pool, pipeline_id).await.map_err(|e| {
-        error!(error = %e, "failed to load existing iOS signing settings");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to save iOS signing settings",
-        )
-    })?;
+    let settings_existing = load_ios_settings(pool, pipeline_id)
+        .await
+        .map_err(map_store_error("Failed to save iOS signing settings"))?;
 
     let bundle_ids = sanitize_bundle_ids(&req.bundle_ids).map_err(|e| {
         api_err(
@@ -2630,14 +2576,12 @@ async fn save_ios_signing(
                 ));
             }
             let canonical_b64 = base64::engine::general_purpose::STANDARD.encode(&p12_bytes);
-            p12_encrypted = encrypt_opt(Some(&canonical_b64), encryption_key).map_err(|e| {
-                error!(error = %e, "failed to encrypt iOS p12");
-                api_err(
+            p12_encrypted =
+                encrypt_opt(Some(&canonical_b64), encryption_key).map_err(log_api_err(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "encryption_error",
                     "Failed to encrypt iOS certificate",
-                )
-            })?;
+                ))?;
             p12_fingerprint = Some(hex::encode(Sha256::digest(&p12_bytes)));
             uploaded_p12_bytes = Some(p12_bytes);
             if p12_filename.is_none() {
@@ -2646,14 +2590,11 @@ async fn save_ios_signing(
         }
         if let Some(p12_password) = trim_opt(cert.p12_password) {
             p12_password_encrypted =
-                encrypt_opt(Some(&p12_password), encryption_key).map_err(|e| {
-                    error!(error = %e, "failed to encrypt iOS p12 password");
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "encryption_error",
-                        "Failed to encrypt iOS certificate password",
-                    )
-                })?;
+                encrypt_opt(Some(&p12_password), encryption_key).map_err(log_api_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "encryption_error",
+                    "Failed to encrypt iOS certificate password",
+                ))?;
             uploaded_p12_password = Some(p12_password);
         }
     }
@@ -2662,14 +2603,11 @@ async fn save_ios_signing(
         let metadata_password = if let Some(password) = uploaded_p12_password.take() {
             Some(password)
         } else {
-            decrypt_opt(p12_password_encrypted.as_deref(), encryption_key).map_err(|e| {
-                error!(error = %e, "failed to decrypt iOS p12 password for metadata parsing");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "decryption_error",
-                    "Failed to inspect iOS certificate metadata",
-                )
-            })?
+            decrypt_opt(p12_password_encrypted.as_deref(), encryption_key).map_err(log_api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "decryption_error",
+                "Failed to inspect iOS certificate metadata",
+            ))?
         };
 
         if let Some(password) = metadata_password {
@@ -2717,14 +2655,11 @@ async fn save_ios_signing(
                 )
             })?;
             api_private_key_encrypted = encrypt_opt(Some(&private_key_pem), encryption_key)
-                .map_err(|e| {
-                    error!(error = %e, "failed to encrypt App Store Connect private key");
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "encryption_error",
-                        "Failed to encrypt App Store Connect private key",
-                    )
-                })?;
+                .map_err(log_api_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "encryption_error",
+                    "Failed to encrypt App Store Connect private key",
+                ))?;
         }
     }
 
@@ -2734,14 +2669,7 @@ async fn save_ios_signing(
         } else {
             let exists = app_store_connect_keys::load_summary(pool, requested)
                 .await
-                .map_err(|e| {
-                    error!(error = %e, "failed to load shared App Store Connect key");
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "store_error",
-                        "Failed to save iOS signing settings",
-                    )
-                })?
+                .map_err(map_store_error("Failed to save iOS signing settings"))?
                 .is_some();
             if !exists {
                 return Err(api_err(
@@ -3075,14 +3003,11 @@ async fn prepare_profile(
     }
 
     let canonical_b64 = base64::engine::general_purpose::STANDARD.encode(&profile_bytes);
-    let encrypted = encrypt_opt(Some(&canonical_b64), encryption_key).map_err(|e| {
-        error!(error = %e, "failed to encrypt iOS provisioning profile");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "encryption_error",
-            "Failed to encrypt provisioning profile",
-        )
-    })?;
+    let encrypted = encrypt_opt(Some(&canonical_b64), encryption_key).map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "encryption_error",
+        "Failed to encrypt provisioning profile",
+    ))?;
     let checksum = hex::encode(Sha256::digest(&profile_bytes));
     let filename = trim_opt(input.profile_filename)
         .map(|filename| validate_materialized_filename(filename, "profile_filename"))
@@ -3110,51 +3035,24 @@ async fn store_profile(
     actor_id: &str,
     profile: PreparedProfile,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
-    let now = now_unix();
-    sqlx::query(
-        "INSERT INTO pipeline_ios_provisioning_profiles (
-            id, pipeline_id, bundle_id, profile_filename, profile_encrypted,
-            profile_uuid, profile_name, team_id, expires_at, checksum,
-            created_by, updated_by, created_at, updated_at
-         ) VALUES (
-            ?1, ?2, ?3, ?4, ?5,
-            ?6, ?7, ?8, ?9, ?10,
-            ?11, ?11, ?12, ?12
-         )
-         ON CONFLICT(pipeline_id, bundle_id) DO UPDATE SET
-            profile_filename = excluded.profile_filename,
-            profile_encrypted = excluded.profile_encrypted,
-            profile_uuid = excluded.profile_uuid,
-            profile_name = excluded.profile_name,
-            team_id = excluded.team_id,
-            expires_at = excluded.expires_at,
-            checksum = excluded.checksum,
-            updated_by = excluded.updated_by,
-            updated_at = excluded.updated_at",
+    upsert_ios_profile_row(
+        connection,
+        IosProfileRowUpsert {
+            pipeline_id,
+            bundle_id: profile.bundle_id,
+            filename: profile.filename,
+            encrypted: profile.encrypted,
+            profile_uuid: profile.parsed.profile_uuid,
+            profile_name: profile.parsed.profile_name,
+            team_id: profile.parsed.team_id,
+            expires_at: profile.parsed.expires_at,
+            checksum: profile.checksum,
+            actor_id,
+            now: now_unix(),
+        },
+        "Failed to save provisioning profile",
     )
-    .bind(Uuid::new_v4().to_string())
-    .bind(pipeline_id)
-    .bind(profile.bundle_id)
-    .bind(profile.filename)
-    .bind(profile.encrypted)
-    .bind(profile.parsed.profile_uuid)
-    .bind(profile.parsed.profile_name)
-    .bind(profile.parsed.team_id)
-    .bind(profile.parsed.expires_at)
-    .bind(profile.checksum)
-    .bind(actor_id)
-    .bind(now)
-    .execute(connection)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to save iOS provisioning profile row");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to save provisioning profile",
-        )
-    })?;
-    Ok(())
 }
 
 pub async fn list_pipeline_ios_devices(
@@ -3172,16 +3070,9 @@ pub async fn list_pipeline_ios_devices(
         ProjectPermission::ManagePipelines,
     )
     .await?;
-    if !ensure_pipeline_exists(&pool, &pipeline_id)
+    if !crate::util::pipeline_exists(&pool, &pipeline_id)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to verify pipeline");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load iOS devices",
-            )
-        })?
+        .map_err(map_store_error("Failed to load iOS devices"))?
     {
         return Err(api_err(
             StatusCode::NOT_FOUND,
@@ -3190,14 +3081,9 @@ pub async fn list_pipeline_ios_devices(
         ));
     }
 
-    let devices = load_ios_devices(&pool, &pipeline_id).await.map_err(|e| {
-        error!(error = %e, "failed to query iOS devices");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load iOS devices",
-        )
-    })?;
+    let devices = load_ios_devices(&pool, &pipeline_id)
+        .await
+        .map_err(map_store_error("Failed to load iOS devices"))?;
     Ok(Json(ListPipelineIosDevicesResponse {
         pipeline_id,
         devices: devices.into_iter().map(device_row_to_contract).collect(),
@@ -3239,16 +3125,9 @@ pub async fn register_pipeline_ios_device(
         ProjectPermission::ManagePipelines,
     )
     .await?;
-    if !ensure_pipeline_exists(&pool, &pipeline_id)
+    if !crate::util::pipeline_exists(&pool, &pipeline_id)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to verify pipeline");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to register iOS device",
-            )
-        })?
+        .map_err(map_store_error("Failed to register iOS device"))?
     {
         return Err(api_err(
             StatusCode::NOT_FOUND,
@@ -3297,14 +3176,9 @@ pub(crate) async fn register_device_for_pipeline(
     let pool = state.db.clone();
     let pipeline_id = pipeline_id.to_string();
     let udid = udid.to_string();
-    let settings = load_ios_settings(&pool, &pipeline_id).await.map_err(|e| {
-        error!(error = %e, "failed to load iOS signing settings");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to register iOS device",
-        )
-    })?;
+    let settings = load_ios_settings(&pool, &pipeline_id)
+        .await
+        .map_err(map_store_error("Failed to register iOS device"))?;
     let Some(settings) = settings else {
         return Err(api_err(
             StatusCode::BAD_REQUEST,
@@ -3314,14 +3188,11 @@ pub(crate) async fn register_device_for_pipeline(
     };
     let creds = load_api_credentials(&pool, &settings, &state.encryption_key)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to decode App Store Connect API credentials");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "decryption_error",
-                "Failed to decrypt App Store Connect credentials",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "decryption_error",
+            "Failed to decrypt App Store Connect credentials",
+        ))?;
     let Some(creds) = creds else {
         return Err(api_err(
             StatusCode::BAD_REQUEST,
@@ -3342,14 +3213,7 @@ pub(crate) async fn register_device_for_pipeline(
     .bind(&udid)
     .fetch_optional(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to query existing iOS device row");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to register iOS device",
-        )
-    })?;
+    .map_err(map_store_error("Failed to register iOS device"))?;
 
     let row_id = existing
         .as_ref()
@@ -3371,14 +3235,7 @@ pub(crate) async fn register_device_for_pipeline(
         .bind(&row_id)
         .execute(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to update iOS device row");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to register iOS device",
-            )
-        })?;
+        .map_err(map_store_error("Failed to register iOS device"))?;
     } else {
         sqlx::query(
             "INSERT INTO pipeline_ios_signing_devices (
@@ -3397,14 +3254,7 @@ pub(crate) async fn register_device_for_pipeline(
         .bind(actor_user_id)
         .execute(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to insert iOS device row");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to register iOS device",
-            )
-        })?;
+        .map_err(map_store_error("Failed to register iOS device"))?;
     }
 
     let details = serde_json::json!({
@@ -3505,16 +3355,9 @@ pub async fn sync_pipeline_ios_signing(
         ProjectPermission::ManagePipelines,
     )
     .await?;
-    if !ensure_pipeline_exists(&pool, &pipeline_id)
+    if !crate::util::pipeline_exists(&pool, &pipeline_id)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to verify pipeline");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to sync iOS signing settings",
-            )
-        })?
+        .map_err(map_store_error("Failed to sync iOS signing settings"))?
     {
         return Err(api_err(
             StatusCode::NOT_FOUND,
@@ -3523,14 +3366,9 @@ pub async fn sync_pipeline_ios_signing(
         ));
     }
 
-    let settings = load_ios_settings(&pool, &pipeline_id).await.map_err(|e| {
-        error!(error = %e, "failed to load iOS settings for sync");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to sync iOS signing settings",
-        )
-    })?;
+    let settings = load_ios_settings(&pool, &pipeline_id)
+        .await
+        .map_err(map_store_error("Failed to sync iOS signing settings"))?;
     let Some(settings) = settings else {
         return Err(api_err(
             StatusCode::BAD_REQUEST,
@@ -3540,14 +3378,11 @@ pub async fn sync_pipeline_ios_signing(
     };
     let creds = load_api_credentials(&pool, &settings, &state.encryption_key)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to decode App Store Connect credentials");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "decryption_error",
-                "Failed to decrypt App Store Connect credentials",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "decryption_error",
+            "Failed to decrypt App Store Connect credentials",
+        ))?;
     let Some(creds) = creds else {
         return Err(api_err(
             StatusCode::BAD_REQUEST,
@@ -3633,14 +3468,9 @@ pub(crate) async fn job_ios_signing(
         });
     }
 
-    let settings = load_ios_settings(pool, pipeline_id).await.map_err(|e| {
-        error!(error = %e, "failed to load iOS signing settings for runner");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load iOS signing settings",
-        )
-    })?;
+    let settings = load_ios_settings(pool, pipeline_id)
+        .await
+        .map_err(map_store_error("Failed to load iOS signing settings"))?;
     let Some(settings) = settings else {
         return Ok(RunnerIosSigningResponse { bundle: None });
     };
@@ -3673,14 +3503,11 @@ pub(crate) async fn job_ios_signing(
         )
     })?;
     let p12_base64 = decrypt_opt(settings.p12_encrypted.as_deref(), encryption_key)
-        .map_err(|e| {
-            error!(error = %e, "failed to decrypt iOS p12");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "decryption_error",
-                "Failed to load iOS certificate",
-            )
-        })?
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "decryption_error",
+            "Failed to load iOS certificate",
+        ))?
         .ok_or_else(|| {
             api_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -3689,14 +3516,11 @@ pub(crate) async fn job_ios_signing(
             )
         })?;
     let p12_password = decrypt_opt(settings.p12_password_encrypted.as_deref(), encryption_key)
-        .map_err(|e| {
-            error!(error = %e, "failed to decrypt iOS p12 password");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "decryption_error",
-                "Failed to load iOS certificate password",
-            )
-        })?
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "decryption_error",
+            "Failed to load iOS certificate password",
+        ))?
         .ok_or_else(|| {
             api_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -3705,40 +3529,22 @@ pub(crate) async fn job_ios_signing(
             )
         })?;
 
-    let p12_bytes = decode_b64(&p12_base64).map_err(|e| {
-        error!(error = %e, "stored iOS p12 payload is invalid base64");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "incomplete_signing_profile",
-            "Stored iOS signing certificate payload is invalid; run iOS signing sync",
-        )
-    })?;
+    let p12_bytes = decode_b64(&p12_base64).map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "incomplete_signing_profile",
+        "Stored iOS signing certificate payload is invalid; run iOS signing sync",
+    ))?;
     parse_p12_metadata(p12_bytes, p12_password.clone())
         .await
-        .map_err(|e| {
-            error!(
-                error = %e,
-                "stored iOS p12/password pair is invalid during runner bundle assembly"
-            );
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "incomplete_signing_profile",
-                "Stored iOS signing certificate password does not match certificate payload; run iOS signing sync",
-            )
-        })?;
+        .map_err(log_api_err(StatusCode::INTERNAL_SERVER_ERROR, "incomplete_signing_profile", "Stored iOS signing certificate password does not match certificate payload; run iOS signing sync"))?;
 
     let active_bundle_ids: HashSet<String> = parse_bundle_ids(&settings.bundle_ids_json)
         .into_iter()
         .collect();
     let now = now_unix();
-    let profile_rows = load_ios_profiles(pool, pipeline_id).await.map_err(|e| {
-        error!(error = %e, "failed to load iOS profiles for runner");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load iOS provisioning profiles",
-        )
-    })?;
+    let profile_rows = load_ios_profiles(pool, pipeline_id)
+        .await
+        .map_err(map_store_error("Failed to load iOS provisioning profiles"))?;
     let profile_rows: Vec<_> = profile_rows
         .into_iter()
         .filter(|row| {
@@ -3763,14 +3569,11 @@ pub(crate) async fn job_ios_signing(
                 .unwrap_or_else(|| format!("{}.mobileprovision", row.bundle_id))
         });
         let profile_base64 = decrypt_opt(row.profile_encrypted.as_deref(), encryption_key)
-            .map_err(|e| {
-                error!(error = %e, "failed to decrypt iOS provisioning profile");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "decryption_error",
-                    "Failed to load iOS provisioning profile",
-                )
-            })?
+            .map_err(log_api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "decryption_error",
+                "Failed to load iOS provisioning profile",
+            ))?
             .ok_or_else(|| {
                 api_err(
                     StatusCode::INTERNAL_SERVER_ERROR,

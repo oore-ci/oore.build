@@ -47,7 +47,7 @@ use crate::extractors::AuthUser;
 use crate::project_rbac::{ProjectPermission, resolve_effective_project_role, role_allows};
 use crate::session::{Ability, AuthSource, GateCheck, GatedCall, SessionInfo, current_gate};
 use crate::store::write_audit_log;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, map_store_error, now_unix};
 
 type ApiErr = (StatusCode, Json<ApiError>);
 
@@ -85,7 +85,7 @@ pub(crate) fn held_call(status: StatusCode) -> Option<GatedCall> {
         .and_then(|gate| gate.gated())
 }
 
-use crate::util::map_store_error as store_error;
+use map_store_error as store_error;
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))

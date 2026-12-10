@@ -14,7 +14,7 @@ use oore_contract::{
 };
 use serde::Deserialize;
 use sqlx::Row;
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 use uuid::Uuid;
 
 use super::{delete_integration_records, row_to_integration};
@@ -22,7 +22,7 @@ use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
 use crate::store::write_audit_log;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, log_api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 const MAX_BROWSE_DIRECTORY_ENTRIES: usize = 300;
@@ -126,14 +126,11 @@ pub(crate) async fn resolve_branch_commit(
                 "--",
             ])
             .output()
-            .map_err(|e| {
-                error!(error = %e, "failed to resolve local git branch");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "git_error",
-                    "Failed to inspect the local repository",
-                )
-            })?;
+            .map_err(log_api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "git_error",
+                "Failed to inspect the local repository",
+            ))?;
         if !output.status.success() {
             return Err(api_err(
                 StatusCode::BAD_REQUEST,
@@ -150,14 +147,11 @@ pub(crate) async fn resolve_branch_commit(
         })
     })
     .await
-    .map_err(|e| {
-        error!(error = %e, "local git branch resolution task failed");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "git_error",
-            "Failed to inspect the local repository",
-        )
-    })?
+    .map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "git_error",
+        "Failed to inspect the local repository",
+    ))?
 }
 
 /// `git log --format=%H%x1f%s` output as a branch head.
@@ -192,14 +186,11 @@ pub(crate) async fn compare_commits(
                 &range,
             ])
             .output()
-            .map_err(|e| {
-                error!(error = %e, "failed to compare local git commits");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "git_error",
-                    "Failed to compare repository revisions",
-                )
-            })?;
+            .map_err(log_api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "git_error",
+                "Failed to compare repository revisions",
+            ))?;
         if !output.status.success() {
             return Err(api_err(
                 StatusCode::BAD_REQUEST,
@@ -219,14 +210,11 @@ pub(crate) async fn compare_commits(
             .collect())
     })
     .await
-    .map_err(|e| {
-        error!(error = %e, "local git comparison task failed");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "git_error",
-            "Failed to compare repository revisions",
-        )
-    })?
+    .map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "git_error",
+        "Failed to compare repository revisions",
+    ))?
 }
 
 struct LocalGitRepoInspection {
@@ -258,14 +246,7 @@ async fn inspect_local_git_repo(
         })
     })
     .await
-    .map_err(|e| {
-        error!(error = %e, "local git repository inspection task panicked or was cancelled");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to inspect repository_path",
-        )
-    })?
+    .map_err(map_store_error("Failed to inspect repository_path"))?
 }
 
 #[derive(Debug, Deserialize)]
@@ -449,14 +430,7 @@ pub async fn browse_local_git_directories(
         })
     })
     .await
-    .map_err(|e| {
-        error!(error = %e, "local git directory browsing task panicked or was cancelled");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to browse local filesystem",
-        )
-    })??;
+    .map_err(map_store_error("Failed to browse local filesystem"))??;
 
     Ok(Json(response))
 }
@@ -495,14 +469,7 @@ pub async fn create_local_git_integration(
     .bind(&canonical_str)
     .fetch_optional(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to query existing local git integration");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to check existing integrations",
-        )
-    })?;
+    .map_err(map_store_error("Failed to check existing integrations"))?;
     if let Some(integration_id) = existing_id {
         return Err(api_err(
             StatusCode::CONFLICT,
@@ -526,14 +493,7 @@ pub async fn create_local_git_integration(
     .bind(now)
     .execute(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to create local git integration");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to create integration",
-        )
-    })?;
+    .map_err(map_store_error("Failed to create integration"))?;
 
     sqlx::query(
         "INSERT INTO integration_installations (id, integration_id, external_id, account_name, account_type, permissions, created_at, updated_at) \
@@ -545,14 +505,7 @@ pub async fn create_local_git_integration(
     .bind(now)
     .execute(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to create local git installation");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to create integration installation",
-        )
-    })?;
+    .map_err(map_store_error("Failed to create integration installation"))?;
 
     sqlx::query(
         "INSERT INTO integration_repositories (id, installation_id, external_id, full_name, default_branch, is_private, html_url, created_at, updated_at) \
@@ -567,14 +520,7 @@ pub async fn create_local_git_integration(
     .bind(now)
     .execute(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to create local git repository entry");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to register repository",
-        )
-    })?;
+    .map_err(map_store_error("Failed to register repository"))?;
 
     let details = serde_json::json!({
         "provider": "local_git",
@@ -646,14 +592,7 @@ pub async fn list_local_git_integrations(
     )
     .fetch_all(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to list local git integrations");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to list integrations",
-        )
-    })?;
+    .map_err(map_store_error("Failed to list integrations"))?;
     let total = i64::try_from(rows.len()).unwrap_or(0);
     let active_total = i64::try_from(
         rows.iter()
@@ -687,14 +626,7 @@ pub async fn delete_local_git_integration(
     .bind(&id)
     .fetch_optional(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to query local git integration");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to query integration",
-        )
-    })?
+    .map_err(map_store_error("Failed to query integration"))?
     .ok_or_else(|| {
         api_err(
             StatusCode::NOT_FOUND,
@@ -705,14 +637,9 @@ pub async fn delete_local_git_integration(
 
     let display_name: Option<String> = row.get("display_name");
 
-    delete_integration_records(&pool, &id).await.map_err(|e| {
-        error!(error = %e, "failed to delete local git integration");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to delete integration",
-        )
-    })?;
+    delete_integration_records(&pool, &id)
+        .await
+        .map_err(map_store_error("Failed to delete integration"))?;
 
     let details = serde_json::json!({
         "provider": "local_git",

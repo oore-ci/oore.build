@@ -10,11 +10,7 @@ use sqlx::{Row, SqlitePool};
 const HISTORY: i64 = 20;
 
 fn median(mut values: Vec<i64>) -> Option<i64> {
-    if values.is_empty() {
-        return None;
-    }
-    values.sort_unstable();
-    Some(values[values.len() / 2])
+    crate::util::median_upper(&mut values)
 }
 
 async fn pipeline_median(

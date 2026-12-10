@@ -29,7 +29,7 @@ use crate::app_store_connect::AppStoreConnect;
 use crate::extractors::AuthUser;
 use crate::pipeline_publish::load_google_play;
 use crate::secrets::resolve_secret_value;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -163,14 +163,7 @@ async fn load_vitals(state: &AppState, auth: &AuthUser) -> ApiResult<StoreVitals
     .bind(&auth.0.user_id)
     .fetch_all(&state.db)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to load store vitals");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load store vitals",
-        )
-    })?;
+    .map_err(map_store_error("Failed to load store vitals"))?;
     let apps = rows
         .into_iter()
         .filter(|row| auth.0.allows_project(&row.project_id))
@@ -636,8 +629,7 @@ mod tests {
     use super::*;
 
     async fn pool() -> SqlitePool {
-        let pool = crate::store::test_db::pool().await;
-        for statement in [
+        crate::store::test_db::pool_with_sql(&[
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u1', 'lead@example.com', 'sub', 'owner', 0, 0)",
             "INSERT INTO projects (id, name, created_by, created_at, updated_at) \
@@ -658,10 +650,8 @@ mod tests {
             "INSERT INTO app_store_release_links (release_id, pipeline_id, bundle_id, version, \
              build_number, config, asc_app_id, next_poll_at, created_at, updated_at) VALUES \
              ('r3', 'pl3', 'com.shop.ios', '1.0', '1', '{}', '6400000000', 0, 30, 30)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
-        pool
+        ])
+        .await
     }
 
     #[tokio::test]

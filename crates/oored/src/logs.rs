@@ -28,7 +28,7 @@ use crate::runners::RunnerAuth;
 use crate::scheduler::{BuildLogEvent, BuildStateEvent};
 use crate::session::{AuthSource, SessionInfo};
 use crate::token::{generate_token, hash_token};
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, log_api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -380,14 +380,7 @@ async fn load_build_project_id(
         .bind(build_id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load build project");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch build",
-            )
-        })?
+        .map_err(map_store_error("Failed to fetch build"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))
 }
 
@@ -473,14 +466,7 @@ async fn require_current_stream_authorization(
 
     let session = load_current_stream_session(pool, authorization)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to revalidate stream authorization");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to validate stream authorization",
-            )
-        })?
+        .map_err(map_store_error("Failed to validate stream authorization"))?
         .filter(|session| session.user_id == authorization.user_id)
         .ok_or_else(|| {
             api_err(
@@ -581,14 +567,7 @@ pub async fn append_build_logs(
         .bind(&job_id)
         .fetch_optional(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to fetch build");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch build",
-            )
-        })?
+        .map_err(map_store_error("Failed to fetch build"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
 
     let build_runner_id: Option<String> = build_row.get("runner_id");
@@ -940,14 +919,11 @@ pub async fn stream_build_logs(
             .sessions
             .validate_session(ht)
             .await
-            .map_err(|e| {
-                error!(error = %e, "session validation failed");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "session_error",
-                    "Session validation failed",
-                )
-            })?
+            .map_err(log_api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "session_error",
+                "Session validation failed",
+            ))?
             .ok_or_else(|| {
                 api_err(
                     StatusCode::UNAUTHORIZED,
@@ -1145,18 +1121,15 @@ mod tests {
     use super::*;
 
     async fn pool() -> sqlx::SqlitePool {
-        let pool = crate::store::test_db::pool().await;
-        for statement in [
+        crate::store::test_db::pool_with_sql(&[
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u1', 'dev@example.com', 'sub', 'owner', 0, 0)",
             "INSERT INTO projects (id, name, created_by, created_at, updated_at) VALUES ('p1', 'App', 'u1', 0, 0)",
             "INSERT INTO pipelines (id, project_id, name, created_at, updated_at) VALUES ('pl1', 'p1', 'main', 0, 0)",
             "INSERT INTO builds (id, project_id, pipeline_id, build_number, status, trigger_type, queued_at, created_at, updated_at) \
              VALUES ('b1', 'p1', 'pl1', 1, 'running', 'manual', 0, 0, 0)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
-        pool
+        ])
+        .await
     }
 
     fn lines(sequences: std::ops::Range<i64>) -> Vec<BuildLogChunk> {

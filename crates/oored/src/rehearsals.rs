@@ -454,8 +454,7 @@ mod tests {
 
     #[tokio::test]
     async fn checks_round_trip_per_store() {
-        let pool = crate::store::test_db::pool().await;
-        for statement in [
+        let pool = crate::store::test_db::pool_with_sql(&[
             "INSERT INTO users (id, email, oidc_subject, created_at, updated_at) \
              VALUES ('u1', 'dev@example.com', 'sub', 0, 0)",
             "INSERT INTO projects (id, name, default_branch, created_by, created_at, updated_at) \
@@ -466,9 +465,8 @@ mod tests {
              branch, commit_sha, config_snapshot, queued_at, created_at, updated_at) \
              VALUES ('b1', 'p1', 'pl1', 1, 'running', 'manual', 'main', 'c1', \
              '{\"rehearsal\":true}', 0, 0, 0)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
+        ])
+        .await;
         let play = merge_checks(
             ReleaseStore::GooglePlay,
             vec![check("play_validate", ReadinessLevel::Ok)],

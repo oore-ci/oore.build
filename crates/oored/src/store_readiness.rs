@@ -18,7 +18,7 @@ use oore_contract::{
     StoreReadinessResponse,
 };
 use sqlx::SqlitePool;
-use tracing::{error, warn};
+use tracing::warn;
 
 use crate::AppState;
 use crate::app_store_connect::AppStoreConnect;
@@ -28,7 +28,7 @@ use crate::pipeline_publish;
 use crate::project_rbac::{ProjectPermission, require_pipeline_project_permission};
 use crate::releases::console_url;
 use crate::runners::{RunnerAuth, require_active_job_signing_grant};
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, map_store_error, now_unix};
 
 type ApiFailure = (StatusCode, Json<ApiError>);
 
@@ -427,14 +427,7 @@ pub async fn get_pipeline_publish_readiness(
     .await?;
     let items = pipeline_readiness_items(&state, &pipeline_id)
         .await
-        .map_err(|error| {
-            error!(%error, "store readiness error");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to check store readiness",
-            )
-        })?;
+        .map_err(map_store_error("Failed to check store readiness"))?;
     let configured = match app_store_publish::load_config(&state.db, &pipeline_id).await {
         Ok(Some((config, _))) if config.enabled => config.preflight,
         _ => match pipeline_publish::load_google_play(&state.db, &pipeline_id).await {

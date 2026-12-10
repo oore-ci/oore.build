@@ -128,7 +128,10 @@ use crate::auth::{
 use crate::session::SessionStore;
 use crate::store::{SetupStore, write_audit_log};
 use crate::token::{generate_session_token, hash_token};
-use crate::util::{api_err, extract_bearer, now_unix};
+use crate::util::{
+    api_err, extract_bearer, local_subject_for_email, log_api_err, map_store_error, now_unix,
+    trusted_proxy_subject_for_email,
+};
 
 // ── Shared application state ─────────────────────────────────────
 
@@ -181,14 +184,6 @@ pub struct AppState {
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
 const SETUP_SESSION_TTL_SECS: i64 = 30 * 60;
-
-fn local_subject_for_email(email: &str) -> String {
-    format!("local::{}", email.trim().to_lowercase())
-}
-
-fn trusted_proxy_subject_for_email(email: &str) -> String {
-    format!("trusted-proxy::{}", email.trim().to_lowercase())
-}
 
 fn normalize_optional_setup_owner_email(
     value: Option<String>,
@@ -561,6 +556,26 @@ fn stale_setup_oidc_error() -> (StatusCode, Json<ApiError>) {
     )
 }
 
+async fn load_setup_state(
+    store: &SetupStore,
+) -> Result<SetupStateFile, (StatusCode, Json<ApiError>)> {
+    store
+        .load()
+        .await
+        .map_err(map_store_error("Failed to load setup state"))
+}
+
+fn require_setup_not_ready(sf: &SetupStateFile) -> Result<(), (StatusCode, Json<ApiError>)> {
+    if sf.setup_state == SetupState::Ready {
+        return Err(api_err(
+            StatusCode::CONFLICT,
+            "already_configured",
+            "Setup is already complete",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_setup_oidc_authorization(
     state_file: &mut SetupStateFile,
     authorization: &SetupOidcAuthorization,
@@ -569,13 +584,7 @@ fn validate_setup_oidc_authorization(
     remote_auth_mode: RemoteAuthMode,
     redirect_uri: &str,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
-    if state_file.setup_state == SetupState::Ready {
-        return Err(api_err(
-            StatusCode::CONFLICT,
-            "already_configured",
-            "Setup is already complete",
-        ));
-    }
+    require_setup_not_ready(state_file)?;
 
     if state_file.setup_state != SetupState::IdpConfigured || state_file.owner.is_some() {
         return Err(api_err(
@@ -608,24 +617,10 @@ async fn load_setup_oidc_modes(
 ) -> Result<(RuntimeMode, RemoteAuthMode), (StatusCode, Json<ApiError>)> {
     let runtime_mode = crate::instance_settings::load_runtime_mode(&state.db)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load runtime mode for setup OIDC");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to determine runtime mode",
-            )
-        })?;
+        .map_err(map_store_error("Failed to determine runtime mode"))?;
     let remote_auth_mode = crate::instance_settings::load_remote_auth_mode(&state.db)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load remote auth mode for setup OIDC");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to determine remote auth mode",
-            )
-        })?;
+        .map_err(map_store_error("Failed to determine remote auth mode"))?;
 
     Ok((runtime_mode, remote_auth_mode))
 }
@@ -647,14 +642,7 @@ async fn commit_setup_oidc_pending(
     validate_redirect_uri(&pending_auth.redirect_uri, &allowed_origins)?;
 
     let store = state.store.lock().await;
-    let mut sf = store.load().await.map_err(|e| {
-        error!(error = %e, "failed to reload setup state before saving OIDC request");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load setup state",
-        )
-    })?;
+    let mut sf = load_setup_state(&store).await?;
     let (runtime_mode, remote_auth_mode) = load_setup_oidc_modes(state).await?;
     let generation = state
         .pending_auth
@@ -671,14 +659,10 @@ async fn commit_setup_oidc_pending(
         &pending_auth.redirect_uri,
     )?;
 
-    store.save(&sf).await.map_err(|e| {
-        error!(error = %e, "failed to save setup session before OIDC redirect");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to save setup state",
-        )
-    })?;
+    store
+        .save(&sf)
+        .await
+        .map_err(map_store_error("Failed to save setup state"))?;
 
     let now = pending_auth.created_at;
     state
@@ -704,14 +688,7 @@ async fn validate_setup_oidc_callback(
     validate_redirect_uri(redirect_uri, &allowed_origins)?;
 
     let store = state.store.lock().await;
-    let mut sf = store.load().await.map_err(|e| {
-        error!(error = %e, "failed to load setup state during OIDC callback");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load setup state",
-        )
-    })?;
+    let mut sf = load_setup_state(&store).await?;
     let (runtime_mode, remote_auth_mode) = load_setup_oidc_modes(state).await?;
     let generation = state
         .pending_auth
@@ -729,14 +706,10 @@ async fn validate_setup_oidc_callback(
     )?;
     let oidc_config = oidc_config_from_state_file(&sf, &state.encryption_key)?;
 
-    store.save(&sf).await.map_err(|e| {
-        error!(error = %e, "failed to save setup session during OIDC callback");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to save setup state",
-        )
-    })?;
+    store
+        .save(&sf)
+        .await
+        .map_err(map_store_error("Failed to save setup state"))?;
 
     Ok(oidc_config)
 }
@@ -752,14 +725,7 @@ async fn commit_setup_oidc_owner(
     validate_redirect_uri(redirect_uri, &allowed_origins)?;
 
     let store = state.store.lock().await;
-    let mut sf = store.load().await.map_err(|e| {
-        error!(error = %e, "failed to reload setup state before owner creation");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load setup state",
-        )
-    })?;
+    let mut sf = load_setup_state(&store).await?;
     let (runtime_mode, remote_auth_mode) = load_setup_oidc_modes(state).await?;
     let generation = state
         .pending_auth
@@ -785,14 +751,10 @@ async fn commit_setup_oidc_owner(
     sf.setup_state = SetupState::OwnerCreated;
     sf.updated_at = now;
 
-    store.save(&sf).await.map_err(|e| {
-        error!(error = %e, "failed to save setup owner");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to save setup state",
-        )
-    })?;
+    store
+        .save(&sf)
+        .await
+        .map_err(map_store_error("Failed to save setup state"))?;
     state.pending_auth.lock().await.invalidate_setup();
 
     Ok(sf.setup_session.as_ref().map(|session| session.expires_at))
@@ -859,36 +821,15 @@ async fn readyz(State(state): State<Arc<AppState>>) -> (StatusCode, Json<serde_j
 async fn setup_status(State(state): State<Arc<AppState>>) -> ApiResult<SetupStatus> {
     let sf = {
         let store = state.store.lock().await;
-        store.load().await.map_err(|e| {
-            error!(error = %e, "failed to load setup state");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load setup state",
-            )
-        })?
+        load_setup_state(&store).await?
     };
 
     let runtime_mode = crate::instance_settings::load_runtime_mode(&state.db)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load runtime mode");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load runtime mode",
-            )
-        })?;
+        .map_err(map_store_error("Failed to load runtime mode"))?;
     let remote_auth_mode = crate::instance_settings::load_remote_auth_mode(&state.db)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load remote auth mode");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load remote auth mode",
-            )
-        })?;
+        .map_err(map_store_error("Failed to load remote auth mode"))?;
 
     Ok(Json(SetupStatus::from_state(
         sf.instance_id,
@@ -903,23 +844,10 @@ async fn verify_bootstrap_token(
     Json(req): Json<BootstrapTokenVerifyRequest>,
 ) -> ApiResult<BootstrapTokenVerifyResponse> {
     let store = state.store.lock().await;
-    let mut sf = store.load().await.map_err(|e| {
-        error!(error = %e, "failed to load setup state");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load setup state",
-        )
-    })?;
+    let mut sf = load_setup_state(&store).await?;
 
     // Setup must not be complete — all setup endpoints are disabled after ready
-    if sf.setup_state == SetupState::Ready {
-        return Err(api_err(
-            StatusCode::CONFLICT,
-            "already_configured",
-            "Setup is already complete",
-        ));
-    }
+    require_setup_not_ready(&sf)?;
 
     // Bootstrap token record must exist
     let bt = sf.bootstrap_token.as_ref().ok_or_else(|| {
@@ -986,14 +914,10 @@ async fn verify_bootstrap_token(
 
     sf.updated_at = now;
 
-    store.save(&sf).await.map_err(|e| {
-        error!(error = %e, "failed to save setup state");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to save setup state",
-        )
-    })?;
+    store
+        .save(&sf)
+        .await
+        .map_err(map_store_error("Failed to save setup state"))?;
 
     Ok(Json(BootstrapTokenVerifyResponse {
         session_token,
@@ -1050,23 +974,10 @@ async fn configure_oidc(
     }
 
     let store = state.store.lock().await;
-    let mut sf = store.load().await.map_err(|e| {
-        error!(error = %e, "failed to load setup state");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load setup state",
-        )
-    })?;
+    let mut sf = load_setup_state(&store).await?;
 
     // State gates first — deterministic 409 regardless of session state
-    if sf.setup_state == SetupState::Ready {
-        return Err(api_err(
-            StatusCode::CONFLICT,
-            "already_configured",
-            "Setup is already complete",
-        ));
-    }
+    require_setup_not_ready(&sf)?;
 
     if !matches!(
         sf.setup_state,
@@ -1089,14 +1000,11 @@ async fn configure_oidc(
 
     let discovered = oidc::discover_provider(&req.issuer_url)
         .await
-        .map_err(|e| {
-            error!(error = %e, "OIDC discovery failed");
-            api_err(
-                StatusCode::BAD_REQUEST,
-                "oidc_discovery_failed",
-                "Failed to discover OIDC provider",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::BAD_REQUEST,
+            "oidc_discovery_failed",
+            "Failed to discover OIDC provider",
+        ))?;
     let (issuer, authorization_endpoint, token_endpoint, userinfo_endpoint, jwks_uri) = (
         discovered.issuer,
         discovered.authorization_endpoint,
@@ -1108,21 +1016,8 @@ async fn configure_oidc(
     // Discovery is network-bound. Re-read and revalidate after it completes so
     // concurrent setup transitions cannot be overwritten by this request.
     let store = state.store.lock().await;
-    let mut sf = store.load().await.map_err(|e| {
-        error!(error = %e, "failed to reload setup state");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load setup state",
-        )
-    })?;
-    if sf.setup_state == SetupState::Ready {
-        return Err(api_err(
-            StatusCode::CONFLICT,
-            "already_configured",
-            "Setup is already complete",
-        ));
-    }
+    let mut sf = load_setup_state(&store).await?;
+    require_setup_not_ready(&sf)?;
     let is_reconfigure = sf.setup_state == SetupState::IdpConfigured;
     if sf.setup_state != SetupState::BootstrapPending && !is_reconfigure {
         return Err(api_err(
@@ -1157,14 +1052,11 @@ async fn configure_oidc(
     } else if let Some(secret) = req.client_secret {
         // C2: secret will be dropped (and zeroized if using Zeroizing wrapper)
         // at end of scope naturally. The encryption key is already Zeroizing.
-        let encrypted = crypto::encrypt(&secret, &state.encryption_key).map_err(|e| {
-            error!(error = %e, "failed to encrypt client secret");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "encryption_error",
-                "Failed to encrypt client secret",
-            )
-        })?;
+        let encrypted = crypto::encrypt(&secret, &state.encryption_key).map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "encryption_error",
+            "Failed to encrypt client secret",
+        ))?;
         sf.oidc_secret = Some(OidcSecretRecord {
             encrypted_client_secret: encrypted,
             stored_at: now,
@@ -1188,14 +1080,10 @@ async fn configure_oidc(
     sf.setup_state = SetupState::IdpConfigured;
     sf.updated_at = now;
 
-    store.save(&sf).await.map_err(|e| {
-        error!(error = %e, "failed to save setup state");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to save setup state",
-        )
-    })?;
+    store
+        .save(&sf)
+        .await
+        .map_err(map_store_error("Failed to save setup state"))?;
     state.pending_auth.lock().await.invalidate_setup();
     if is_reconfigure {
         info!("cleared pending OIDC auth requests after OIDC reconfiguration");
@@ -1219,22 +1107,9 @@ async fn setup_preferences(
     Json(req): Json<SetupPreferencesRequest>,
 ) -> ApiResult<SetupPreferencesResponse> {
     let store = state.store.lock().await;
-    let mut sf = store.load().await.map_err(|e| {
-        error!(error = %e, "failed to load setup state");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load setup state",
-        )
-    })?;
+    let mut sf = load_setup_state(&store).await?;
 
-    if sf.setup_state == SetupState::Ready {
-        return Err(api_err(
-            StatusCode::CONFLICT,
-            "already_configured",
-            "Setup is already complete",
-        ));
-    }
+    require_setup_not_ready(&sf)?;
 
     if sf.setup_state == SetupState::OwnerCreated {
         return Err(api_err(
@@ -1253,26 +1128,18 @@ async fn setup_preferences(
         req.remote_auth_mode.unwrap_or(RemoteAuthMode::Oidc)
     };
     let now = now_unix();
-    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await.map_err(|e| {
-        error!(error = %e, "failed to begin setup preference transaction");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to save setup preferences",
-        )
-    })?;
+    let mut transaction = state
+        .db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(map_store_error("Failed to save setup preferences"))?;
     let previous =
         sqlx::query("SELECT runtime_mode, remote_auth_mode FROM instance_preferences WHERE id = 1")
             .fetch_optional(&mut *transaction)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to load setup preferences");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to determine the current access method",
-                )
-            })?;
+            .map_err(map_store_error(
+                "Failed to determine the current access method",
+            ))?;
     let previous_runtime_mode = previous
         .as_ref()
         .and_then(|row| row.try_get::<String, _>("runtime_mode").ok())
@@ -1301,14 +1168,7 @@ async fn setup_preferences(
     .bind(now)
     .execute(&mut *transaction)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to persist setup preferences");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to save setup preferences",
-        )
-    })?;
+    .map_err(map_store_error("Failed to save setup preferences"))?;
 
     sf.updated_at = now;
     if leaves_unfinished_oidc {
@@ -1336,14 +1196,9 @@ async fn setup_preferences(
         .bind(now)
         .execute(&mut *transaction)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to clear unfinished OIDC settings");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to replace the unfinished access method",
-            )
-        })?;
+        .map_err(map_store_error(
+            "Failed to replace the unfinished access method",
+        ))?;
     } else {
         sqlx::query(
             "UPDATE setup_state SET session_hash = ?1, session_expires_at = ?2, updated_at = ?3 WHERE id = 1",
@@ -1353,23 +1208,12 @@ async fn setup_preferences(
         .bind(now)
         .execute(&mut *transaction)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to save setup session");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to save setup preferences",
-            )
-        })?;
+        .map_err(map_store_error("Failed to save setup preferences"))?;
     }
-    transaction.commit().await.map_err(|e| {
-        error!(error = %e, "failed to commit setup preferences");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to save setup preferences",
-        )
-    })?;
+    transaction
+        .commit()
+        .await
+        .map_err(map_store_error("Failed to save setup preferences"))?;
     if leaves_unfinished_oidc
         || previous_runtime_mode != runtime_mode
         || previous_remote_auth_mode != remote_auth_mode
@@ -1394,22 +1238,9 @@ async fn setup_trusted_proxy_configure(
     Json(req): Json<SetupTrustedProxyConfigureRequest>,
 ) -> ApiResult<SetupTrustedProxyConfigureResponse> {
     let store = state.store.lock().await;
-    let mut sf = store.load().await.map_err(|e| {
-        error!(error = %e, "failed to load setup state");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load setup state",
-        )
-    })?;
+    let mut sf = load_setup_state(&store).await?;
 
-    if sf.setup_state == SetupState::Ready {
-        return Err(api_err(
-            StatusCode::CONFLICT,
-            "already_configured",
-            "Setup is already complete",
-        ));
-    }
+    require_setup_not_ready(&sf)?;
 
     if sf.setup_state == SetupState::OwnerCreated {
         return Err(api_err(
@@ -1423,24 +1254,10 @@ async fn setup_trusted_proxy_configure(
 
     let runtime_mode = crate::instance_settings::load_runtime_mode(&state.db)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load runtime mode");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to determine runtime mode",
-            )
-        })?;
+        .map_err(map_store_error("Failed to determine runtime mode"))?;
     let remote_auth_mode = crate::instance_settings::load_remote_auth_mode(&state.db)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load remote auth mode");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to determine remote auth mode",
-            )
-        })?;
+        .map_err(map_store_error("Failed to determine remote auth mode"))?;
     if runtime_mode != RuntimeMode::Remote || remote_auth_mode != RemoteAuthMode::TrustedProxy {
         return Err(api_err(
             StatusCode::FORBIDDEN,
@@ -1459,14 +1276,8 @@ async fn setup_trusted_proxy_configure(
     let setup_owner_email = normalize_optional_setup_owner_email(req.setup_owner_email)?;
     let trusted_proxy_cidrs =
         crate::instance_settings::normalize_requested_trusted_proxy_cidrs(req.trusted_proxy_cidrs)?;
-    let trusted_proxy_cidrs_json = serde_json::to_string(&trusted_proxy_cidrs).map_err(|e| {
-        error!(error = %e, "failed to serialize trusted proxy cidrs");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to save trusted proxy settings",
-        )
-    })?;
+    let trusted_proxy_cidrs_json = serde_json::to_string(&trusted_proxy_cidrs)
+        .map_err(map_store_error("Failed to save trusted proxy settings"))?;
 
     let encrypted_shared_secret = if let Some(secret) = req.shared_secret {
         let trimmed = secret.trim();
@@ -1481,14 +1292,11 @@ async fn setup_trusted_proxy_configure(
                 ));
             }
             Some(
-                crypto::encrypt(trimmed, &state.encryption_key).map_err(|e| {
-                    error!(error = %e, "failed to encrypt trusted proxy shared secret");
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "encryption_error",
-                        "Failed to save trusted proxy shared secret",
-                    )
-                })?,
+                crypto::encrypt(trimmed, &state.encryption_key).map_err(log_api_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "encryption_error",
+                    "Failed to save trusted proxy shared secret",
+                ))?,
             )
         }
     } else {
@@ -1513,25 +1321,14 @@ async fn setup_trusted_proxy_configure(
     .bind(now)
     .execute(&state.db)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to persist trusted proxy setup settings");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to save trusted proxy settings",
-        )
-    })?;
+    .map_err(map_store_error("Failed to save trusted proxy settings"))?;
 
     sf.setup_state = SetupState::IdpConfigured;
     sf.updated_at = now;
-    store.save(&sf).await.map_err(|e| {
-        error!(error = %e, "failed to save setup state");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to save setup state",
-        )
-    })?;
+    store
+        .save(&sf)
+        .await
+        .map_err(map_store_error("Failed to save setup state"))?;
     state.pending_auth.lock().await.invalidate_setup();
 
     Ok(Json(SetupTrustedProxyConfigureResponse {
@@ -1552,22 +1349,9 @@ async fn setup_owner_claim_trusted_proxy(
     headers: HeaderMap,
 ) -> ApiResult<SetupTrustedProxyClaimOwnerResponse> {
     let store = state.store.lock().await;
-    let mut sf = store.load().await.map_err(|e| {
-        error!(error = %e, "failed to load setup state");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load setup state",
-        )
-    })?;
+    let mut sf = load_setup_state(&store).await?;
 
-    if sf.setup_state == SetupState::Ready {
-        return Err(api_err(
-            StatusCode::CONFLICT,
-            "already_configured",
-            "Setup is already complete",
-        ));
-    }
+    require_setup_not_ready(&sf)?;
 
     if sf.setup_state != SetupState::IdpConfigured {
         return Err(api_err(
@@ -1584,24 +1368,10 @@ async fn setup_owner_claim_trusted_proxy(
 
     let runtime_mode = crate::instance_settings::load_runtime_mode(&state.db)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load runtime mode");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to determine runtime mode",
-            )
-        })?;
+        .map_err(map_store_error("Failed to determine runtime mode"))?;
     let remote_auth_mode = crate::instance_settings::load_remote_auth_mode(&state.db)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load remote auth mode");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to determine remote auth mode",
-            )
-        })?;
+        .map_err(map_store_error("Failed to determine remote auth mode"))?;
     if runtime_mode != RuntimeMode::Remote || remote_auth_mode != RemoteAuthMode::TrustedProxy {
         return Err(api_err(
             StatusCode::FORBIDDEN,
@@ -1613,14 +1383,7 @@ async fn setup_owner_claim_trusted_proxy(
     let trusted_proxy_settings =
         crate::instance_settings::load_effective_trusted_proxy_settings(&state.db)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to load trusted proxy settings");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to load trusted proxy settings",
-                )
-            })?;
+            .map_err(map_store_error("Failed to load trusted proxy settings"))?;
     if !trusted_proxy_settings.configured {
         return Err(api_err(
             StatusCode::CONFLICT,
@@ -1661,14 +1424,10 @@ async fn setup_owner_claim_trusted_proxy(
     sf.setup_state = SetupState::OwnerCreated;
     sf.updated_at = now;
 
-    store.save(&sf).await.map_err(|e| {
-        error!(error = %e, "failed to save setup state");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to save setup state",
-        )
-    })?;
+    store
+        .save(&sf)
+        .await
+        .map_err(map_store_error("Failed to save setup state"))?;
 
     Ok(Json(SetupTrustedProxyClaimOwnerResponse {
         state: sf.setup_state,
@@ -1697,22 +1456,9 @@ async fn setup_oidc_start(
     // configuration before any network work begins.
     let (setup_authorization, oidc_config) = {
         let store = state.store.lock().await;
-        let mut sf = store.load().await.map_err(|e| {
-            error!(error = %e, "failed to load setup state");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load setup state",
-            )
-        })?;
+        let mut sf = load_setup_state(&store).await?;
 
-        if sf.setup_state == SetupState::Ready {
-            return Err(api_err(
-                StatusCode::CONFLICT,
-                "already_configured",
-                "Setup is already complete",
-            ));
-        }
+        require_setup_not_ready(&sf)?;
 
         if sf.setup_state != SetupState::IdpConfigured {
             return Err(api_err(
@@ -1769,37 +1515,27 @@ async fn setup_oidc_start(
         })?;
 
         // Persist the bumped session expiry
-        store.save(&sf).await.map_err(|e| {
-            error!(error = %e, "failed to save setup state");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to save setup state",
-            )
-        })?;
+        store
+            .save(&sf)
+            .await
+            .map_err(map_store_error("Failed to save setup state"))?;
         (setup_authorization, oidc_config)
     };
 
-    let issuer = IssuerUrl::new(oidc_config.issuer_url).map_err(|e| {
-        error!(error = %e, "invalid issuer URL");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "oidc_config_error",
-            "Invalid OIDC issuer URL",
-        )
-    })?;
+    let issuer = IssuerUrl::new(oidc_config.issuer_url).map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "oidc_config_error",
+        "Invalid OIDC issuer URL",
+    ))?;
 
     let http_client = build_http_client()?;
     let provider_metadata = CoreProviderMetadata::discover_async(issuer, &http_client)
         .await
-        .map_err(|e| {
-            error!(error = %e, "OIDC discovery failed");
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "oidc_discovery_error",
-                "Failed to discover OIDC provider",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::BAD_GATEWAY,
+            "oidc_discovery_error",
+            "Failed to discover OIDC provider",
+        ))?;
 
     let oidc_client_id = ClientId::new(oidc_config.client_id);
     let oidc_client_secret = oidc_config.client_secret.map(ClientSecret::new);
@@ -1809,14 +1545,13 @@ async fn setup_oidc_start(
         oidc_client_id,
         oidc_client_secret,
     )
-    .set_redirect_uri(RedirectUrl::new(req.redirect_uri.clone()).map_err(|e| {
-        error!(error = %e, "invalid redirect URI");
-        api_err(
+    .set_redirect_uri(
+        RedirectUrl::new(req.redirect_uri.clone()).map_err(log_api_err(
             StatusCode::BAD_REQUEST,
             "invalid_redirect_uri",
             "Invalid redirect URI",
-        )
-    })?);
+        ))?,
+    );
 
     let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
 
@@ -1868,21 +1603,8 @@ async fn setup_oidc_verify(
     // instance becomes ready while this request is in flight.
     {
         let store = state.store.lock().await;
-        let sf = store.load().await.map_err(|e| {
-            error!(error = %e, "failed to load setup state");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load setup state",
-            )
-        })?;
-        if sf.setup_state == SetupState::Ready {
-            return Err(api_err(
-                StatusCode::CONFLICT,
-                "already_configured",
-                "Setup is already complete",
-            ));
-        }
+        let sf = load_setup_state(&store).await?;
+        require_setup_not_ready(&sf)?;
     }
 
     let pending = {
@@ -1920,28 +1642,22 @@ async fn setup_oidc_verify(
     info!("verify-oidc: pending auth found, starting token exchange");
 
     let (email, subject) = {
-        let issuer = IssuerUrl::new(oidc_config.issuer_url.clone()).map_err(|e| {
-            error!(error = %e, "invalid issuer URL");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "oidc_config_error",
-                "Invalid OIDC issuer URL",
-            )
-        })?;
+        let issuer = IssuerUrl::new(oidc_config.issuer_url.clone()).map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "oidc_config_error",
+            "Invalid OIDC issuer URL",
+        ))?;
 
         info!(issuer = %oidc_config.issuer_url, "verify-oidc: starting OIDC discovery");
 
         let http_client = build_http_client()?;
         let provider_metadata = CoreProviderMetadata::discover_async(issuer, &http_client)
             .await
-            .map_err(|e| {
-                error!(error = %e, "OIDC discovery failed");
-                api_err(
-                    StatusCode::BAD_GATEWAY,
-                    "oidc_discovery_error",
-                    "Failed to discover OIDC provider",
-                )
-            })?;
+            .map_err(log_api_err(
+                StatusCode::BAD_GATEWAY,
+                "oidc_discovery_error",
+                "Failed to discover OIDC provider",
+            ))?;
 
         info!("verify-oidc: discovery complete, exchanging code for tokens");
 
@@ -1953,38 +1669,29 @@ async fn setup_oidc_verify(
             oidc_client_id,
             oidc_client_secret,
         )
-        .set_redirect_uri(RedirectUrl::new(redirect_uri.clone()).map_err(|e| {
-            error!(error = %e, "invalid redirect URI");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "oidc_config_error",
-                "Invalid redirect URI",
-            )
-        })?);
+        .set_redirect_uri(RedirectUrl::new(redirect_uri.clone()).map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "oidc_config_error",
+            "Invalid redirect URI",
+        ))?);
 
         let code_request = client
             .exchange_code(AuthorizationCode::new(req.code))
-            .map_err(|e| {
-                error!(error = %e, "OIDC token endpoint not configured");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "oidc_config_error",
-                    "Token endpoint not available",
-                )
-            })?;
+            .map_err(log_api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "oidc_config_error",
+                "Token endpoint not available",
+            ))?;
 
         let token_response = code_request
             .set_pkce_verifier(pending.pkce_verifier)
             .request_async(&http_client)
             .await
-            .map_err(|e| {
-                error!(error = %e, "OIDC token exchange failed");
-                api_err(
-                    StatusCode::BAD_GATEWAY,
-                    "token_exchange_error",
-                    "Failed to exchange authorization code",
-                )
-            })?;
+            .map_err(log_api_err(
+                StatusCode::BAD_GATEWAY,
+                "token_exchange_error",
+                "Failed to exchange authorization code",
+            ))?;
 
         info!("verify-oidc: token exchange complete, verifying ID token");
 
@@ -2000,14 +1707,11 @@ async fn setup_oidc_verify(
         let id_token_verifier = client.id_token_verifier();
         let claims = id_token
             .claims(&id_token_verifier, &pending.nonce)
-            .map_err(|e| {
-                error!(error = %e, "ID token verification failed");
-                api_err(
-                    StatusCode::BAD_GATEWAY,
-                    "id_token_verification_error",
-                    "Failed to verify ID token",
-                )
-            })?;
+            .map_err(log_api_err(
+                StatusCode::BAD_GATEWAY,
+                "id_token_verification_error",
+                "Failed to verify ID token",
+            ))?;
 
         let subject = claims.subject().to_string();
         let email = claims
@@ -2055,33 +1759,13 @@ async fn setup_local_owner_create(
     Json(req): Json<SetupLocalOwnerCreateRequest>,
 ) -> ApiResult<SetupLocalOwnerCreateResponse> {
     let store = state.store.lock().await;
-    let mut sf = store.load().await.map_err(|e| {
-        error!(error = %e, "failed to load setup state");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load setup state",
-        )
-    })?;
+    let mut sf = load_setup_state(&store).await?;
 
-    if sf.setup_state == SetupState::Ready {
-        return Err(api_err(
-            StatusCode::CONFLICT,
-            "already_configured",
-            "Setup is already complete",
-        ));
-    }
+    require_setup_not_ready(&sf)?;
 
     let runtime_mode = crate::instance_settings::load_runtime_mode(&state.db)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load runtime mode");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to determine runtime mode",
-            )
-        })?;
+        .map_err(map_store_error("Failed to determine runtime mode"))?;
     if runtime_mode != RuntimeMode::Local {
         return Err(api_err(
             StatusCode::FORBIDDEN,
@@ -2124,14 +1808,10 @@ async fn setup_local_owner_create(
     sf.setup_state = SetupState::OwnerCreated;
     sf.updated_at = now;
 
-    store.save(&sf).await.map_err(|e| {
-        error!(error = %e, "failed to save setup state");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to save setup state",
-        )
-    })?;
+    store
+        .save(&sf)
+        .await
+        .map_err(map_store_error("Failed to save setup state"))?;
 
     Ok(Json(SetupLocalOwnerCreateResponse {
         state: SetupState::OwnerCreated,
@@ -2145,23 +1825,10 @@ async fn complete_setup(
     headers: HeaderMap,
 ) -> ApiResult<SetupCompleteResponse> {
     let store = state.store.lock().await;
-    let mut sf = store.load().await.map_err(|e| {
-        error!(error = %e, "failed to load setup state");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load setup state",
-        )
-    })?;
+    let mut sf = load_setup_state(&store).await?;
 
     // State gates first — deterministic 409 regardless of session state
-    if sf.setup_state == SetupState::Ready {
-        return Err(api_err(
-            StatusCode::CONFLICT,
-            "already_configured",
-            "Setup is already complete",
-        ));
-    }
+    require_setup_not_ready(&sf)?;
 
     if sf.setup_state != SetupState::OwnerCreated {
         return Err(api_err(
@@ -2178,24 +1845,10 @@ async fn complete_setup(
 
     let runtime_mode = crate::instance_settings::load_runtime_mode(&state.db)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load runtime mode for setup completion");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to determine runtime mode",
-            )
-        })?;
+        .map_err(map_store_error("Failed to determine runtime mode"))?;
     let remote_auth_mode = crate::instance_settings::load_remote_auth_mode(&state.db)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load remote auth mode for setup completion");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to determine remote auth mode",
-            )
-        })?;
+        .map_err(map_store_error("Failed to determine remote auth mode"))?;
 
     if runtime_mode == RuntimeMode::Remote {
         match remote_auth_mode {
@@ -2214,14 +1867,7 @@ async fn complete_setup(
                 )
                 .fetch_optional(&state.db)
                 .await
-                .map_err(|e| {
-                    error!(error = %e, "failed to load trusted proxy settings for setup completion");
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "store_error",
-                        "Failed to load trusted proxy settings",
-                    )
-                })?;
+                .map_err(map_store_error("Failed to load trusted proxy settings"))?;
                 let Some(row) = row else {
                     return Err(api_err(
                         StatusCode::CONFLICT,
@@ -2278,24 +1924,14 @@ async fn complete_setup(
         .bind(now)
         .execute(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to insert owner user");
-            api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to create owner user")
-        })?;
+        .map_err(map_store_error("Failed to create owner user"))?;
 
         let owner_user_id: String =
             sqlx::query_scalar("SELECT id FROM users WHERE lower(email) = lower(?1) LIMIT 1")
                 .bind(&owner.email)
                 .fetch_one(pool)
                 .await
-                .map_err(|e| {
-                    error!(error = %e, "failed to resolve owner user id");
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "store_error",
-                        "Failed to load owner user",
-                    )
-                })?;
+                .map_err(map_store_error("Failed to load owner user"))?;
 
         let _ = write_audit_log(
             pool,
@@ -2314,14 +1950,10 @@ async fn complete_setup(
     sf.setup_session = None; // Clear session on completion
     sf.updated_at = now;
 
-    store.save(&sf).await.map_err(|e| {
-        error!(error = %e, "failed to save setup state");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to save setup state",
-        )
-    })?;
+    store
+        .save(&sf)
+        .await
+        .map_err(map_store_error("Failed to save setup state"))?;
 
     Ok(Json(SetupCompleteResponse {
         state: SetupState::Ready,
@@ -2338,26 +1970,15 @@ async fn setup_summary(
     headers: HeaderMap,
 ) -> ApiResult<SetupSummaryResponse> {
     let store = state.store.lock().await;
-    let mut sf = store.load().await.map_err(|e| {
-        error!(error = %e, "failed to load setup state");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load setup state",
-        )
-    })?;
+    let mut sf = load_setup_state(&store).await?;
 
     validate_session(&mut sf, &headers)?;
 
     // Persist the bumped session expiry
-    store.save(&sf).await.map_err(|e| {
-        error!(error = %e, "failed to save setup state");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to save setup state",
-        )
-    })?;
+    store
+        .save(&sf)
+        .await
+        .map_err(map_store_error("Failed to save setup state"))?;
 
     let has_client_secret = sf.oidc_secret.is_some();
     Ok(Json(SetupSummaryResponse {

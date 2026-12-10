@@ -11,7 +11,6 @@ use oore_contract::{
     RetentionPolicyResponse, UpdateProjectRetentionOverrideRequest, UpdateRetentionPolicyRequest,
 };
 use sqlx::Row;
-use tracing::error;
 
 use crate::AppState;
 use crate::extractors::AuthUser;
@@ -20,7 +19,7 @@ use crate::project_rbac::{
 };
 use crate::rbac::check_permission;
 use crate::store::write_audit_log;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, log_api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 const RETENTION_PERMISSION_RESOURCE: &str = "instance_settings";
@@ -88,14 +87,7 @@ async fn project_pool_with_permission(
         .bind(project_id)
         .fetch_one(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to verify project for retention policy");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to verify project",
-            )
-        })?;
+        .map_err(map_store_error("Failed to verify project"))?;
     if !exists {
         return Err(api_err(
             StatusCode::NOT_FOUND,
@@ -206,14 +198,11 @@ pub async fn get_retention_policy(
 
     let pool = &state.db;
 
-    let policy = load_global_policy(pool).await.map_err(|e| {
-        error!(error = %e, "failed to load retention policy");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            "Failed to load retention policy",
-        )
-    })?;
+    let policy = load_global_policy(pool).await.map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal_error",
+        "Failed to load retention policy",
+    ))?;
 
     Ok(Json(RetentionPolicyResponse { policy }))
 }
@@ -276,14 +265,11 @@ pub async fn update_retention_policy(
     .bind(now)
     .execute(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to update retention policy");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            "Failed to update retention policy",
-        )
-    })?;
+    .map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal_error",
+        "Failed to update retention policy",
+    ))?;
 
     let details = serde_json::to_string(&serde_json::json!({
         "enabled": req.enabled,
@@ -305,14 +291,11 @@ pub async fn update_retention_policy(
     )
     .await;
 
-    let policy = load_global_policy(pool).await.map_err(|e| {
-        error!(error = %e, "failed to reload retention policy");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            "Failed to reload retention policy",
-        )
-    })?;
+    let policy = load_global_policy(pool).await.map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal_error",
+        "Failed to reload retention policy",
+    ))?;
 
     Ok(Json(RetentionPolicyResponse { policy }))
 }
@@ -327,27 +310,21 @@ pub async fn get_project_retention(
     let pool =
         project_pool_with_permission(&state, &auth, &project_id, ProjectPermission::Read).await?;
 
-    let global = load_global_policy(&pool).await.map_err(|e| {
-        error!(error = %e, "failed to load global retention policy");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            "Failed to load retention policy",
-        )
-    })?;
+    let global = load_global_policy(&pool).await.map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal_error",
+        "Failed to load retention policy",
+    ))?;
 
     let row = sqlx::query("SELECT * FROM project_retention_overrides WHERE project_id = ?1")
         .bind(&project_id)
         .fetch_optional(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load project retention override");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "Failed to load project retention override",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "Failed to load project retention override",
+        ))?;
 
     if let Some(row) = row {
         let ovr = ProjectRetentionOverride {
@@ -425,14 +402,11 @@ pub async fn update_project_retention(
     .bind(now)
     .execute(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to update project retention override");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            "Failed to update project retention override",
-        )
-    })?;
+    .map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal_error",
+        "Failed to update project retention override",
+    ))?;
 
     let _ = write_audit_log(
         &pool,
@@ -460,14 +434,11 @@ pub async fn delete_project_retention(
         .bind(&project_id)
         .execute(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to delete project retention override");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "Failed to delete project retention override",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            "Failed to delete project retention override",
+        ))?;
 
     let _ = write_audit_log(
         &pool,
@@ -505,14 +476,11 @@ pub async fn get_last_cleanup(
     )
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to query last cleanup");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            "Failed to load last cleanup summary",
-        )
-    })?;
+    .map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal_error",
+        "Failed to load last cleanup summary",
+    ))?;
 
     let last_cleanup = row.and_then(|r| {
         let details: Option<String> = r.get("details");

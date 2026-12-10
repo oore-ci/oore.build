@@ -12,7 +12,7 @@ use oore_contract::{
 };
 use serde::Deserialize;
 use sqlx::{QueryBuilder, Row, Sqlite};
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::AppState;
@@ -21,7 +21,7 @@ use crate::extractors::AuthUser;
 use crate::notification_dispatch::{normalize_slack_identity, parse_slack_mentions};
 use crate::rbac::check_permission;
 use crate::store::write_audit_log;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, log_api_err, map_store_error, now_unix};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
 
@@ -191,14 +191,7 @@ async fn validate_project_scope(
         .bind(project_id)
         .fetch_one(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to check notification channel project");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to check project",
-            )
-        })?;
+        .map_err(map_store_error("Failed to check project"))?;
     if exists == 0 {
         return Err(api_err(
             StatusCode::BAD_REQUEST,
@@ -279,14 +272,13 @@ fn validate_slack_mentions(
             member_id: member_id.to_string(),
         });
     }
-    serde_json::to_string(&cleaned).map(Some).map_err(|e| {
-        error!(error = %e, "failed to serialize Slack mentions");
-        api_err(
+    serde_json::to_string(&cleaned)
+        .map(Some)
+        .map_err(log_api_err(
             StatusCode::INTERNAL_SERVER_ERROR,
             "serialization_error",
             "Failed to save Slack mentions",
-        )
-    })
+        ))
 }
 
 /// A Slack channel ID as stored: trimmed, `None` when empty. Public
@@ -424,14 +416,11 @@ pub async fn create_notification_channel(
             validate_url(url)?;
             validate_slack_bot_token(req.channel_type, req.secret.as_deref())?;
 
-            let enc_url = crypto::encrypt(url, &state.encryption_key).map_err(|e| {
-                error!(error = %e, "failed to encrypt notification channel URL");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "encryption_error",
-                    "Failed to encrypt channel URL",
-                )
-            })?;
+            let enc_url = crypto::encrypt(url, &state.encryption_key).map_err(log_api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "encryption_error",
+                "Failed to encrypt channel URL",
+            ))?;
 
             let enc_secret = req
                 .secret
@@ -439,14 +428,11 @@ pub async fn create_notification_channel(
                 .filter(|s| !s.is_empty())
                 .map(|s| crypto::encrypt(s, &state.encryption_key))
                 .transpose()
-                .map_err(|e| {
-                    error!(error = %e, "failed to encrypt notification channel secret");
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "encryption_error",
-                        "Failed to encrypt channel secret",
-                    )
-                })?;
+                .map_err(log_api_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "encryption_error",
+                    "Failed to encrypt channel secret",
+                ))?;
 
             (Some(enc_url), enc_secret, None)
         }
@@ -467,22 +453,17 @@ pub async fn create_notification_channel(
             }
             validate_smtp_config(smtp_config)?;
 
-            let config_json = serde_json::to_string(smtp_config).map_err(|e| {
-                error!(error = %e, "failed to serialize SMTP config");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "serialization_error",
-                    "Failed to serialize SMTP config",
-                )
-            })?;
-            let enc_config = crypto::encrypt(&config_json, &state.encryption_key).map_err(|e| {
-                error!(error = %e, "failed to encrypt SMTP config");
-                api_err(
+            let config_json = serde_json::to_string(smtp_config).map_err(log_api_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "serialization_error",
+                "Failed to serialize SMTP config",
+            ))?;
+            let enc_config =
+                crypto::encrypt(&config_json, &state.encryption_key).map_err(log_api_err(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "encryption_error",
                     "Failed to encrypt SMTP config",
-                )
-            })?;
+                ))?;
 
             (None, None, Some(enc_config))
         }
@@ -514,14 +495,7 @@ pub async fn create_notification_channel(
     .bind(&slack_channel_id)
     .execute(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to insert notification channel");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to create notification channel",
-        )
-    })?;
+    .map_err(map_store_error("Failed to create notification channel"))?;
 
     let _ = write_audit_log(
         pool,
@@ -601,14 +575,7 @@ pub async fn list_notification_channels(
         .build_query_scalar()
         .fetch_one(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to count notification channels");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to list notification channels",
-            )
-        })?;
+        .map_err(map_store_error("Failed to list notification channels"))?;
 
     let mut query = QueryBuilder::<Sqlite>::new("SELECT * FROM notification_channels");
     if let Some(search) = search {
@@ -626,14 +593,11 @@ pub async fn list_notification_channels(
         .push(" OFFSET ")
         .push_bind(offset);
 
-    let rows = query.build().fetch_all(pool).await.map_err(|e| {
-        error!(error = %e, "failed to list notification channels");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to list notification channels",
-        )
-    })?;
+    let rows = query
+        .build()
+        .fetch_all(pool)
+        .await
+        .map_err(map_store_error("Failed to list notification channels"))?;
 
     let channels = rows.iter().map(row_to_channel).collect();
 
@@ -654,14 +618,7 @@ pub async fn get_notification_channel(
         .bind(&id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to fetch notification channel");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch notification channel",
-            )
-        })?
+        .map_err(map_store_error("Failed to fetch notification channel"))?
         .ok_or_else(|| {
             api_err(
                 StatusCode::NOT_FOUND,
@@ -691,14 +648,7 @@ pub async fn update_notification_channel(
         .bind(&id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to fetch notification channel");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch notification channel",
-            )
-        })?
+        .map_err(map_store_error("Failed to fetch notification channel"))?
         .ok_or_else(|| {
             api_err(
                 StatusCode::NOT_FOUND,
@@ -783,14 +733,13 @@ pub async fn update_notification_channel(
 
             let enc_url = if let Some(ref url) = req.url {
                 validate_url(url)?;
-                Some(crypto::encrypt(url, &state.encryption_key).map_err(|e| {
-                    error!(error = %e, "failed to encrypt URL");
-                    api_err(
+                Some(
+                    crypto::encrypt(url, &state.encryption_key).map_err(log_api_err(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "encryption_error",
                         "Failed to encrypt URL",
-                    )
-                })?)
+                    ))?,
+                )
             } else {
                 existing.get::<Option<String>, _>("encrypted_url")
             };
@@ -800,14 +749,13 @@ pub async fn update_notification_channel(
                 if secret.is_empty() {
                     None
                 } else {
-                    Some(crypto::encrypt(secret, &state.encryption_key).map_err(|e| {
-                        error!(error = %e, "failed to encrypt secret");
-                        api_err(
+                    Some(
+                        crypto::encrypt(secret, &state.encryption_key).map_err(log_api_err(
                             StatusCode::INTERNAL_SERVER_ERROR,
                             "encryption_error",
                             "Failed to encrypt secret",
-                        )
-                    })?)
+                        ))?,
+                    )
                 }
             } else {
                 existing.get::<Option<String>, _>("encrypted_secret")
@@ -839,22 +787,16 @@ pub async fn update_notification_channel(
                 // Merge partial update with existing config
                 let existing_config_enc: Option<String> = existing.get("encrypted_config");
                 let mut config: SmtpConfig = if let Some(ref enc) = existing_config_enc {
-                    let json = crypto::decrypt(enc, &state.encryption_key).map_err(|e| {
-                        error!(error = %e, "failed to decrypt existing SMTP config");
-                        api_err(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "decryption_error",
-                            "Failed to decrypt existing SMTP config",
-                        )
-                    })?;
-                    serde_json::from_str(&json).map_err(|e| {
-                        error!(error = %e, "failed to deserialize existing SMTP config");
-                        api_err(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "deserialization_error",
-                            "Failed to parse existing SMTP config",
-                        )
-                    })?
+                    let json = crypto::decrypt(enc, &state.encryption_key).map_err(log_api_err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "decryption_error",
+                        "Failed to decrypt existing SMTP config",
+                    ))?;
+                    serde_json::from_str(&json).map_err(log_api_err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "deserialization_error",
+                        "Failed to parse existing SMTP config",
+                    ))?
                 } else {
                     return Err(api_err(
                         StatusCode::BAD_REQUEST,
@@ -912,23 +854,17 @@ pub async fn update_notification_channel(
 
                 validate_smtp_config(&config)?;
 
-                let config_json = serde_json::to_string(&config).map_err(|e| {
-                    error!(error = %e, "failed to serialize SMTP config");
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "serialization_error",
-                        "Failed to serialize SMTP config",
-                    )
-                })?;
+                let config_json = serde_json::to_string(&config).map_err(log_api_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "serialization_error",
+                    "Failed to serialize SMTP config",
+                ))?;
                 Some(
-                    crypto::encrypt(&config_json, &state.encryption_key).map_err(|e| {
-                        error!(error = %e, "failed to encrypt SMTP config");
-                        api_err(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "encryption_error",
-                            "Failed to encrypt SMTP config",
-                        )
-                    })?,
+                    crypto::encrypt(&config_json, &state.encryption_key).map_err(log_api_err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "encryption_error",
+                        "Failed to encrypt SMTP config",
+                    ))?,
                 )
             } else {
                 existing.get::<Option<String>, _>("encrypted_config")
@@ -962,14 +898,7 @@ pub async fn update_notification_channel(
     .bind(&slack_channel_id)
     .execute(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to update notification channel");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to update notification channel",
-        )
-    })?;
+    .map_err(map_store_error("Failed to update notification channel"))?;
 
     let _ = write_audit_log(
         pool,
@@ -988,14 +917,7 @@ pub async fn update_notification_channel(
         .bind(&id)
         .fetch_one(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to reload notification channel");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to reload notification channel",
-            )
-        })?;
+        .map_err(map_store_error("Failed to reload notification channel"))?;
 
     Ok(Json(NotificationChannelResponse {
         channel: row_to_channel_detail(&row, &state.encryption_key),
@@ -1016,14 +938,7 @@ pub async fn delete_notification_channel(
         .bind(&id)
         .execute(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to delete notification channel");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to delete notification channel",
-            )
-        })?;
+        .map_err(map_store_error("Failed to delete notification channel"))?;
 
     if result.rows_affected() == 0 {
         return Err(api_err(
@@ -1062,14 +977,7 @@ pub async fn test_notification_channel(
         .bind(&id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to fetch notification channel");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch notification channel",
-            )
-        })?
+        .map_err(map_store_error("Failed to fetch notification channel"))?
         .ok_or_else(|| {
             api_err(
                 StatusCode::NOT_FOUND,
@@ -1090,14 +998,11 @@ pub async fn test_notification_channel(
                 .as_deref()
                 .map(|ec| crypto::decrypt(ec, &state.encryption_key))
                 .transpose()
-                .map_err(|e| {
-                    error!(error = %e, "failed to decrypt SMTP config");
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "decryption_error",
-                        "Failed to decrypt SMTP config",
-                    )
-                })?
+                .map_err(log_api_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "decryption_error",
+                    "Failed to decrypt SMTP config",
+                ))?
                 .ok_or_else(|| {
                     api_err(
                         StatusCode::BAD_REQUEST,
@@ -1106,14 +1011,12 @@ pub async fn test_notification_channel(
                     )
                 })?;
 
-            let smtp_config: SmtpConfig = serde_json::from_str(&config_json).map_err(|e| {
-                error!(error = %e, "failed to deserialize SMTP config");
-                api_err(
+            let smtp_config: SmtpConfig =
+                serde_json::from_str(&config_json).map_err(log_api_err(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "deserialization_error",
                     "Failed to parse SMTP config",
-                )
-            })?;
+                ))?;
 
             crate::notification_dispatch::send_test_email(&smtp_config).await
         }
@@ -1125,14 +1028,11 @@ pub async fn test_notification_channel(
                 .as_deref()
                 .map(|eu| crypto::decrypt(eu, &state.encryption_key))
                 .transpose()
-                .map_err(|e| {
-                    error!(error = %e, "failed to decrypt notification channel URL");
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "decryption_error",
-                        "Failed to decrypt channel URL",
-                    )
-                })?
+                .map_err(log_api_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "decryption_error",
+                    "Failed to decrypt channel URL",
+                ))?
                 .ok_or_else(|| {
                     api_err(
                         StatusCode::BAD_REQUEST,
@@ -1145,14 +1045,11 @@ pub async fn test_notification_channel(
                 .as_deref()
                 .map(|es| crypto::decrypt(es, &state.encryption_key))
                 .transpose()
-                .map_err(|e| {
-                    error!(error = %e, "failed to decrypt notification channel secret");
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "decryption_error",
-                        "Failed to decrypt channel secret",
-                    )
-                })?;
+                .map_err(log_api_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "decryption_error",
+                    "Failed to decrypt channel secret",
+                ))?;
 
             if channel_type == NotificationChannelType::Slack {
                 let mentions = parse_slack_mentions(
@@ -1214,14 +1111,7 @@ pub async fn list_deliveries(
             .bind(&id)
             .fetch_one(pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to check notification channel existence");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to check channel",
-                )
-            })?;
+            .map_err(map_store_error("Failed to check channel"))?;
 
     if exists == 0 {
         return Err(api_err(
@@ -1237,14 +1127,7 @@ pub async fn list_deliveries(
     .bind(&id)
     .fetch_all(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to list notification deliveries");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to list deliveries",
-        )
-    })?;
+    .map_err(map_store_error("Failed to list deliveries"))?;
 
     let total = rows.len() as i64;
     let deliveries = rows.iter().map(row_to_delivery).collect();

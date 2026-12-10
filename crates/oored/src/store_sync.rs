@@ -33,7 +33,7 @@ use crate::project_rbac::{
 };
 use crate::release_store::play_service_account;
 use crate::releases::{self, NewRelease, ReleaseActor, ReleaseDeps};
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, map_store_error, now_unix};
 
 /// How often the background sync reads the stores.
 const SYNC_INTERVAL: Duration = Duration::from_secs(15 * 60);
@@ -422,14 +422,7 @@ pub async fn sync_store_releases(
         None => sqlx::query_scalar("SELECT id FROM projects")
             .fetch_all(&state.db)
             .await
-            .map_err(|error| {
-                error!(%error, "failed to list projects for store sync");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to sync store releases",
-                )
-            })?,
+            .map_err(map_store_error("Failed to sync store releases"))?,
     };
     let mut allowed = Vec::new();
     for project_id in project_ids {
@@ -456,14 +449,7 @@ pub async fn sync_store_releases(
     sync(&state, &sync_http_client(), Some(&allowed))
         .await
         .map(Json)
-        .map_err(|error| {
-            error!(%error, "store sync failed");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to sync store releases",
-            )
-        })
+        .map_err(map_store_error("Failed to sync store releases"))
 }
 
 pub fn start_store_sync(state: Arc<AppState>) {

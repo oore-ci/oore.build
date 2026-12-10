@@ -58,15 +58,13 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::api_tokens::{
     TokenLimits, create_api_token, decode_abilities, decode_project_ids, encode_list,
-    resolve_token_limits,
 };
 use crate::device_login::{admit, prune};
 use crate::extractors::AuthUser;
-use crate::rbac;
-use crate::session::{Ability, AuthSource};
+use crate::session::Ability;
 use crate::store::write_audit_log;
-use crate::token::{DEFAULT_API_TOKEN_TTL_SECS, generate_token, hash_token};
-use crate::util::{api_err, now_unix};
+use crate::token::{generate_token, hash_token};
+use crate::util::{api_err, log_api_err, now_unix};
 
 use client_metadata::{ClientCache, is_loopback_url};
 
@@ -84,8 +82,6 @@ const REQUEST_TTL_SECS: i64 = 10 * 60;
 /// How long an authorization code works. The client trades it straight
 /// after the browser comes back.
 const CODE_TTL_SECS: i64 = 2 * 60;
-/// The longest a token may last.
-const MAX_TOKEN_TTL_SECS: i64 = 366 * 86_400;
 /// Finished and expired requests are kept this long, then removed.
 const KEEP_FINISHED_SECS: i64 = 86_400;
 /// Requests that may wait for a decision at once.
@@ -580,14 +576,7 @@ fn pkce_matches(verifier: &str, challenge: &str) -> bool {
     }
     let computed = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .encode(Sha256::digest(verifier.as_bytes()));
-    constant_time_eq(computed.as_bytes(), challenge.as_bytes())
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    crate::util::constant_time_eq(computed.as_bytes(), challenge.as_bytes())
 }
 
 /// `POST /oauth/token`
@@ -946,25 +935,12 @@ async fn require_enabled(state: &AppState) -> Result<(), ApiFailure> {
 /// Only a person in a browser session may connect a client: an API token
 /// must not be able to mint more tokens through a side door.
 async fn require_person(state: &AppState, auth: &AuthUser) -> Result<(), ApiFailure> {
-    if auth.0.auth_source != AuthSource::Session || auth.0.token.is_some() {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
-            "session_required",
-            "Connect apps in the web app, signed in as yourself. API tokens cannot.",
-        ));
-    }
-    rbac::check_permission(&state.enforcer, &auth.0.role, "api_tokens", "write").await
-}
-
-fn db_error(context: &'static str) -> impl FnOnce(sqlx::Error) -> ApiFailure {
-    move |e| {
-        error!(error = %e, "{context}");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "db_error",
-            "Failed to load the connection request",
-        )
-    }
+    crate::api_tokens::require_browser_token_manager(
+        state,
+        auth,
+        "Connect apps in the web app, signed in as yourself. API tokens cannot.",
+    )
+    .await
 }
 
 const SELECT_REQUEST: &str = "SELECT id, client_id, client_name, client_uri, logo_uri, \
@@ -976,7 +952,11 @@ async fn load(state: &AppState, request: &str) -> Result<SqliteRow, ApiFailure> 
         .bind(hash_token(request.trim()))
         .fetch_optional(&state.db)
         .await
-        .map_err(db_error("failed to load MCP sign-in request"))?
+        .map_err(log_api_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "db_error",
+            "Failed to load the connection request",
+        ))?
         .ok_or_else(|| {
             api_err(
                 StatusCode::NOT_FOUND,
@@ -1071,40 +1051,19 @@ pub async fn approve(
     let row = load(&state, &request).await?;
     require_pending(&row, now)?;
 
-    // Never more than the approver's own role holds.
-    let grantable = Ability::implied_by_role(&auth.0.role);
-    if let Some(extra) = req
-        .abilities
-        .iter()
-        .flatten()
-        .find(|ability| !grantable.contains(ability))
-    {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
-            "ability_escalation",
-            format!(
-                "Your role cannot give the '{}' ability, because it does not hold it",
-                extra.as_str()
-            ),
-        ));
-    }
-    let limits = resolve_token_limits(
+    let grant = crate::api_tokens::validate_delegated_token_grant(
         &state.db,
         &auth.0,
         req.abilities.as_deref(),
         req.project_ids.as_deref(),
         req.approval_abilities.as_deref(),
+        req.expires_at,
+        now,
     )
     .await?;
-    let abilities = limits.abilities.clone().unwrap_or_default();
-    let expires_at = req.expires_at.unwrap_or(now + DEFAULT_API_TOKEN_TTL_SECS);
-    if expires_at <= now || expires_at > now + MAX_TOKEN_TTL_SECS {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_expiry",
-            "Token expiry must be in the future and within a year",
-        ));
-    }
+    let limits = grant.limits;
+    let abilities = grant.abilities;
+    let expires_at = grant.expires_at;
 
     let id: String = row.get("id");
     let code = generate_token();
@@ -1129,7 +1088,11 @@ pub async fn approve(
     )
     .execute(&state.db)
     .await
-    .map_err(db_error("failed to approve MCP sign-in request"))?;
+    .map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "db_error",
+        "Failed to load the connection request",
+    ))?;
     if updated.rows_affected() != 1 {
         return Err(api_err(
             StatusCode::CONFLICT,
@@ -1202,7 +1165,11 @@ pub async fn deny(
     .bind(&id)
     .execute(&state.db)
     .await
-    .map_err(db_error("failed to deny MCP sign-in request"))?;
+    .map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "db_error",
+        "Failed to load the connection request",
+    ))?;
     if updated.rows_affected() != 1 {
         return Err(api_err(
             StatusCode::CONFLICT,

@@ -42,11 +42,11 @@ pub(crate) fn with_test_file_reporter(command: &str, report_path: &Path) -> Stri
         return command.to_string();
     }
     let reporter = format!("--file-reporter=json:{}", report_path.display());
-    format!("{} {}", command.trim_end(), shell_quote(&reporter))
-}
-
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', r"'\''"))
+    format!(
+        "{} {}",
+        command.trim_end(),
+        crate::tart::shell_quote(&reporter)
+    )
 }
 
 /// Parse and remove every report in `dir`. Returns `None` when the step

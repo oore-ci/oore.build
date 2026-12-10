@@ -19,7 +19,7 @@ use oore_contract::{
     UpdateTrustedProxySettingsRequest, WarpgateTicketSource,
 };
 use sqlx::Row;
-use tracing::{error, info};
+use tracing::info;
 
 use crate::AppState;
 use crate::crypto;
@@ -27,20 +27,9 @@ use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
 use crate::storage;
 use crate::store::write_audit_log;
-use crate::util::{api_err, now_unix};
+use crate::util::{api_err, constant_time_eq, log_api_err, map_store_error, now_unix, trim_opt};
 
 type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
-
-fn trim_opt(value: Option<String>) -> Option<String> {
-    value.and_then(|v| {
-        let trimmed = v.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        }
-    })
-}
 
 fn warpgate_ticket_from_env() -> anyhow::Result<Option<String>> {
     let ticket = std::env::var(WARPGATE_TICKET_ENV)
@@ -553,16 +542,6 @@ fn trusted_proxy_settings_response(
     }
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter()
-        .zip(b.iter())
-        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
-        == 0
-}
-
 pub fn is_trusted_proxy_peer(peer_ip: IpAddr, settings: &EffectiveTrustedProxySettings) -> bool {
     peer_ip.is_loopback()
         || settings
@@ -584,14 +563,12 @@ pub fn verify_trusted_proxy_shared_secret(
         ));
     };
 
-    let expected = crypto::decrypt(encrypted_shared_secret, encryption_key).map_err(|e| {
-        error!(error = %e, "failed to decrypt trusted proxy shared secret");
-        api_err(
+    let expected =
+        crypto::decrypt(encrypted_shared_secret, encryption_key).map_err(log_api_err(
             StatusCode::INTERNAL_SERVER_ERROR,
             "decryption_error",
             "Failed to verify trusted proxy shared secret",
-        )
-    })?;
+        ))?;
 
     let provided = headers
         .get(TRUSTED_PROXY_SHARED_SECRET_HEADER)
@@ -690,28 +667,19 @@ async fn evaluate_external_access_preflight(
 ) -> Result<ExternalAccessPreflightResponse, (StatusCode, Json<ApiError>)> {
     let setup_state = {
         let store = state.store.lock().await;
-        let sf = store.load().await.map_err(|e| {
-            error!(error = %e, "failed to load setup state for external access preflight");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load setup state",
-            )
-        })?;
+        let sf = store
+            .load()
+            .await
+            .map_err(map_store_error("Failed to load setup state"))?;
         sf.setup_state
     };
 
     let remote_auth_mode = if let Some(mode) = remote_auth_mode_override {
         mode
     } else {
-        load_remote_auth_mode(&state.db).await.map_err(|e| {
-            error!(error = %e, "failed to load remote auth mode for external access preflight");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load External Access auth mode",
-            )
-        })?
+        load_remote_auth_mode(&state.db)
+            .await
+            .map_err(map_store_error("Failed to load External Access auth mode"))?
     };
 
     let mut checks = Vec::new();
@@ -751,14 +719,7 @@ async fn evaluate_external_access_preflight(
         RemoteAuthMode::TrustedProxy => {
             let proxy_settings = load_effective_trusted_proxy_settings(&state.db)
                 .await
-                .map_err(|e| {
-                    error!(error = %e, "failed to load trusted proxy settings for preflight");
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "store_error",
-                        "Failed to load trusted proxy settings",
-                    )
-                })?;
+                .map_err(map_store_error("Failed to load trusted proxy settings"))?;
 
             let configured = proxy_settings.configured
                 && proxy_settings.has_shared_secret
@@ -911,14 +872,7 @@ pub async fn get_artifact_storage_settings(
 
     let cfg = storage::load_effective_config(&pool, &state.encryption_key)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load artifact storage settings");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load artifact storage settings",
-            )
-        })?;
+        .map_err(map_store_error("Failed to load artifact storage settings"))?;
 
     Ok(Json(ArtifactStorageSettingsResponse {
         settings: cfg.to_public_settings(),
@@ -949,14 +903,7 @@ pub async fn update_artifact_storage_settings(
     )
     .fetch_optional(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to load existing artifact storage row");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to update artifact storage settings",
-        )
-    })?;
+    .map_err(map_store_error("Failed to update artifact storage settings"))?;
 
     let existing_access_encrypted = existing
         .as_ref()
@@ -1011,27 +958,25 @@ pub async fn update_artifact_storage_settings(
             }
 
             let access_encrypted = if let Some(value) = access_key_id {
-                Some(crypto::encrypt(&value, &state.encryption_key).map_err(|e| {
-                    error!(error = %e, "failed to encrypt access key");
-                    api_err(
+                Some(
+                    crypto::encrypt(&value, &state.encryption_key).map_err(log_api_err(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "encryption_error",
                         "Failed to encrypt access key",
-                    )
-                })?)
+                    ))?,
+                )
             } else {
                 existing_access_encrypted
             };
 
             let secret_encrypted = if let Some(value) = secret_access_key {
-                Some(crypto::encrypt(&value, &state.encryption_key).map_err(|e| {
-                    error!(error = %e, "failed to encrypt secret key");
-                    api_err(
+                Some(
+                    crypto::encrypt(&value, &state.encryption_key).map_err(log_api_err(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "encryption_error",
                         "Failed to encrypt secret key",
-                    )
-                })?)
+                    ))?,
+                )
             } else {
                 existing_secret_encrypted
             };
@@ -1087,14 +1032,9 @@ pub async fn update_artifact_storage_settings(
     .bind(now)
     .execute(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to persist artifact storage settings");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to update artifact storage settings",
-        )
-    })?;
+    .map_err(map_store_error(
+        "Failed to update artifact storage settings",
+    ))?;
 
     let details = serde_json::json!({
         "provider": provider.to_string(),
@@ -1121,14 +1061,9 @@ pub async fn update_artifact_storage_settings(
 
     let cfg = storage::load_effective_config(&pool, &state.encryption_key)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to reload artifact storage settings after update");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to update artifact storage settings",
-            )
-        })?;
+        .map_err(map_store_error(
+            "Failed to update artifact storage settings",
+        ))?;
 
     info!(provider = %provider, user_id = %auth.0.user_id, "artifact storage settings updated");
 
@@ -1151,14 +1086,7 @@ pub async fn get_instance_preferences(
     )
     .fetch_optional(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to load instance preferences");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load instance preferences",
-        )
-    })?;
+    .map_err(map_store_error("Failed to load instance preferences"))?;
 
     if let Some(row) = row {
         let runtime_mode = row
@@ -1209,14 +1137,9 @@ pub async fn get_external_access_network_settings(
 
     let settings = load_effective_external_access_network_settings(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load external access network settings");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load External Access network settings",
-            )
-        })?;
+        .map_err(map_store_error(
+            "Failed to load External Access network settings",
+        ))?;
 
     Ok(Json(network_settings_response(settings)))
 }
@@ -1231,14 +1154,7 @@ pub async fn get_external_access_trusted_proxy_settings(
 
     let settings = load_effective_trusted_proxy_settings(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to load trusted proxy settings");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load trusted proxy settings",
-            )
-        })?;
+        .map_err(map_store_error("Failed to load trusted proxy settings"))?;
 
     Ok(Json(trusted_proxy_settings_response(settings)))
 }
@@ -1262,14 +1178,9 @@ pub async fn update_external_access_trusted_proxy_settings(
 
     let pool = state.db.clone();
 
-    let runtime_mode = load_runtime_mode(&pool).await.map_err(|e| {
-        error!(error = %e, "failed to load runtime mode for trusted proxy update");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to determine runtime mode",
-        )
-    })?;
+    let runtime_mode = load_runtime_mode(&pool)
+        .await
+        .map_err(map_store_error("Failed to determine runtime mode"))?;
     let effective_ip = crate::effective_client_ip(peer_addr, &headers);
     if runtime_mode == RuntimeMode::Local && !effective_ip.is_loopback() {
         return Err(api_err(
@@ -1283,14 +1194,7 @@ pub async fn update_external_access_trusted_proxy_settings(
         sqlx::query("SELECT encrypted_shared_secret, encrypted_warpgate_ticket FROM trusted_proxy_settings WHERE id = 1")
             .fetch_optional(&pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to read existing trusted proxy settings");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to load existing trusted proxy settings",
-                )
-            })?;
+            .map_err(map_store_error("Failed to load existing trusted proxy settings"))?;
 
     let user_email_header = req
         .user_email_header
@@ -1299,14 +1203,8 @@ pub async fn update_external_access_trusted_proxy_settings(
         .unwrap_or_else(|| DEFAULT_TRUSTED_PROXY_EMAIL_HEADER.to_string());
 
     let trusted_proxy_cidrs = normalize_requested_trusted_proxy_cidrs(req.trusted_proxy_cidrs)?;
-    let trusted_proxy_cidrs_json = serde_json::to_string(&trusted_proxy_cidrs).map_err(|e| {
-        error!(error = %e, "failed to serialize trusted proxy CIDRs");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to persist trusted proxy CIDRs",
-        )
-    })?;
+    let trusted_proxy_cidrs_json = serde_json::to_string(&trusted_proxy_cidrs)
+        .map_err(map_store_error("Failed to persist trusted proxy CIDRs"))?;
 
     let encrypted_shared_secret = match req.shared_secret {
         Some(value) => {
@@ -1322,14 +1220,11 @@ pub async fn update_external_access_trusted_proxy_settings(
                     ));
                 }
                 Some(
-                    crypto::encrypt(trimmed, &state.encryption_key).map_err(|e| {
-                        error!(error = %e, "failed to encrypt trusted proxy shared secret");
-                        api_err(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "encryption_error",
-                            "Failed to persist trusted proxy shared secret",
-                        )
-                    })?,
+                    crypto::encrypt(trimmed, &state.encryption_key).map_err(log_api_err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "encryption_error",
+                        "Failed to persist trusted proxy shared secret",
+                    ))?,
                 )
             }
         }
@@ -1341,14 +1236,10 @@ pub async fn update_external_access_trusted_proxy_settings(
     };
 
     if runtime_mode == RuntimeMode::Remote
-        && load_remote_auth_mode(&pool).await.map_err(|e| {
-            error!(error = %e, "failed to load remote auth mode for trusted proxy update");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to determine remote auth mode",
-            )
-        })? == RemoteAuthMode::TrustedProxy
+        && load_remote_auth_mode(&pool)
+            .await
+            .map_err(map_store_error("Failed to determine remote auth mode"))?
+            == RemoteAuthMode::TrustedProxy
         && encrypted_shared_secret.is_none()
     {
         return Err(api_err(
@@ -1374,14 +1265,11 @@ pub async fn update_external_access_trusted_proxy_settings(
                     ));
                 }
                 Some(
-                    crypto::encrypt(trimmed, &state.encryption_key).map_err(|e| {
-                        error!(error = %e, "failed to encrypt Warpgate install ticket");
-                        api_err(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "encryption_error",
-                            "Failed to persist Warpgate install ticket",
-                        )
-                    })?,
+                    crypto::encrypt(trimmed, &state.encryption_key).map_err(log_api_err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "encryption_error",
+                        "Failed to persist Warpgate install ticket",
+                    ))?,
                 )
             }
         }
@@ -1412,14 +1300,7 @@ pub async fn update_external_access_trusted_proxy_settings(
     .bind(now)
     .execute(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to persist trusted proxy settings");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to update trusted proxy settings",
-        )
-    })?;
+    .map_err(map_store_error("Failed to update trusted proxy settings"))?;
 
     let details = serde_json::json!({
         "user_email_header": user_email_header,
@@ -1442,14 +1323,9 @@ pub async fn update_external_access_trusted_proxy_settings(
 
     let settings = load_effective_trusted_proxy_settings(&pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, "failed to reload trusted proxy settings");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load updated trusted proxy settings",
-            )
-        })?;
+        .map_err(map_store_error(
+            "Failed to load updated trusted proxy settings",
+        ))?;
     state.recovery_capabilities.clear().await;
 
     Ok(Json(trusted_proxy_settings_response(settings)))
@@ -1474,14 +1350,9 @@ pub async fn update_external_access_network_settings(
 
     let pool = state.db.clone();
 
-    let runtime_mode = load_runtime_mode(&pool).await.map_err(|e| {
-        error!(error = %e, "failed to load runtime mode for external access network update");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to determine runtime mode",
-        )
-    })?;
+    let runtime_mode = load_runtime_mode(&pool)
+        .await
+        .map_err(map_store_error("Failed to determine runtime mode"))?;
     let effective_ip = crate::effective_client_ip(peer_addr, &headers);
     if runtime_mode == RuntimeMode::Local && !effective_ip.is_loopback() {
         return Err(api_err(
@@ -1553,14 +1424,8 @@ pub async fn update_external_access_network_settings(
     }
 
     let now = now_unix();
-    let allowed_origins_json = serde_json::to_string(&allowed_origins).map_err(|e| {
-        error!(error = %e, "failed to serialize allowed origins");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to serialize allowed origins",
-        )
-    })?;
+    let allowed_origins_json = serde_json::to_string(&allowed_origins)
+        .map_err(map_store_error("Failed to serialize allowed origins"))?;
 
     sqlx::query(
         "INSERT INTO external_access_network_settings (id, public_url, artifact_delivery_url, allowed_origins_json, updated_by, created_at, updated_at)
@@ -1579,14 +1444,7 @@ pub async fn update_external_access_network_settings(
     .bind(now)
     .execute(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to persist external access network settings");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to update External Access network settings",
-        )
-    })?;
+    .map_err(map_store_error("Failed to update External Access network settings"))?;
 
     {
         let mut runtime_public_url = state.public_url.write().await;
@@ -1666,14 +1524,10 @@ pub async fn get_external_access_oidc(
 
     let sf = {
         let store = state.store.lock().await;
-        store.load().await.map_err(|e| {
-            error!(error = %e, "failed to load setup state for External Access OIDC read");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load setup state",
-            )
-        })?
+        store
+            .load()
+            .await
+            .map_err(map_store_error("Failed to load setup state"))?
     };
 
     if sf.setup_state != SetupState::Ready {
@@ -1737,14 +1591,11 @@ pub async fn test_oidc_connection(
 
     let discovered = crate::oidc::discover_provider(issuer_url)
         .await
-        .map_err(|e| {
-            error!(error = %e, "OIDC test-connection discovery failed");
-            api_err(
-                StatusCode::BAD_REQUEST,
-                "oidc_discovery_failed",
-                "Failed to discover OIDC provider",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::BAD_REQUEST,
+            "oidc_discovery_failed",
+            "Failed to discover OIDC provider",
+        ))?;
 
     Ok(Json(TestOidcConnectionResponse {
         success: true,
@@ -1821,14 +1672,11 @@ pub async fn configure_external_access_oidc(
 
     let provider = crate::oidc::discover_provider(issuer_url)
         .await
-        .map_err(|e| {
-            error!(error = %e, "external access OIDC discovery failed");
-            api_err(
-                StatusCode::BAD_REQUEST,
-                "oidc_discovery_failed",
-                "Failed to discover OIDC provider",
-            )
-        })?;
+        .map_err(log_api_err(
+            StatusCode::BAD_REQUEST,
+            "oidc_discovery_failed",
+            "Failed to discover OIDC provider",
+        ))?;
     let discovered = OidcConfigFromDiscovery {
         issuer: provider.issuer,
         authorization_endpoint: provider.authorization_endpoint,
@@ -1842,14 +1690,10 @@ pub async fn configure_external_access_oidc(
     let has_client_secret;
     {
         let store = state.store.lock().await;
-        let mut sf = store.load().await.map_err(|e| {
-            error!(error = %e, "failed to load setup state for External Access OIDC update");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load setup state",
-            )
-        })?;
+        let mut sf = store
+            .load()
+            .await
+            .map_err(map_store_error("Failed to load setup state"))?;
 
         if sf.setup_state != SetupState::Ready {
             return Err(api_err(
@@ -1872,14 +1716,12 @@ pub async fn configure_external_access_oidc(
 
         // Update secret: if provided, encrypt and store; if omitted, preserve existing
         if let Some(secret) = client_secret {
-            let encrypted = crypto::encrypt(&secret, &state.encryption_key).map_err(|e| {
-                error!(error = %e, "failed to encrypt External Access OIDC client secret");
-                api_err(
+            let encrypted =
+                crypto::encrypt(&secret, &state.encryption_key).map_err(log_api_err(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "encryption_error",
                     "Failed to encrypt OIDC client secret",
-                )
-            })?;
+                ))?;
             sf.oidc_secret = Some(OidcSecretRecord {
                 encrypted_client_secret: encrypted,
                 stored_at: now,
@@ -1902,14 +1744,10 @@ pub async fn configure_external_access_oidc(
 
         sf.updated_at = now;
 
-        store.save(&sf).await.map_err(|e| {
-            error!(error = %e, "failed to persist External Access OIDC configuration");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to update OIDC configuration",
-            )
-        })?;
+        store
+            .save(&sf)
+            .await
+            .map_err(map_store_error("Failed to update OIDC configuration"))?;
     }
 
     // Clear pending OIDC auth entries — any in-flight auth flows are now invalid
@@ -1960,31 +1798,15 @@ pub async fn update_instance_preferences(
         ));
     }
 
-    let existing_mode = load_runtime_mode(&pool).await.map_err(|e| {
-        error!(error = %e, "failed to load existing runtime mode");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to update instance preferences",
-        )
-    })?;
-    let existing_remote_auth_mode = load_remote_auth_mode(&pool).await.map_err(|e| {
-        error!(error = %e, "failed to load existing remote auth mode");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to update instance preferences",
-        )
-    })?;
-    let existing_direct_macos_runner_paused =
-        load_direct_macos_runner_paused(&pool).await.map_err(|e| {
-            error!(error = %e, "failed to load existing direct runner policy");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to update instance preferences",
-            )
-        })?;
+    let existing_mode = load_runtime_mode(&pool)
+        .await
+        .map_err(map_store_error("Failed to update instance preferences"))?;
+    let existing_remote_auth_mode = load_remote_auth_mode(&pool)
+        .await
+        .map_err(map_store_error("Failed to update instance preferences"))?;
+    let existing_direct_macos_runner_paused = load_direct_macos_runner_paused(&pool)
+        .await
+        .map_err(map_store_error("Failed to update instance preferences"))?;
 
     let runtime_mode = req.runtime_mode.unwrap_or(existing_mode);
     let remote_auth_mode = req.remote_auth_mode.unwrap_or(existing_remote_auth_mode);
@@ -2000,14 +1822,9 @@ pub async fn update_instance_preferences(
         direct_macos_runner_paused != existing_direct_macos_runner_paused;
     let auth_policy_changed = runtime_mode_changed || remote_auth_mode_changed;
 
-    let existing_mcp_enabled = load_mcp_enabled(&pool).await.map_err(|e| {
-        error!(error = %e, "failed to load the MCP setting");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to update instance preferences",
-        )
-    })?;
+    let existing_mcp_enabled = load_mcp_enabled(&pool)
+        .await
+        .map_err(map_store_error("Failed to update instance preferences"))?;
     let mcp_enabled_changed = req
         .mcp_enabled
         .is_some_and(|enabled| enabled != existing_mcp_enabled);
@@ -2110,14 +1927,7 @@ pub async fn update_instance_preferences(
     .bind(existing_direct_macos_runner_paused)
     .execute(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, "failed to persist instance preferences");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to update instance preferences",
-        )
-    })?;
+    .map_err(map_store_error("Failed to update instance preferences"))?;
     if persistence_result.rows_affected() != 1 {
         return Err(api_err(
             StatusCode::CONFLICT,
@@ -2131,14 +1941,7 @@ pub async fn update_instance_preferences(
             .bind(enabled)
             .execute(&pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, "failed to persist the MCP setting");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to update instance preferences",
-                )
-            })?;
+            .map_err(map_store_error("Failed to update instance preferences"))?;
         let details = serde_json::json!({ "mcp_enabled": enabled }).to_string();
         let _ = write_audit_log(
             &pool,
@@ -2154,40 +1957,21 @@ pub async fn update_instance_preferences(
         )
         .await;
     }
-    let persisted_mcp_enabled = load_mcp_enabled(&pool).await.map_err(|e| {
-        error!(error = %e, "failed to reload the MCP setting");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load updated instance preferences",
-        )
-    })?;
+    let persisted_mcp_enabled = load_mcp_enabled(&pool).await.map_err(map_store_error(
+        "Failed to load updated instance preferences",
+    ))?;
 
-    let persisted_runtime_mode = load_runtime_mode(&pool).await.map_err(|e| {
-        error!(error = %e, "failed to reload persisted runtime mode");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
+    let persisted_runtime_mode = load_runtime_mode(&pool).await.map_err(map_store_error(
+        "Failed to load updated instance preferences",
+    ))?;
+    let persisted_remote_auth_mode = load_remote_auth_mode(&pool).await.map_err(
+        map_store_error("Failed to load updated instance preferences"),
+    )?;
+    let persisted_direct_macos_runner_paused = load_direct_macos_runner_paused(&pool)
+        .await
+        .map_err(map_store_error(
             "Failed to load updated instance preferences",
-        )
-    })?;
-    let persisted_remote_auth_mode = load_remote_auth_mode(&pool).await.map_err(|e| {
-        error!(error = %e, "failed to reload persisted remote auth mode");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load updated instance preferences",
-        )
-    })?;
-    let persisted_direct_macos_runner_paused =
-        load_direct_macos_runner_paused(&pool).await.map_err(|e| {
-            error!(error = %e, "failed to reload persisted direct runner pause");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load updated instance preferences",
-            )
-        })?;
+        ))?;
 
     let mut details_value = serde_json::json!({
         "key_storage_mode": KeyStorageMode::File.to_string(),
@@ -2230,14 +2014,15 @@ pub async fn update_instance_preferences(
 
     if auth_policy_changed {
         state.recovery_capabilities.clear().await;
-        let revoked_sessions = state.sessions.revoke_all_sessions().await.map_err(|e| {
-            error!(error = %e, "failed to revoke sessions after auth policy change");
-            api_err(
+        let revoked_sessions = state
+            .sessions
+            .revoke_all_sessions()
+            .await
+            .map_err(log_api_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "session_error",
                 "Failed to revoke sessions after auth policy change",
-            )
-        })?;
+            ))?;
 
         let change_details = serde_json::json!({
             "from_mode": existing_mode.to_string(),
