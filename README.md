@@ -5,8 +5,6 @@
   </picture>
 </p>
 
-<h1 align="center">Oore</h1>
-
 <p align="center">Self-hosted, Flutter-first mobile CI and internal app distribution platform.</p>
 
 <p align="center">
