@@ -3,14 +3,7 @@
 import { listBuildsOptions } from '@oore/client/solid-query'
 import type { Build } from '@oore/client/models'
 import { useQuery } from '@tanstack/solid-query'
-import {
-  createMemo,
-  createSignal,
-  createStore,
-  Loading,
-  Show,
-  snapshot,
-} from 'solid-js'
+import { createMemo, createSignal, createStore, Show, snapshot } from 'solid-js'
 import { buildState } from '../data/builds'
 import { scoped } from '../data/cache'
 import { client } from '../data/client'
@@ -79,29 +72,27 @@ function Rows() {
         <Row state="ok" title="Succeeded" meta="3m 07s" />
         <Row state="skip" title="Skipped" meta="Publish to Play" />
       </Section>
-      <Loading>
-        <Show when={builds.data?.builds.length}>
-          <Section
-            title="Table"
-            count={builds.data?.total}
-            aside="Latest builds of this Oore"
-          >
-            <Table
-              label="Latest builds"
-              columns={buildColumns}
-              items={builds.data?.builds ?? []}
-              id={(build) => build.id}
-              state={(build) => buildState(build.status)}
-              menu={(build) => [
-                {
-                  title: 'Copy build id',
-                  onAct: () => overlays.notify(`${build.id} copied`),
-                },
-              ]}
-            />
-          </Section>
-        </Show>
-      </Loading>
+      <Show when={builds.data?.builds.length}>
+        <Section
+          title="Table"
+          count={builds.data?.total}
+          aside="Latest builds of this Oore"
+        >
+          <Table
+            label="Latest builds"
+            columns={buildColumns}
+            items={builds.data?.builds ?? []}
+            id={(build) => build.id}
+            state={(build) => buildState(build.status)}
+            menu={(build) => [
+              {
+                title: 'Copy build id',
+                onAct: () => overlays.notify(`${build.id} copied`),
+              },
+            ]}
+          />
+        </Section>
+      </Show>
       <Section title="Values">
         <Row title="Mono" meta="Identifiers, paths, versions">
           <Mono>3f9c2ab</Mono>

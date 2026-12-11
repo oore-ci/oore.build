@@ -1,5 +1,5 @@
 import { demoApi } from './api'
-import { HttpResponse, delay } from 'msw'
+import { HttpResponse } from 'msw'
 import type {
   AuditLogCategory,
   AuditLogEntry,
@@ -7,7 +7,7 @@ import type {
 } from '@oore/client/models'
 import { demoState } from '../state'
 import { auditDetailTexts } from '../rules'
-import { nowEpoch, paginate } from './helpers'
+import { demoDelay, nowEpoch, paginate } from './helpers'
 
 const DAY = 86_400
 
@@ -153,7 +153,7 @@ function matchesSearch(entry: AuditLogEntry, query: string) {
 
 export const auditLogHandlers = [
   demoApi.listAuditLogs(async ({ request }) => {
-    await delay(200)
+    await demoDelay(200)
     const params = new URL(request.url).searchParams
     const actorId = params.get('actor_id')
     const tokenId = params.get('token_id')
@@ -190,7 +190,7 @@ export const auditLogHandlers = [
   }),
 
   demoApi.getAuditLogActivity(async ({ request }) => {
-    await delay(150)
+    await demoDelay(150)
     const params = new URL(request.url).searchParams
     const span = Math.min(Number(params.get('days')) || 14, 90)
     const offset = (Number(params.get('utc_offset_minutes')) || 0) * 60

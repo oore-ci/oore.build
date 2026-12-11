@@ -45,6 +45,7 @@ import {
   type Column,
   type MenuItem,
 } from '../kit'
+import { useTabParam } from './screen-helpers'
 
 const apps: [
   Column<ProjectBuildInsights>,
@@ -228,7 +229,6 @@ function Stores(props: { vitals: StoreVitalsResponse }) {
 }
 
 const TABS = ['builds', 'trends', 'stores'] as const
-type TabId = (typeof TABS)[number]
 
 export default function Insights() {
   const [search, setSearch] = useSearchParams()
@@ -236,7 +236,7 @@ export default function Insights() {
     Array.isArray(value) ? value[0] : value
   const days = (): Period =>
     PERIODS.find((period) => String(period) === one(search.days)) ?? 7
-  const tab = (): TabId => TABS.find((id) => id === one(search.tab)) ?? 'builds'
+  const [tab, setTab] = useTabParam(TABS, 'builds')
 
   const insights = useQuery(() =>
     scoped(
@@ -276,9 +276,7 @@ export default function Insights() {
       <Tabs
         label="Insights"
         value={tab()}
-        onChange={(next) =>
-          setSearch({ tab: next === 'builds' ? undefined : next })
-        }
+        onChange={setTab}
         tabs={[
           {
             id: 'builds',

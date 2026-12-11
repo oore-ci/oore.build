@@ -32,7 +32,6 @@ import { session } from '../data/session'
 import { identityLine, usedBy } from '../data/signing'
 import { useSigningActions } from '../data/signing-actions'
 import { nowSeconds } from '../data/time'
-import { refusal } from '../data/refusal'
 import {
   Bad,
   Button,
@@ -44,6 +43,7 @@ import {
   useOverlays,
   type MenuItem,
 } from '../kit'
+import { useActionRunner, useSheetDraft } from './screen-helpers'
 import { Secrets } from './secrets'
 import { SigningSheet } from './signing-sheet'
 
@@ -100,6 +100,7 @@ function StoreRow(props: {
 
 function Stores(props: { project: Project; actions: Actions }) {
   const overlays = useOverlays()
+  const runner = useActionRunner()
   const path = () => ({ project_id: props.project.id })
   const asked = useQuery(() =>
     spared(scoped(getProjectStoresOptions({ client: client(), path: path() }))),
@@ -137,17 +138,15 @@ function Stores(props: { project: Project; actions: Actions }) {
       overlays.notify(`${users.join(', ')} still signs with ${identity.name}`)
       return
     }
-    const yes = await overlays.confirm({
-      title: `Delete ${identity.name}?`,
-      consequence: 'Its certificate or keystore is removed from Oore.',
-      verb: 'Delete',
-    })
-    if (!yes) return
-    try {
-      await signing.remove.mutate(identity.id)
-    } catch {
-      overlays.notify(`Could not delete ${identity.name}`)
-    }
+    await runner.confirmAndRun(
+      {
+        title: `Delete ${identity.name}?`,
+        consequence: 'Its certificate or keystore is removed from Oore.',
+        verb: 'Delete',
+      },
+      () => signing.remove.mutate(identity.id),
+      { failed: `Could not delete ${identity.name}` },
+    )
   }
   const appStore = () => answer(asked)?.app_store ?? undefined
   const play = () => answer(asked)?.google_play ?? undefined
@@ -163,20 +162,30 @@ function Stores(props: { project: Project; actions: Actions }) {
     return names.map((name) => ({ id: name, title: name }))
   }
 
-  const [editing, setEditing] = createSignal<'appStore' | 'play'>()
-  const [keyId, setKeyId] = createSignal('')
-  const [appId, setAppId] = createSignal('')
-  const [secret, setSecret] = createSignal('')
+  const storeSheet = useSheetDraft<{
+    store: 'appStore' | 'play'
+    keyId: string
+    secret: string
+    appId: string
+  }>(props.actions.setAppStore, props.actions.setPlay)
+  const storeDraft = storeSheet.draft
 
   const open = (store: 'appStore' | 'play') => {
     if (store === 'appStore') {
-      setKeyId(appStore()?.key.id ?? keyChoices()[0]?.id ?? '')
-      setAppId(appStore()?.bundle_id ?? '')
-    } else {
-      setSecret(play()?.service_account_secret ?? secretChoices()[0]?.id ?? '')
-      setAppId(play()?.package_name ?? '')
+      storeSheet.open({
+        store,
+        keyId: appStore()?.key.id ?? keyChoices()[0]?.id ?? '',
+        secret: '',
+        appId: appStore()?.bundle_id ?? '',
+      })
+      return
     }
-    setEditing(store)
+    storeSheet.open({
+      store,
+      keyId: '',
+      secret: play()?.service_account_secret ?? secretChoices()[0]?.id ?? '',
+      appId: play()?.package_name ?? '',
+    })
   }
   /** The store is asked at once; what it says shows on the app's row. */
   const ask = async (saved: Saved) => {
@@ -187,17 +196,17 @@ function Stores(props: { project: Project; actions: Actions }) {
     return result?.ok ?? false
   }
   const save = async () => {
-    const store = editing()
-    if (!store) return
+    const draft = storeDraft()
+    if (!draft) return
     const sent: Saved =
-      store === 'appStore'
+      draft.store === 'appStore'
         ? {
-            app_store_connect_key_id: keyId(),
-            bundle_id: appId().trim() || null,
+            app_store_connect_key_id: draft.keyId,
+            bundle_id: draft.appId.trim() || null,
           }
         : {
-            service_account_secret: secret(),
-            package_name: appId().trim() || null,
+            service_account_secret: draft.secret,
+            package_name: draft.appId.trim() || null,
           }
     try {
       if ('app_store_connect_key_id' in sent) {
@@ -210,12 +219,14 @@ function Stores(props: { project: Project; actions: Actions }) {
       return
     }
     const took = await ask(sent).catch(() => undefined)
-    setEditing(undefined)
+    storeSheet.close()
     overlays.notify(
-      took === false ? `Saved. The ${STORES[store]} check failed` : 'Saved',
+      took === false
+        ? `Saved. The ${STORES[draft.store]} check failed`
+        : 'Saved',
     )
   }
-  const again = async (store: 'appStore' | 'play') => {
+  const again = (store: 'appStore' | 'play') => {
     const now = store === 'appStore' ? appStore() : play()
     if (!now) return
     const saved: Saved =
@@ -228,49 +239,35 @@ function Stores(props: { project: Project; actions: Actions }) {
             service_account_secret: now.service_account_secret,
             package_name: now.package_name ?? null,
           }
-    try {
-      const took = await ask(saved)
-      overlays.notify(
+    return runner.run(() => ask(saved), {
+      describe: (took) =>
         took
           ? `${STORES[store]} accepts the key`
           : `The ${STORES[store]} check failed`,
-      )
-    } catch (cause) {
-      overlays.notify(refusal(cause, `Could not check ${STORES[store]}`))
-    }
-  }
-  const disconnect = async (store: 'appStore' | 'play') => {
-    const name = STORES[store]
-    const yes = await overlays.confirm({
-      title: `Disconnect ${name}?`,
-      consequence: `Pipelines that publish to ${name} with it stop publishing.`,
-      verb: 'Disconnect',
+      failed: `Could not check ${STORES[store]}`,
     })
-    if (!yes) return
-    try {
-      await (store === 'appStore'
-        ? props.actions.clearAppStore.mutate()
-        : props.actions.clearPlay.mutate())
-      overlays.notify(`${name} disconnected`)
-    } catch {
-      overlays.notify(`Could not disconnect ${name}`)
-    }
+  }
+  const disconnect = (store: 'appStore' | 'play') => {
+    const name = STORES[store]
+    return runner.confirmAndRun(
+      {
+        title: `Disconnect ${name}?`,
+        consequence: `Pipelines that publish to ${name} with it stop publishing.`,
+        verb: 'Disconnect',
+      },
+      () =>
+        store === 'appStore'
+          ? props.actions.clearAppStore.mutate()
+          : props.actions.clearPlay.mutate(),
+      { done: `${name} disconnected`, failed: `Could not disconnect ${name}` },
+    )
   }
   const saving = () =>
     props.actions.setAppStore.isPending ||
     props.actions.setPlay.isPending ||
-    (editing() !== undefined &&
+    (storeSheet.isOpen() &&
       (props.actions.checkAppStore.isPending ||
         props.actions.checkPlay.isPending))
-  const refused = () => {
-    const asked =
-      editing() === 'appStore'
-        ? props.actions.setAppStore
-        : props.actions.setPlay
-    return asked.isError
-      ? refusal(asked.error, 'Could not save the connection')
-      : undefined
-  }
   const menu = (store: 'appStore' | 'play') => [
     { title: 'Check again', onAct: () => void again(store) },
     { title: 'Change', onAct: () => open(store) },
@@ -339,31 +336,36 @@ function Stores(props: { project: Project; actions: Actions }) {
         onConnect={() => open('play')}
       />
       <Sheet
-        open={editing() !== undefined}
-        title={editing() === 'appStore' ? 'App Store' : 'Google Play'}
+        open={storeSheet.isOpen()}
+        title={storeDraft()?.store === 'appStore' ? 'App Store' : 'Google Play'}
         verb="Save"
         pending={saving()}
-        error={refused()}
-        onClose={() => setEditing(undefined)}
+        error={storeSheet.error(
+          storeDraft()?.store === 'appStore'
+            ? props.actions.setAppStore
+            : props.actions.setPlay,
+          'Could not save the connection',
+        )}
+        onClose={storeSheet.close}
         onDone={() => void save()}
       >
         <Show
-          when={editing() === 'appStore'}
+          when={storeDraft()?.store === 'appStore'}
           fallback={
             <>
               <Field
                 kind="select"
                 label="Service account secret"
-                value={secret()}
+                value={storeDraft()?.secret ?? ''}
                 options={secretChoices()}
-                onChange={setSecret}
+                onChange={storeSheet.field('secret')}
               />
               <Field
                 kind="code"
                 label="Package"
-                value={appId()}
+                value={storeDraft()?.appId ?? ''}
                 placeholder="com.example.app"
-                onChange={setAppId}
+                onChange={storeSheet.field('appId')}
               />
             </>
           }
@@ -371,16 +373,16 @@ function Stores(props: { project: Project; actions: Actions }) {
           <Field
             kind="select"
             label="Key"
-            value={keyId()}
+            value={storeDraft()?.keyId ?? ''}
             options={keyChoices()}
-            onChange={setKeyId}
+            onChange={storeSheet.field('keyId')}
           />
           <Field
             kind="code"
             label="Bundle ID"
-            value={appId()}
+            value={storeDraft()?.appId ?? ''}
             placeholder="com.example.app"
-            onChange={setAppId}
+            onChange={storeSheet.field('appId')}
           />
         </Show>
       </Sheet>
@@ -389,20 +391,20 @@ function Stores(props: { project: Project; actions: Actions }) {
 }
 
 function Access(props: { project: Project; actions: Actions }) {
-  const overlays = useOverlays()
+  const runner = useActionRunner()
   const path = () => ({ project_id: props.project.id })
   const asked = useQuery(() =>
     scoped(listProjectMembersOptions({ client: client(), path: path() })),
   )
-  const [adding, setAdding] = createSignal(false)
-  const [person, setPerson] = createSignal('')
-  const [role, setRole] = createSignal<ProjectRole>('developer')
+  const memberSheet = useSheetDraft<{ person: string; role: ProjectRole }>(
+    props.actions.addMember,
+  )
   const others = useQuery(() =>
     when(
       scoped(
         listProjectMemberCandidatesOptions({ client: client(), path: path() }),
       ),
-      adding(),
+      memberSheet.isOpen(),
     ),
   )
   const members = () => answer(asked)?.members ?? []
@@ -415,11 +417,15 @@ function Access(props: { project: Project; actions: Actions }) {
       title: candidate.display_name ?? candidate.email,
     })),
   )
-  const picked = () => person() || choices()[0]?.id || ''
+  const picked = () => memberSheet.draft()?.person || choices()[0]?.id || ''
   const roles = () =>
     rolesFor(candidates().find((candidate) => candidate.id === picked())?.role)
-  const pickedRole = () =>
-    roles().find((each) => each.id === role())?.id ?? roles()[0]?.id ?? role()
+  const pickedRole = () => {
+    const chosen = memberSheet.draft()?.role ?? 'developer'
+    return (
+      roles().find((each) => each.id === chosen)?.id ?? roles()[0]?.id ?? chosen
+    )
+  }
   const name = (member: ProjectMember) =>
     member.user_display_name ?? member.user_email
 
@@ -430,36 +436,33 @@ function Access(props: { project: Project; actions: Actions }) {
         user_id: picked(),
         role: pickedRole(),
       })
-      setAdding(false)
-      setPerson('')
+      memberSheet.close()
     } catch {
       // The sheet stays open and says so.
     }
   }
-  const change = async (member: ProjectMember, next: ProjectRole) => {
-    try {
-      await props.actions.changeMember.mutate({
-        userId: member.user_id,
-        role: next,
-      })
-      overlays.notify(`${name(member)} is a ${roleTitle(next).toLowerCase()}`)
-    } catch {
-      overlays.notify(`Could not change ${name(member)}`)
-    }
-  }
-  const remove = async (member: ProjectMember) => {
-    const yes = await overlays.confirm({
-      title: `Remove ${name(member)}?`,
-      consequence: `They lose access to ${props.project.name}.`,
-      verb: 'Remove',
-    })
-    if (!yes) return
-    try {
-      await props.actions.removeMember.mutate(member.user_id)
-    } catch {
-      overlays.notify(`Could not remove ${name(member)}`)
-    }
-  }
+  const change = (member: ProjectMember, next: ProjectRole) =>
+    runner.run(
+      () =>
+        props.actions.changeMember.mutate({
+          userId: member.user_id,
+          role: next,
+        }),
+      {
+        done: `${name(member)} is a ${roleTitle(next).toLowerCase()}`,
+        failed: `Could not change ${name(member)}`,
+      },
+    )
+  const remove = (member: ProjectMember) =>
+    runner.confirmAndRun(
+      {
+        title: `Remove ${name(member)}?`,
+        consequence: `They lose access to ${props.project.name}.`,
+        verb: 'Remove',
+      },
+      () => props.actions.removeMember.mutate(member.user_id),
+      { failed: `Could not remove ${name(member)}` },
+    )
   const menu = (member: ProjectMember) => [
     ...rolesFor(member.user_role)
       .filter((each) => each.id !== member.role)
@@ -474,7 +477,10 @@ function Access(props: { project: Project; actions: Actions }) {
     <Section
       title="Access"
       count={members().length}
-      action={{ verb: 'Add person', onAct: () => setAdding(true) }}
+      action={{
+        verb: 'Add person',
+        onAct: () => memberSheet.open({ person: '', role: 'developer' }),
+      }}
     >
       <For each={members()} keyed={(member) => member.user_id}>
         {(member) => (
@@ -484,16 +490,12 @@ function Access(props: { project: Project; actions: Actions }) {
         )}
       </For>
       <Sheet
-        open={adding()}
+        open={memberSheet.isOpen()}
         title={`Add to ${props.project.name}`}
         verb="Add"
         pending={props.actions.addMember.isPending}
-        error={
-          props.actions.addMember.isError
-            ? refusal(props.actions.addMember.error, 'Could not add them')
-            : undefined
-        }
-        onClose={() => setAdding(false)}
+        error={memberSheet.error(props.actions.addMember, 'Could not add them')}
+        onClose={memberSheet.close}
         onDone={() => void add()}
       >
         <Field
@@ -501,16 +503,17 @@ function Access(props: { project: Project; actions: Actions }) {
           label="Person"
           value={picked()}
           options={choices()}
-          onChange={setPerson}
+          onChange={memberSheet.field('person')}
         />
         <Field
           kind="select"
           label="Role"
           value={pickedRole()}
           options={roles()}
-          onChange={(next) =>
-            setRole(APP_ROLES.find((each) => each.id === next)?.id ?? role())
-          }
+          onChange={(next) => {
+            const matched = APP_ROLES.find((each) => each.id === next)
+            if (matched) memberSheet.patch({ role: matched.id })
+          }}
         />
       </Sheet>
     </Section>

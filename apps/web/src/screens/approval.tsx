@@ -2,7 +2,6 @@
 // and what it answered once it ran.
 import type { ApprovalRequest } from '@oore/client/models'
 import { getApprovalRequestOptions } from '@oore/client/solid-query'
-import { useParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
 import { Show } from 'solid-js'
 import {
@@ -21,6 +20,7 @@ import { links } from '../data/links'
 import { nowSeconds } from '../data/time'
 import { Log, Page, type Act, type Fact, type MenuItem } from '../kit'
 import { useDecision } from './approval-decision'
+import { DetailRoute } from './detail-route'
 
 function ApprovalPage(props: { request: ApprovalRequest }) {
   const decision = useDecision()
@@ -101,27 +101,22 @@ function ApprovalPage(props: { request: ApprovalRequest }) {
   )
 }
 
-function Loaded(props: { approvalId: string }) {
-  const found = useQuery(() =>
-    scoped(
-      getApprovalRequestOptions({
-        client: client(),
-        path: { approval_request_id: props.approvalId },
-      }),
-    ),
-  )
-  return (
-    <Show when={found.data}>
-      {(request) => <ApprovalPage request={request()} />}
-    </Show>
-  )
-}
-
 export default function ApprovalScreen() {
-  const params = useParams()
   return (
-    <Show when={params.approvalId} keyed>
-      {(approvalId) => <Loaded approvalId={approvalId} />}
-    </Show>
+    <DetailRoute
+      param="approvalId"
+      ask={(approvalId) =>
+        useQuery(() =>
+          scoped(
+            getApprovalRequestOptions({
+              client: client(),
+              path: { approval_request_id: approvalId },
+            }),
+          ),
+        )
+      }
+    >
+      {(request) => <ApprovalPage request={request()} />}
+    </DetailRoute>
   )
 }

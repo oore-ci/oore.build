@@ -2,7 +2,7 @@
 // Fields, one verb. It slides in from the side on a desktop and rises from
 // the bottom on a phone. Sheets never stack.
 import type { JSX } from '@solidjs/web'
-import { createEffect, createSignal, lazy, Loading, Show } from 'solid-js'
+import { createMemo, lazy, Loading, Show } from 'solid-js'
 
 const SheetDrawer = lazy(() => import('./sheet-drawer'))
 
@@ -17,13 +17,7 @@ export function Sheet(props: {
   onDone: () => void
   children: JSX.Element
 }) {
-  const [wanted, setWanted] = createSignal(false)
-  createEffect(
-    () => props.open,
-    (open) => {
-      if (open) setWanted(true)
-    },
-  )
+  const wanted = createMemo((prev) => Boolean(prev) || props.open)
   return (
     <Show when={wanted()}>
       <Loading>

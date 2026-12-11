@@ -1,7 +1,8 @@
 // The sidebar's Search button. Opens with a click or with Cmd or Ctrl + K.
 // The palette itself loads on first use.
 import { Button } from '@ui-sdk/solid/button'
-import { createSignal, lazy, Loading, onSettled, Show } from 'solid-js'
+import { useShortcut, useShortcutHint } from '@ui-sdk/solid/shortcuts'
+import { createSignal, lazy, Loading, Show } from 'solid-js'
 
 const Palette = lazy(() => import('./palette'))
 
@@ -12,22 +13,17 @@ export function Search() {
     setWanted(true)
     setOpen(true)
   }
-  const mac = /Mac|iPhone|iPad/.test(navigator.userAgent)
-  onSettled(() => {
-    const onKey = (event: KeyboardEvent) => {
-      const held = mac ? event.metaKey : event.ctrlKey
-      if (event.key.toLowerCase() !== 'k' || !held) return
-      event.preventDefault()
-      show()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  })
+  useShortcut('mod+k', show, { description: 'Search' })
+  const hint = useShortcutHint('mod+k')
   return (
     <>
-      <Button class="find" onClick={show}>
+      <Button
+        class="find"
+        aria-keyshortcuts={hint.ariaKeyshortcuts()}
+        onClick={show}
+      >
         <span>Search</span>
-        <span>{mac ? '⌘K' : 'Ctrl K'}</span>
+        <span>{hint.text()}</span>
       </Button>
       <Show when={wanted()}>
         <Loading>

@@ -1,4 +1,4 @@
-import { createRouter } from '@solidjs/router'
+import { createRouter, intentPreload } from '@solidjs/router'
 import { QueryClientProvider } from '@tanstack/solid-query'
 import { lazy } from 'solid-js'
 import { cache } from '../data/cache'
@@ -8,6 +8,7 @@ import { Shell } from './shell'
 const Setup = lazy(() => import('../screens/setup'))
 
 const Router = createRouter({
+  preloadLinks: intentPreload(),
   routes: [
     { path: '/', component: lazy(() => import('../screens/home')) },
     { path: '/apps', component: lazy(() => import('../screens/apps')) },

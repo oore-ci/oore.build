@@ -3,24 +3,16 @@ import type { DeviceLoginRequestSummary } from '@oore/client/models'
 import { getDeviceLoginOptions } from '@oore/client/solid-query'
 import { useNavigate, useSearchParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
-import { createSignal, Show, untrack } from 'solid-js'
+import { createSignal, Show } from 'solid-js'
 import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
 import { useDeviceDecision } from '../data/grant-actions'
-import {
-  deviceCode,
-  grantBody,
-  isDeviceCode,
-  newGrant,
-  outcome,
-  type GrantEdit,
-} from '../data/grants'
+import { deviceCode, isDeviceCode, outcome } from '../data/grants'
 import { can } from '../data/permissions'
-import { refusal } from '../data/refusal'
 import { session } from '../data/session'
-import { nowSeconds, since } from '../data/time'
+import { since } from '../data/time'
 import { Empty, Field, Mono, Page, Row, Section, type StateName } from '../kit'
-import { GrantFields } from './grant-fields'
+import { GrantReview, grantSaid } from './grant-screen'
 
 const TITLE = 'Sign in a device'
 
@@ -87,10 +79,7 @@ function Asked(props: { code: string }) {
     ),
   )
   // Nothing while the daemon is asked; no request when it knows no such code.
-  const said = () =>
-    request.data === undefined
-      ? undefined
-      : { request: request.data ?? undefined }
+  const said = () => grantSaid(request.data)
   return (
     <Show when={said()}>
       {(answered) => (
@@ -113,74 +102,38 @@ const CRUMBS = [{ title: TITLE, href: '/device' }]
 
 function Review(props: { request: DeviceLoginRequestSummary }) {
   const decide = useDeviceDecision(() => props.request.user_code)
-  const [edit, setEdit] = createSignal<GrantEdit>(
-    untrack(() => newGrant(props.request.available_abilities)),
-  )
-  const bad: StateName = 'bad'
-  const need: StateName = 'need'
-  const send = (approve: boolean) => {
-    void decide
-      .mutate(
-        approve
-          ? {
-              body: grantBody(
-                edit(),
-                props.request.available_abilities,
-                nowSeconds(),
-              ),
-            }
-          : { deny: true },
-      )
-      .catch(() => undefined)
+  const send = (ask: Parameters<typeof decide.mutate>[0]) => {
+    void decide.mutate(ask).catch(() => undefined)
   }
   return (
-    <Page
-      title={props.request.client_name}
+    <GrantReview
       crumbs={CRUMBS}
+      clientName={props.request.client_name}
       meta="Wants to sign in as you"
-      state={
-        decide.isError
-          ? { is: bad, text: refusal(decide.error, 'Could not answer that') }
-          : { is: need, text: 'Approve only a code you started' }
+      warning="Approve only a code you started"
+      available={props.request.available_abilities}
+      decide={decide}
+      rows={
+        <>
+          <Row title="Code">
+            <Mono>{props.request.user_code}</Mono>
+          </Row>
+          <Row title="Asked from">
+            {props.request.requester_ip ?? 'Unknown address'}
+          </Row>
+          <Row title="Asked">{since(props.request.created_at)} ago</Row>
+          <Show when={props.request.requester_user_agent}>
+            {(agent) => (
+              <Row title="Client">
+                <Mono>{agent()}</Mono>
+              </Row>
+            )}
+          </Show>
+        </>
       }
-      action={{
-        verb: 'Approve',
-        pending: decide.isPending,
-        onAct: () => send(true),
-      }}
-      menu={[
-        {
-          title: 'Deny',
-          onAct: () => {
-            send(false)
-          },
-        },
-      ]}
-    >
-      <Section title="Request">
-        <Row title="Code">
-          <Mono>{props.request.user_code}</Mono>
-        </Row>
-        <Row title="Asked from">
-          {props.request.requester_ip ?? 'Unknown address'}
-        </Row>
-        <Row title="Asked">{since(props.request.created_at)} ago</Row>
-        <Show when={props.request.requester_user_agent}>
-          {(agent) => (
-            <Row title="Client">
-              <Mono>{agent()}</Mono>
-            </Row>
-          )}
-        </Show>
-      </Section>
-      <Section title="Its token">
-        <GrantFields
-          edit={edit()}
-          available={props.request.available_abilities}
-          onChange={(next) => setEdit((now) => ({ ...now, ...next }))}
-        />
-      </Section>
-    </Page>
+      onApprove={(body) => send({ body })}
+      onDeny={() => send({ deny: true })}
+    />
   )
 }
 

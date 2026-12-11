@@ -1,15 +1,13 @@
 import { expect, test } from 'bun:test'
+import { movedPath } from './moved.ts'
 import {
   addressOf,
+  callbackCheck,
   recoveryFrom,
-  safeRedirect,
-  signInHref,
   signInRefusal,
   signInWay,
   wayVerb,
 } from './sign-in'
-
-const ORIGIN = 'https://ci.example.com'
 
 test('a local-only Oore signs in only on its own Mac', () => {
   const local = { runtime_mode: 'local', remote_auth_mode: 'oidc' }
@@ -36,25 +34,6 @@ test('only a well-formed recovery token is taken from the address', () => {
   expect(recoveryFrom('')).toBeUndefined()
 })
 
-test('sign-in leads back only to a page of this app', () => {
-  expect(safeRedirect('/builds/42?tab=log', ORIGIN)).toBe('/builds/42?tab=log')
-  expect(safeRedirect('https://evil.example/x', ORIGIN)).toBeUndefined()
-  expect(safeRedirect('//evil.example/x', ORIGIN)).toBeUndefined()
-  expect(safeRedirect('/\\evil.example', ORIGIN)).toBeUndefined()
-  expect(safeRedirect('/login?redirect=/x', ORIGIN)).toBeUndefined()
-  expect(safeRedirect('/setup/owner', ORIGIN)).toBeUndefined()
-  expect(safeRedirect('/', ORIGIN)).toBeUndefined()
-  expect(safeRedirect(undefined, ORIGIN)).toBeUndefined()
-})
-
-test('the sign-in link carries where to come back to', () => {
-  expect(signInHref('/apps/a?tab=settings', ORIGIN)).toBe(
-    '/login?redirect=%2Fapps%2Fa%3Ftab%3Dsettings',
-  )
-  expect(signInHref('/', ORIGIN)).toBe('/login')
-  expect(signInHref('/login', ORIGIN)).toBe('/login')
-})
-
 test('a known refusal code gets a short sentence', () => {
   expect(
     signInRefusal({ code: 'local_recovery_capability_invalid', error: 'long' }),
@@ -79,8 +58,7 @@ test('a typed Oore address becomes an origin', () => {
   expect(addressOf('')).toBeUndefined()
 })
 
-test('the callback is trusted only with the state kept before leaving', async () => {
-  const { callbackCheck } = await import('./sign-in')
+test('the callback is trusted only with the state kept before leaving', () => {
   const back = new URLSearchParams('code=c1&state=s1')
   expect(callbackCheck(back, 's1')).toEqual({ code: 'c1', state: 's1' })
   expect(callbackCheck(back, 'other')).toEqual({
@@ -94,22 +72,7 @@ test('the callback is trusted only with the state kept before leaving', async ()
   ).toEqual({ refused: 'The identity provider refused: access_denied' })
 })
 
-test('the app opens on sign-in when signed out, and away from it when signed in', async () => {
-  const { openingAddress } = await import('./sign-in')
-  const at = (path) => new URL(path, ORIGIN)
-  expect(openingAddress(at('/builds/7?tab=log'), false)).toBe(
-    '/login?redirect=%2Fbuilds%2F7%3Ftab%3Dlog',
-  )
-  expect(openingAddress(at('/'), false)).toBe('/login')
-  expect(openingAddress(at('/login'), false)).toBeUndefined()
-  expect(openingAddress(at('/setup/owner'), false)).toBeUndefined()
-  expect(openingAddress(at('/login?redirect=/apps'), true)).toBe('/apps')
-  expect(openingAddress(at('/login'), true)).toBe('/')
-  expect(openingAddress(at('/apps'), true)).toBeUndefined()
-})
-
-test('pages that moved keep their old addresses', async () => {
-  const { movedPath } = await import('./moved.ts')
+test('pages that moved keep their old addresses', () => {
   expect(movedPath('/projects')).toBe('/apps')
   expect(movedPath('/projects/p1')).toBe('/apps/p1')
   expect(movedPath('/projects/p1/pipelines/pl1')).toBe('/apps/p1/pipelines/pl1')

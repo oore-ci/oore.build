@@ -23,11 +23,13 @@ import { signInHref, standsAlone } from '../data/opening'
 import type { Blocker } from '../kit/notice'
 import { Pending } from '../kit/pending'
 import { placesFor, settingsFor } from './places'
-import { Search } from './search'
 import { Wordmark } from './wordmark'
 
 const demo = import.meta.env.VITE_DEMO_MODE === 'true'
 
+const Search = lazy(() =>
+  import('./search').then((module) => ({ default: module.Search })),
+)
 const NeedsDot = lazy(() => import('./needs-dot'))
 const RoutingProgress = lazy(() => import('./routing-progress'))
 const Failed = lazy(() =>
@@ -56,21 +58,19 @@ export function Shell(props: { children: JSX.Element }) {
 
   // The demo answers every request in the browser and has no event stream.
   // The stream's code arrives after the first paint; it is not needed for it.
-  createEffect(
-    () => session().token,
-    (token) => {
-      if (!token || demo) return undefined
-      let stop: (() => void) | undefined
-      let left = false
-      void import('../data/live').then((live) => {
-        if (!left) stop = live.followLiveEvents()
-      })
-      return () => {
-        left = true
-        stop?.()
-      }
-    },
-  )
+  const token = createMemo(() => session().token)
+  createEffect(token, (next) => {
+    if (!next || demo) return undefined
+    let stop: (() => void) | undefined
+    let left = false
+    void import('../data/live').then((live) => {
+      if (!left) stop = live.followLiveEvents()
+    })
+    return () => {
+      left = true
+      stop?.()
+    }
+  })
 
   const blocker = (): Blocker | undefined => {
     if (!session().token) {
@@ -141,19 +141,29 @@ export function Shell(props: { children: JSX.Element }) {
 }
 
 function Sidebar(props: { user?: User }) {
-  const settings = createMemo(() => settingsFor(session().role))
+  const role = createMemo(() => session().role)
+  const places = createMemo(() => placesFor(role()))
+  const settings = createMemo(() => settingsFor(role()))
   return (
     <aside class="side">
       <a href="/" aria-label="Oore home">
         <Wordmark />
       </a>
-      <Search />
+      <Loading
+        fallback={
+          <div class="find" aria-hidden="true">
+            <span>Search</span>
+          </div>
+        }
+      >
+        <Search />
+      </Loading>
       <nav class="nav" aria-label="Workspace">
-        <For each={placesFor(session().role)}>
+        <For each={places()} keyed={(place) => place.href}>
           {(place) => (
-            <a href={place.href}>
-              <span>{place.title}</span>
-              <Show when={place.href === '/' && !isTester(session().role)}>
+            <a href={place().href}>
+              <span>{place().title}</span>
+              <Show when={place().href === '/' && !isTester(role())}>
                 <Errored fallback={() => undefined}>
                   <Loading>
                     <NeedsDot />
@@ -179,10 +189,10 @@ function Sidebar(props: { user?: User }) {
           <div class="navh" id="nav-settings">
             Settings
           </div>
-          <For each={settings()}>
+          <For each={settings()} keyed={(place) => place.href}>
             {(place) => (
-              <a href={place.href}>
-                <span>{place.title}</span>
+              <a href={place().href}>
+                <span>{place().title}</span>
               </a>
             )}
           </For>

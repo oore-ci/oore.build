@@ -46,14 +46,20 @@ const HOUR = 3600
 const SIGNING_EVERYWHERE = 'signingEverywhere'
 
 /** One app's signing identities; an app that cannot say has none to remind of. */
-async function signingOf(api: OoreClient, projectId: string) {
+async function signingOf(
+  api: OoreClient,
+  projectId: string,
+  signal: AbortSignal,
+) {
   try {
     const answer = await listSigningIdentities({
       client: api,
       path: { project_id: projectId },
+      signal,
     })
     return answer.identities
   } catch {
+    if (signal.aborted) throw signal.reason
     return []
   }
 }
@@ -157,13 +163,13 @@ export function useNeeds(
       // Shaped like a generated key, so a signing change asks it again.
       queryKey: [instance.id, { _id: SIGNING_EVERYWHERE, tags: ['Projects'] }],
       enabled: !!token && seesSigning(),
-      queryFn: async () => {
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
         const { projects: every } = await cache.ensureQueryData({
           queryKey: apps.queryKey,
           queryFn: apps.queryFn,
         })
         const found = await Promise.all(
-          every.map((project) => signingOf(api, project.id)),
+          every.map((project) => signingOf(api, project.id, signal)),
         )
         return found.flat()
       },

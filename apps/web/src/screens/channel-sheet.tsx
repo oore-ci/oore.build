@@ -3,7 +3,7 @@
 import type { NotificationChannel } from '@oore/client/models'
 import { listProjectsOptions } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
-import { createSignal, Show } from 'solid-js'
+import { createEffect, createSignal, Show } from 'solid-js'
 import { answer } from '../data/answer'
 import { scoped, spared } from '../data/cache'
 import { useChannelActions } from '../data/channel-actions'
@@ -47,6 +47,14 @@ export function ChannelSheet(props: {
   )
   const edit = () => props.sheet.edit()
   const [missing, setMissing] = createSignal<string>()
+  createEffect(
+    () => edit() !== undefined,
+    (open) => {
+      if (!open) return
+      actions.save.reset()
+      setMissing(undefined)
+    },
+  )
   const change = (next: Partial<ChannelEdit>) => {
     setMissing(undefined)
     props.sheet.setEdit((now) => (now ? { ...now, ...next } : now))

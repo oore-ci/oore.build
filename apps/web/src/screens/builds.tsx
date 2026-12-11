@@ -1,6 +1,5 @@
 // Every build, newest first: what is moving, then what finished.
 import { getBuildInsightsOptions } from '@oore/client/solid-query'
-import { useSearchParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
 import { answer } from '../data/answer'
 import { workload } from '../data/builds'
@@ -9,6 +8,7 @@ import { client } from '../data/client'
 import { Page, Tabs } from '../kit'
 import { BuildList, type BuildFilter } from './build-list'
 import { useBuildsFilter } from './builds-filter'
+import { useTabParam } from './screen-helpers'
 
 const filters = {
   all: {},
@@ -17,14 +17,9 @@ const filters = {
   mine: { mine: true },
 } satisfies Record<string, BuildFilter>
 
-type Show = keyof typeof filters
-
-function isShow(value: string | undefined): value is Show {
-  return value !== undefined && value in filters
-}
+const SHOWS = ['all', 'going', 'failed', 'mine'] as const
 
 export default function Builds() {
-  const [search, setSearch] = useSearchParams()
   const insights = useQuery(() =>
     spared(
       scoped(
@@ -33,10 +28,7 @@ export default function Builds() {
     ),
   )
   const narrowed = useBuildsFilter()
-  const show = (): Show => {
-    const asked = Array.isArray(search.show) ? search.show[0] : search.show
-    return isShow(asked) ? asked : 'all'
-  }
+  const [show, setShow] = useTabParam(SHOWS, 'all', 'show')
   return (
     <Page
       title="Builds"
@@ -47,9 +39,7 @@ export default function Builds() {
       <Tabs
         label="Which builds"
         value={show()}
-        onChange={(next) =>
-          setSearch({ show: next === 'all' ? undefined : next })
-        }
+        onChange={setShow}
         tabs={[
           {
             id: 'all',

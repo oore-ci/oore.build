@@ -1,6 +1,7 @@
 // Where build files are kept, and when old builds are cleared.
 import type {
   ArtifactStorageSettings,
+  RetentionCleanupSummary,
   RetentionPolicy,
 } from '@oore/client/models'
 import {
@@ -9,11 +10,10 @@ import {
   getRetentionPolicyOptions,
 } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
-import { createMemo, createSignal, Show } from 'solid-js'
+import { createMemo, Show } from 'solid-js'
 import { answer } from '../data/answer'
 import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
-import { refusal } from '../data/refusal'
 import {
   INTERVALS,
   KEPT,
@@ -27,36 +27,30 @@ import {
 } from '../data/storage'
 import { useSaveStorage } from '../data/storage-actions'
 import { nowSeconds } from '../data/time'
-import { Field, Page, Section, useOverlays } from '../kit'
+import { Field, Page, Section } from '../kit'
+import { useActionRunner, useUnsavedDraft } from './screen-helpers'
 
 function StoragePage(props: {
   settings: ArtifactStorageSettings
   policy: RetentionPolicy
+  lastCleanup: RetentionCleanupSummary | null | undefined
 }) {
-  const overlays = useOverlays()
+  const runner = useActionRunner()
   const save = useSaveStorage()
-  const cleaned = useQuery(() =>
-    spared(scoped(getRetentionLastCleanupOptions({ client: client() }))),
-  )
   const before = createMemo(() => storageEdit(props.settings, props.policy))
-  const [typed, setTyped] = createSignal<StorageEdit>()
-  const now = () => typed() ?? before()
-  const set = <Key extends keyof StorageEdit>(key: Key) => {
-    return (value: StorageEdit[Key]) => setTyped({ ...now(), [key]: value })
-  }
+  const { now, set, discard } = useUnsavedDraft<StorageEdit>(before)
   const changes = () => {
     const count = unsaved(before(), now())
     return count.location + count.cleanup
   }
-  const send = async () => {
-    try {
-      await save.mutate({ before: before(), now: now() })
-      setTyped(undefined)
-      overlays.notify('Saved')
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not save'))
-    }
-  }
+  const send = () =>
+    runner.run(
+      async () => {
+        await save.mutate({ before: before(), now: now() })
+        discard()
+      },
+      { done: 'Saved', failed: 'Could not save' },
+    )
 
   return (
     <Page
@@ -64,7 +58,7 @@ function StoragePage(props: {
       unsaved={{
         count: changes(),
         pending: save.isPending,
-        onDiscard: () => setTyped(undefined),
+        onDiscard: discard,
         onSave: () => void send(),
       }}
     >
@@ -122,10 +116,7 @@ function StoragePage(props: {
           />
         </Show>
       </Section>
-      <Section
-        title="Cleanup"
-        aside={lastRun(answer(cleaned)?.last_cleanup, nowSeconds())}
-      >
+      <Section title="Cleanup" aside={lastRun(props.lastCleanup, nowSeconds())}>
         <Field
           kind="toggle"
           label="Clean up automatically"
@@ -199,12 +190,19 @@ export default function Storage() {
   const cleanup = useQuery(() =>
     scoped(getRetentionPolicyOptions({ client: client() })),
   )
+  const cleaned = useQuery(() =>
+    spared(scoped(getRetentionLastCleanupOptions({ client: client() }))),
+  )
   return (
     <Show when={location.data}>
       {(found) => (
         <Show when={cleanup.data}>
           {(policy) => (
-            <StoragePage settings={found().settings} policy={policy().policy} />
+            <StoragePage
+              settings={found().settings}
+              policy={policy().policy}
+              lastCleanup={answer(cleaned)?.last_cleanup}
+            />
           )}
         </Show>
       )}

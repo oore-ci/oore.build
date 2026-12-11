@@ -1,36 +1,30 @@
 // The other Oores this browser knows, and adding one by its address. The
 // sign-in page and the account page both offer them.
-import { createSignal, For, Show } from 'solid-js'
+import { For, Show } from 'solid-js'
 import { session } from '../data/session'
 import { savedInstances } from '../data/session-edit'
 import { addressOf } from '../data/sign-in'
 import { Button, Field, Row, Section, Sheet, type MenuItem } from '../kit'
+import { useSheetDraft } from './screen-helpers'
 
 type Choice = { id: string } | { baseUrl: string }
 
 export function useOtherOores(choose: (target: Choice) => void) {
-  const [adding, setAdding] = createSignal(false)
-  const [address, setAddress] = createSignal('')
-  const [wrong, setWrong] = createSignal<string>()
+  const sheet = useSheetDraft<{ address: string }>()
   const others = () =>
     savedInstances().filter(({ id }) => id !== session().instance.id)
 
   const add = () => {
-    const origin = addressOf(address())
+    const origin = addressOf(sheet.draft()?.address ?? '')
     if (!origin) {
-      setWrong('Enter the address of your Oore')
+      sheet.setMissing('Enter the address of your Oore')
       return
     }
-    setAdding(false)
-    setAddress('')
-    choose({ baseUrl: origin })
+    sheet.closeAnd(() => choose({ baseUrl: origin }))
   }
   const item: MenuItem = {
     title: 'Use another Oore',
-    onAct: () => {
-      setWrong(undefined)
-      setAdding(true)
-    },
+    onAct: () => sheet.open({ address: '' }),
   }
 
   return {
@@ -50,19 +44,19 @@ export function useOtherOores(choose: (target: Choice) => void) {
     ),
     Sheet: () => (
       <Sheet
-        open={adding()}
+        open={sheet.isOpen()}
         title="Use another Oore"
         verb="Use"
-        error={wrong()}
-        onClose={() => setAdding(false)}
+        error={sheet.missing()}
+        onClose={sheet.close}
         onDone={add}
       >
         <Field
           kind="text"
           label="Address"
-          value={address()}
+          value={sheet.draft()?.address ?? ''}
           placeholder="ci.example.com"
-          onChange={setAddress}
+          onChange={sheet.field('address')}
         />
       </Sheet>
     ),

@@ -1,7 +1,7 @@
 // Moving a release to the next track: the action that offers it, the
 // sheet that asks where and why, and the promotions it already has.
 import type { Release } from '@oore/client/models'
-import { createSignal, For, Show } from 'solid-js'
+import { For, Show } from 'solid-js'
 import { links } from '../data/links'
 import { manages, seesEveryApp } from '../data/permissions'
 import {
@@ -16,7 +16,6 @@ import {
   promotionSource,
   promotionTargets,
 } from '../data/promotions'
-import { refusal } from '../data/refusal'
 import { versionLabel } from '../data/releases'
 import { session } from '../data/session'
 import { since } from '../data/time'
@@ -29,9 +28,11 @@ import {
   useOverlays,
   type Act,
 } from '../kit'
+import { useActionRunner, useSheetDraft } from './screen-helpers'
 
 export function usePromotion(release: () => Release) {
   const overlays = useOverlays()
+  const runner = useActionRunner()
   const projectId = () => release().project_id
   const tracks = useTracks(projectId)
   const role = useAppRole(projectId)
@@ -49,26 +50,25 @@ export function usePromotion(release: () => Release) {
       ? promotionTargets(tracks.environments(), from, owns())
       : []
   }
-  const [picked, setPicked] = createSignal<string>()
-  const [reason, setReason] = createSignal('')
+  const sheet = useSheetDraft<{ picked: string; reason: string }>(
+    actions.promote,
+  )
   const target = () =>
-    targets().find((track) => track.id === picked()) ?? targets()[0]
-  const start = () => {
-    setPicked(targets()[0]?.id)
-    setReason('')
-    actions.promote.reset()
-  }
+    targets().find((track) => track.id === sheet.draft()?.picked) ??
+    targets()[0]
+  const start = () => sheet.open({ picked: targets()[0]?.id ?? '', reason: '' })
   const promote = async () => {
     const to = target()
+    const draft = sheet.draft()
     const buildId = release().build_id
-    if (!to || !buildId) return
+    if (!draft || !to || !buildId) return
     try {
       const made = await actions.promote.mutate({
         buildId,
         environmentId: to.id,
-        reason: reason(),
+        reason: draft.reason,
       })
-      setPicked(undefined)
+      sheet.close()
       overlays.notify(
         made.state === 'pending'
           ? `Asked to promote to ${to.name}`
@@ -78,14 +78,11 @@ export function usePromotion(release: () => Release) {
       // The sheet stays open and says why.
     }
   }
-  const decide = async (promotionId: string, approve: boolean) => {
-    try {
-      await actions.decide.mutate({ promotionId, approve })
-      overlays.notify(approve ? 'Approved' : 'Rejected')
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not decide the promotion'))
-    }
-  }
+  const decide = (promotionId: string, approve: boolean) =>
+    runner.run(() => actions.decide.mutate({ promotionId, approve }), {
+      done: approve ? 'Approved' : 'Rejected',
+      failed: 'Could not decide the promotion',
+    })
   const rows = () => promotionsOf(tracks.promotions(), release().id)
 
   return {
@@ -138,7 +135,7 @@ export function usePromotion(release: () => Release) {
     ),
     Sheet: () => (
       <Sheet
-        open={picked() !== undefined}
+        open={sheet.isOpen()}
         title={`Promote ${versionLabel(release())}`}
         verb={target()?.approval_required ? 'Ask to promote' : 'Promote'}
         pending={actions.promote.isPending}
@@ -147,7 +144,7 @@ export function usePromotion(release: () => Release) {
             ? promotionRefusal(actions.promote.error)
             : undefined
         }
-        onClose={() => setPicked(undefined)}
+        onClose={sheet.close}
         onDone={() => void promote()}
       >
         <Field
@@ -158,13 +155,13 @@ export function usePromotion(release: () => Release) {
             id: track.id,
             title: track.name,
           }))}
-          onChange={setPicked}
+          onChange={sheet.field('picked')}
         />
         <Field
           kind="text"
           label="Reason"
-          value={reason()}
-          onChange={setReason}
+          value={sheet.draft()?.reason ?? ''}
+          onChange={sheet.field('reason')}
         />
       </Sheet>
     ),

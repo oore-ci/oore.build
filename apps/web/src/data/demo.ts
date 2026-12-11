@@ -11,7 +11,7 @@ import { DEMO_INSTANCE_ID, DEMO_INSTANCE_LABEL } from '../demo/seed'
 import { readDemoScenario, resetDemoState } from '../demo/state'
 import { isDemoMutationBlocked, READ_ONLY_REASON } from '../demo/demo-mode'
 import { client, guardRequests } from './client'
-import { restoreSession, session } from './session'
+import { restoreSession } from './session'
 import { standsAlone } from './opening'
 
 function seedInstance(): void {
@@ -77,9 +77,9 @@ export async function enableDemo(): Promise<void> {
   })
 
   seedInstance()
-  restoreSession()
+  const restored = restoreSession()
   // Someone who signed out and stayed on the sign-in page picks a person.
-  if (!session().token && !standsAlone(location.pathname)) {
+  if (!restored.token && !standsAlone(location.pathname)) {
     await signInAsOwner()
     restoreSession()
   }

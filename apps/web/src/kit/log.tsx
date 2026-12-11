@@ -192,10 +192,37 @@ export function Log(props: {
   const brief = () => !props.live && props.lines.length <= BRIEF
   const needle = createMemo(() => find().trim().toLowerCase())
   // Not every source records when a line was written.
-  const timed = createMemo(() => props.lines.some((line) => line.at))
-  const firstError = createMemo(() =>
-    props.lines.findIndex((line) => line.kind === 'err'),
-  )
+  let timedState = { of: '', seen: 0, found: false }
+  const timed = createMemo(() => {
+    if (timedState.of !== props.of || props.lines.length < timedState.seen) {
+      timedState = { of: props.of, seen: 0, found: false }
+    }
+    for (
+      let i = timedState.seen;
+      !timedState.found && i < props.lines.length;
+      i += 1
+    ) {
+      if (props.lines[i].at) timedState.found = true
+    }
+    timedState.seen = props.lines.length
+    return timedState.found
+  })
+
+  let errorState = { of: '', seen: 0, index: -1 }
+  const firstError = createMemo(() => {
+    if (errorState.of !== props.of || props.lines.length < errorState.seen) {
+      errorState = { of: props.of, seen: 0, index: -1 }
+    }
+    for (
+      let i = errorState.seen;
+      errorState.index === -1 && i < props.lines.length;
+      i += 1
+    ) {
+      if (props.lines[i].kind === 'err') errorState.index = i
+    }
+    errorState.seen = props.lines.length
+    return errorState.index
+  })
   const folded = createMemo(() =>
     !unfolded() && !needle() && firstError() > CONTEXT * 2
       ? firstError() - CONTEXT

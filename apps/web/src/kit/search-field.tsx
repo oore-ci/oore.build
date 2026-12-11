@@ -8,6 +8,7 @@ import {
   ComboboxInput,
   ComboboxItem,
   ComboboxList,
+  ComboboxStatus,
 } from '@ui-sdk/solid/combobox'
 import { For, untrack } from 'solid-js'
 import type { SearchField } from './field'
@@ -16,9 +17,9 @@ const PAUSE_MS = 200
 
 export default function SearchBox(props: { field: SearchField }) {
   const found = useAsyncOptions(
-    async (text: string) => {
+    async (text: string, { signal }) => {
       // The first search runs as the field is built, outside any tracking.
-      const options = await untrack(() => props.field.find(text))
+      const options = await untrack(() => props.field.find(text, signal))
       return options.map((option) => ({
         value: option.id,
         label: option.title,
@@ -32,14 +33,25 @@ export default function SearchBox(props: { field: SearchField }) {
       filter={false}
       status={found.status}
       value={props.field.value || null}
-      onValueChange={(next) => {
-        if (next) props.field.onChange(String(next))
-      }}
+      onValueChange={(next) =>
+        props.field.onChange(next === null ? '' : String(next))
+      }
       onQueryChange={(text, details) => found.setQuery(text, details)}
     >
       <ComboboxInput class="in w" placeholder={props.field.placeholder} />
       <ComboboxContent sideOffset={4}>
-        <ComboboxEmpty>{props.field.none}</ComboboxEmpty>
+        <ComboboxStatus>
+          {(state) =>
+            state.status === 'error'
+              ? 'Could not search'
+              : state.loading
+                ? 'Searching…'
+                : null
+          }
+        </ComboboxStatus>
+        <ComboboxEmpty>
+          {(state) => (state.empty && !state.loading ? props.field.none : null)}
+        </ComboboxEmpty>
         <ComboboxList>
           <For each={found.items} keyed={(item) => item.value}>
             {(item) => (

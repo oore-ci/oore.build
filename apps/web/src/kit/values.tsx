@@ -1,6 +1,6 @@
 // Kit: values. What may sit inside a row or a cell besides plain text.
 import type { JSX } from '@solidjs/web'
-import { createEffect, createSignal, Show } from 'solid-js'
+import { createMemo, Errored, Loading } from 'solid-js'
 import { Button } from './button'
 import { useOverlays } from './overlays'
 
@@ -56,33 +56,19 @@ async function draw(value: string): Promise<Drawn> {
  * is what cameras read best.
  */
 export function Qr(props: { value: string; label: string }) {
-  const [drawn, setDrawn] = createSignal<Drawn>()
-  createEffect(
-    () => props.value,
-    (value) => {
-      let cancelled = false
-      const update = async () => {
-        const next = await draw(value)
-        if (!cancelled) setDrawn(next)
-      }
-      void update()
-      return () => {
-        cancelled = true
-      }
-    },
-  )
+  const drawn = createMemo(() => draw(props.value))
   return (
-    <Show when={drawn()}>
-      {(code) => (
+    <Errored fallback={() => undefined}>
+      <Loading>
         <svg
           class="qr"
           role="img"
           aria-label={props.label}
-          viewBox={`0 0 ${code().size} ${code().size}`}
+          viewBox={`0 0 ${drawn().size} ${drawn().size}`}
         >
-          <path d={code().path} />
+          <path d={drawn().path} />
         </svg>
-      )}
-    </Show>
+      </Loading>
+    </Errored>
   )
 }

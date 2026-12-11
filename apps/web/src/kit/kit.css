@@ -348,6 +348,10 @@
   [data-slot='combobox-content'] {
     min-width: var(--anchor-width);
   }
+  [data-slot='combobox-content'] {
+    max-height: min(320px, var(--available-height, 320px));
+    overflow-y: auto;
+  }
   [data-slot='menu-item'],
   [data-slot='select-item'],
   [data-slot='combobox-item'] {
@@ -361,12 +365,8 @@
   [data-slot='combobox-item'][data-highlighted] {
     background: var(--fill);
   }
-
-  [data-slot='combobox-content'] {
-    max-height: min(320px, var(--available-height, 320px));
-    overflow-y: auto;
-  }
-  [data-slot='combobox-empty'] {
+  [data-slot='combobox-empty']:not(:empty),
+  [data-slot='combobox-status']:not(:empty) {
     padding: 6px 8px;
     color: var(--muted);
   }
@@ -527,7 +527,6 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    font-feature-settings: 'tnum';
   }
   .facts div {
     min-width: 0;
@@ -599,7 +598,6 @@
     [data-slot='waterfall-row-header'] {
     font-weight: 400;
     color: var(--muted);
-    padding-left: 24px;
   }
   [data-slot='waterfall-row'][data-skipped] [data-slot='waterfall-row-header'] {
     font-weight: 400;
@@ -944,10 +942,8 @@
     position: fixed;
     inset: 14vh 0 auto;
     margin: 0 auto;
-    width: min(520px, calc(100vw - 32px));
     height: fit-content;
     max-height: 70vh;
-    padding: 0;
     border: 1px solid var(--line);
     border-radius: 10px;
     background: var(--paper);
@@ -957,6 +953,10 @@
     transition:
       opacity 0.15s,
       translate 0.15s;
+  }
+  [data-slot='dialog-content'] {
+    width: min(520px, calc(100vw - 32px));
+    padding: 0;
   }
   :is([data-slot='dialog-content'], [data-slot='alert-dialog-content']):is(
     [data-starting-style],
@@ -1068,8 +1068,8 @@
   }
   [data-slot='toast-region'] {
     position: fixed;
-    right: 20px;
-    bottom: 20px;
+    right: max(20px, env(safe-area-inset-right, 20px));
+    bottom: max(20px, env(safe-area-inset-bottom, 20px));
     width: 300px;
     height: var(--toast-front-height);
   }
@@ -1213,7 +1213,7 @@
     grid-column: 1 / -1;
     font-size: 13px;
   }
-  .in[aria-invalid='true'] {
+  .in:is([aria-invalid='true'], [data-invalid]) {
     border-color: var(--bad);
   }
   .empty {

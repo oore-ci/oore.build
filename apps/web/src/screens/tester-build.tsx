@@ -1,7 +1,6 @@
 // A build as a tester opens it: what is new in it, and its apps, ready to
 // put on the phone in hand.
 import type {
-  Artifact,
   BuildDetailResponse,
   DeviceRegistration,
 } from '@oore/client/models'
@@ -9,13 +8,11 @@ import { listArtifactsOptions } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
 import { createMemo, createSignal, For, Show } from 'solid-js'
 import { answer } from '../data/answer'
-import { downloadAddress, installAddress } from '../data/build-actions'
 import { isGoing, verdict } from '../data/builds'
 import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
 import { fileSize } from '../data/files'
 import { installDevice } from '../data/installs'
-import { refusal } from '../data/refusal'
 import {
   appRows,
   EMBEDDED_BROWSER,
@@ -29,17 +26,8 @@ import {
   useReleaseNotes,
   useStartRegistration,
 } from '../data/use-tester-build'
-import {
-  Button,
-  Empty,
-  Mono,
-  Page,
-  Qr,
-  Row,
-  Section,
-  useOverlays,
-  type Fact,
-} from '../kit'
+import { Button, Empty, Mono, Page, Qr, Row, Section, type Fact } from '../kit'
+import { useActionRunner, useArtifactOpen } from './screen-helpers'
 
 /** Follows a registration that was started, and says where it stands. */
 function Registering(props: { started: DeviceRegistration }) {
@@ -62,15 +50,14 @@ function Registering(props: { started: DeviceRegistration }) {
 }
 
 function ThisIphone(props: { pipelineId: string }) {
-  const overlays = useOverlays()
+  const runner = useActionRunner()
   const start = useStartRegistration(() => props.pipelineId)
   const [started, setStarted] = createSignal<DeviceRegistration>()
   const register = async () => {
-    try {
-      setStarted(await start.mutate())
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not register this iPhone'))
-    }
+    const made = await runner.run(() => start.mutate(), {
+      failed: 'Could not register this iPhone',
+    })
+    if (made) setStarted(made)
   }
   return (
     <Show
@@ -89,7 +76,7 @@ function ThisIphone(props: { pipelineId: string }) {
 }
 
 export function TesterBuild(props: { detail: BuildDetailResponse }) {
-  const overlays = useOverlays()
+  const { openingId, open } = useArtifactOpen()
   const build = () => props.detail.build
   const device = installDevice(navigator.userAgent)
   const going = createMemo(() => isGoing(build()))
@@ -109,17 +96,6 @@ export function TesterBuild(props: { detail: BuildDetailResponse }) {
   )
   const rows = () =>
     appRows(answer(listed)?.artifacts ?? [], device, nowSeconds())
-  const open = async (file: Artifact, how: 'install' | 'download') => {
-    try {
-      location.assign(
-        await (how === 'install'
-          ? installAddress(file.id)
-          : downloadAddress(file.id)),
-      )
-    } catch {
-      overlays.notify(`Could not ${how} ${file.name}`)
-    }
-  }
   const state = () =>
     device === 'webview' && rows().some((row) => row.act === 'install')
       ? { is: 'need' as const, text: EMBEDDED_BROWSER }
@@ -178,6 +154,7 @@ export function TesterBuild(props: { detail: BuildDetailResponse }) {
                   {(how) => (
                     <Button
                       primary={how() === 'install'}
+                      pending={openingId() === row().file.id}
                       onClick={() => void open(row().file, how())}
                     >
                       {how() === 'install' ? 'Install' : 'Download'}

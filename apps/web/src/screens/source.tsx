@@ -1,22 +1,18 @@
 // One source: whether Oore can read it, the repositories it offers, and
 // the ways to repair or disconnect it.
-import type {
-  IntegrationDetailResponse,
-  IntegrationRepository,
-} from '@oore/client/models'
+import type { IntegrationRepository } from '@oore/client/models'
 import {
   getExternalAccessNetworkSettingsOptions,
   getIntegrationOptions,
   listRepositoriesOptions,
 } from '@oore/client/solid-query'
-import { useNavigate, useParams, useSearchParams } from '@solidjs/router'
+import { useNavigate, useSearchParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
-import { createEffect, createSignal, For, Show } from 'solid-js'
+import { createMemo, createSignal, For, onSettled, Show } from 'solid-js'
 import { answer } from '../data/answer'
 import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
 import { links } from '../data/links'
-import { refusal } from '../data/refusal'
 import { session } from '../data/session'
 import { useSourceActions } from '../data/source-actions'
 import {
@@ -43,24 +39,22 @@ import {
   type Fact,
   type MenuItem,
 } from '../kit'
+import { DetailRoute } from './detail-route'
+import { useActionRunner, useSheetDraft } from './screen-helpers'
 
 const SHOWN = 50
 
-function SourcePage(props: { found: IntegrationDetailResponse }) {
-  const navigate = useNavigate()
-  const overlays = useOverlays()
-  const actions = useSourceActions()
-  const [search, setSearch] = useSearchParams()
-  const source = () => props.found.integration
-  const gitlab = () => source().provider === 'gitlab'
-  const token = () => gitlab() && source().auth_mode === 'personal_token'
+function useSourceData(id: string) {
+  const found = useQuery(() =>
+    scoped(getIntegrationOptions({ client: client(), path: { id } })),
+  )
   // A broken source cannot list its repositories; the page still opens.
   const listed = useQuery(() =>
     spared(
       scoped(
         listRepositoriesOptions({
           client: client(),
-          path: { id: props.found.integration.id },
+          path: { id },
           query: { limit: SHOWN },
         }),
       ),
@@ -71,110 +65,128 @@ function SourcePage(props: { found: IntegrationDetailResponse }) {
       scoped(getExternalAccessNetworkSettingsOptions({ client: client() })),
     ),
   )
-  const repositories = () => answer(listed)?.repositories ?? []
+  const data = createMemo(() => {
+    const foundData = found.data
+    return foundData
+      ? {
+          found: foundData,
+          repositories: () => answer(listed)?.repositories ?? [],
+          publicUrl: () => answer(network)?.settings.public_url,
+        }
+      : undefined
+  })
+  return {
+    get data() {
+      return data()
+    },
+  }
+}
+
+type SourceData = NonNullable<ReturnType<typeof useSourceData>['data']>
+
+function SourcePage(props: { data: SourceData }) {
+  const navigate = useNavigate()
+  const overlays = useOverlays()
+  const runner = useActionRunner()
+  const actions = useSourceActions()
+  const [search, setSearch] = useSearchParams()
+  const found = () => props.data.found
+  const source = () => found().integration
+  const gitlab = () => source().provider === 'gitlab'
+  const token = () => gitlab() && source().auth_mode === 'personal_token'
+  const repositories = () => props.data.repositories()
 
   // GitLab and GitHub send people back here once they have said yes.
-  createEffect(
-    () => search.gitlab === 'success' || search.installed === 'true',
-    (came) => {
-      if (!came) return
-      overlays.notify(`${sourceName(source())} is connected`)
-      setSearch(
-        { gitlab: undefined, installed: undefined, integration_id: undefined },
-        { replace: true },
-      )
-    },
-  )
+  onSettled(() => {
+    if (search.gitlab !== 'success' && search.installed !== 'true') return
+    overlays.notify(`${sourceName(source())} is connected`)
+    setSearch(
+      { gitlab: undefined, installed: undefined, integration_id: undefined },
+      { replace: true },
+    )
+  })
 
-  const facts = (): Array<Fact> => [
-    { label: 'Repositories', value: props.found.repository_count },
-    ...(props.found.last_webhook_at
-      ? [
-          {
-            label: 'Last event',
-            value: ago(nowSeconds() - props.found.last_webhook_at),
-          },
-        ]
-      : []),
-  ]
+  const facts = (): Array<Fact> => {
+    const lastWebhook = found().last_webhook_at
+    return [
+      { label: 'Repositories', value: found().repository_count },
+      ...(lastWebhook
+        ? [
+            {
+              label: 'Last event',
+              value: ago(nowSeconds() - lastWebhook),
+            },
+          ]
+        : []),
+    ]
+  }
 
-  const [newToken, setNewToken] = createSignal<string>()
+  const sheet = useSheetDraft<{ token: string }>(actions.replace)
   /** A webhook secret is shown once, right after it is made. */
   const [hook, setHook] = createSignal<{ name: string; secret: string }>()
 
-  const openToken = () => {
-    actions.replace.reset()
-    setNewToken('')
-  }
+  const openToken = () => sheet.open({ token: '' })
 
   const authorize = async () => {
-    try {
-      const said = await actions.authorize.mutate({
-        integration_id: source().id,
-        redirect_url: location.href,
-      })
-      location.assign(said.authorize_url)
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not start the authorization'))
-    }
+    const said = await runner.run(
+      () =>
+        actions.authorize.mutate({
+          integration_id: source().id,
+          redirect_url: location.href,
+        }),
+      { failed: 'Could not start the authorization' },
+    )
+    if (said) location.assign(said.authorize_url)
   }
-  const sync = async () => {
-    try {
-      await actions.sync.mutate(source().id)
-      overlays.notify('Repositories are up to date')
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not sync the repositories'))
-    }
-  }
-  const check = async () => {
-    try {
-      const said = await actions.check.mutate(source().id)
-      overlays.notify(tokenSaid(said.status))
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not check the token'))
-    }
-  }
+  const sync = () =>
+    runner.run(() => actions.sync.mutate(source().id), {
+      done: 'Repositories are up to date',
+      failed: 'Could not sync the repositories',
+    })
+  const check = () =>
+    runner.run(() => actions.check.mutate(source().id), {
+      describe: (said) => tokenSaid(said.status),
+      failed: 'Could not check the token',
+    })
   const replace = async () => {
-    const typed = newToken()?.trim()
+    const typed = sheet.draft()?.token.trim()
     if (!typed) return
     try {
       const said = await actions.replace.mutate({
         id: source().id,
         token: typed,
       })
-      setNewToken(undefined)
+      sheet.close()
       overlays.notify(tokenSaid(said.status))
     } catch {
       // The sheet stays open and says so.
     }
   }
-  const disconnect = async () => {
-    const yes = await overlays.confirm({
-      title: `Disconnect ${sourceName(source())}?`,
-      consequence: 'Apps that read code from it stop building.',
-      verb: 'Disconnect',
-    })
-    if (!yes) return
-    try {
-      await actions.disconnect.mutate(source().id)
-      navigate(links.sources())
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not disconnect the source'))
-    }
-  }
+  const disconnect = () =>
+    runner.confirmAndRun(
+      {
+        title: `Disconnect ${sourceName(source())}?`,
+        consequence: 'Apps that read code from it stop building.',
+        verb: 'Disconnect',
+      },
+      async () => {
+        await actions.disconnect.mutate(source().id)
+        navigate(links.sources())
+      },
+      { failed: 'Could not disconnect the source' },
+    )
   const newHook = async (repository: IntegrationRepository) => {
-    const yes = await overlays.confirm({
-      title: `New webhook secret for ${repository.full_name}?`,
-      consequence: 'The secret it has now stops working.',
-      verb: 'Create secret',
-    })
-    if (!yes) return
-    try {
-      const said = await actions.webhook.mutate(repository.id)
+    const said = await runner.confirmAndRun(
+      {
+        title: `New webhook secret for ${repository.full_name}?`,
+        consequence: 'The secret it has now stops working.',
+        verb: 'Create secret',
+      },
+      () => actions.webhook.mutate(repository.id),
+      { failed: 'Could not create the secret' },
+    )
+    if (said)
       setHook({ name: repository.full_name, secret: said.webhook_secret })
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not create the secret'))
-    }
   }
 
   const lead = (): Act | undefined => {
@@ -196,7 +208,7 @@ function SourcePage(props: { found: IntegrationDetailResponse }) {
         items.push({ title: 'Replace token', onAct: openToken })
       }
     }
-    const provider = manage(source(), props.found.installation_count)
+    const provider = manage(source(), found().installation_count)
     if (provider) {
       items.push({
         title: provider.title,
@@ -231,10 +243,8 @@ function SourcePage(props: { found: IntegrationDetailResponse }) {
             <Row title="URL">
               <Copy
                 value={
-                  endpoints(
-                    answer(network)?.settings.public_url,
-                    session().instance.baseUrl,
-                  ).gitlabWebhook
+                  endpoints(props.data.publicUrl(), session().instance.baseUrl)
+                    .gitlabWebhook
                 }
                 label="URL"
               />
@@ -246,7 +256,7 @@ function SourcePage(props: { found: IntegrationDetailResponse }) {
         )}
       </Show>
       <Show when={repositories().length > 0}>
-        <Section title="Repositories" count={props.found.repository_count}>
+        <Section title="Repositories" count={found().repository_count}>
           <For each={repositories()} keyed={(repository) => repository.id}>
             {(repository) => (
               <Row
@@ -271,45 +281,29 @@ function SourcePage(props: { found: IntegrationDetailResponse }) {
         </Section>
       </Show>
       <Sheet
-        open={newToken() !== undefined}
+        open={sheet.isOpen()}
         title="Replace token"
         verb="Save"
         pending={actions.replace.isPending}
-        error={
-          actions.replace.isError
-            ? refusal(actions.replace.error, 'Could not save the token')
-            : undefined
-        }
-        onClose={() => setNewToken(undefined)}
+        error={sheet.error(actions.replace, 'Could not save the token')}
+        onClose={sheet.close}
         onDone={() => void replace()}
       >
         <Field
           kind="secret"
           label="Access token"
-          value={newToken() ?? ''}
-          onChange={setNewToken}
+          value={sheet.draft()?.token ?? ''}
+          onChange={sheet.field('token')}
         />
       </Sheet>
     </Page>
   )
 }
 
-function Loaded(props: { sourceId: string }) {
-  const found = useQuery(() =>
-    scoped(
-      getIntegrationOptions({ client: client(), path: { id: props.sourceId } }),
-    ),
-  )
-  return (
-    <Show when={found.data}>{(said) => <SourcePage found={said()} />}</Show>
-  )
-}
-
 export default function SourceScreen() {
-  const params = useParams()
   return (
-    <Show when={params.integrationId} keyed>
-      {(sourceId) => <Loaded sourceId={sourceId} />}
-    </Show>
+    <DetailRoute param="integrationId" ask={useSourceData}>
+      {(data) => <SourcePage data={data()} />}
+    </DetailRoute>
   )
 }

@@ -70,22 +70,37 @@ export function createTagBatcher(
   delayMs = 250,
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined
+  let queued = false
+  let epoch = 0
   let pending = new Set<string>()
+
+  const flush = () => {
+    timer = undefined
+    queued = false
+    const flushed = pending
+    pending = new Set()
+    if (flushed.size > 0) onFlush(flushed)
+  }
 
   return {
     add(tags: Iterable<string>) {
       for (const tag of tags) pending.add(tag)
-      if (timer || pending.size === 0) return
-      timer = setTimeout(() => {
-        timer = undefined
-        const flushed = pending
-        pending = new Set()
-        onFlush(flushed)
-      }, delayMs)
+      if (timer || queued || pending.size === 0) return
+      if (delayMs <= 0) {
+        queued = true
+        const current = epoch
+        queueMicrotask(() => {
+          if (current === epoch) flush()
+        })
+        return
+      }
+      timer = setTimeout(flush, delayMs)
     },
     cancel() {
+      epoch += 1
       if (timer) clearTimeout(timer)
       timer = undefined
+      queued = false
       pending = new Set()
     },
   }

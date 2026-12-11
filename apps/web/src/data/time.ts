@@ -1,6 +1,6 @@
 // The clock, as a signal that moves while subscribers listen, so timers stop
 // once no view or test observes them.
-import { createSignal, getOwner } from 'solid-js'
+import { createSignal, getObserver } from 'solid-js'
 
 const TICK_MS = 30_000
 const MINUTE = 60
@@ -9,8 +9,8 @@ const DAY = 24 * HOUR
 
 function clock(intervalMs: number): () => number {
   let timer: ReturnType<typeof setInterval> | undefined
-  const [tick, setTick] = createSignal(Date.now(), {
-    ownedWrite: true,
+  let at = Date.now()
+  const [tick, setTick] = createSignal(0, {
     unobserved() {
       if (timer !== undefined) {
         clearInterval(timer)
@@ -19,12 +19,16 @@ function clock(intervalMs: number): () => number {
     },
   })
   return () => {
-    if (getOwner()) {
+    if (getObserver()) {
       if (timer === undefined) {
-        setTick(Date.now())
-        timer = setInterval(() => setTick(Date.now()), intervalMs)
+        at = Date.now()
+        timer = setInterval(() => {
+          at = Date.now()
+          setTick((n) => n + 1)
+        }, intervalMs)
       }
-      return tick()
+      tick()
+      return at
     }
     return Date.now()
   }

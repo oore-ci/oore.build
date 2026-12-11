@@ -6,12 +6,11 @@ import {
 } from '@oore/client/solid-query'
 import { useNavigate, useSearchParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
-import { createEffect, createSignal, For, Show } from 'solid-js'
+import { For, onSettled, Show } from 'solid-js'
 import { answer } from '../data/answer'
 import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
 import { links } from '../data/links'
-import { refusal } from '../data/refusal'
 import { session } from '../data/session'
 import { useSourceActions } from '../data/source-actions'
 import {
@@ -39,6 +38,7 @@ import {
   Sheet,
   useOverlays,
 } from '../kit'
+import { useSheetDraft } from './screen-helpers'
 
 export default function Sources() {
   const navigate = useNavigate()
@@ -68,41 +68,32 @@ export default function Sources() {
   const sources = () => listed.data?.integrations ?? []
 
   // GitHub sends people back here once the app is installed.
-  createEffect(
-    () => search.github,
-    (came) => {
-      if (came !== 'success') return
-      overlays.notify('GitHub is connected')
-      setSearch(
-        { github: undefined, integration_id: undefined },
-        { replace: true },
-      )
-    },
-  )
+  onSettled(() => {
+    if (search.github !== 'success') return
+    overlays.notify('GitHub is connected')
+    setSearch(
+      { github: undefined, integration_id: undefined },
+      { replace: true },
+    )
+  })
 
-  const [edit, setEdit] = createSignal<SourceEdit>()
-  const [missing, setMissing] = createSignal<string>()
-  const change = (next: Partial<SourceEdit>) => {
-    setMissing(undefined)
-    setEdit((now) => (now ? { ...now, ...next } : now))
-  }
+  const sheet = useSheetDraft<SourceEdit>(
+    actions.github,
+    actions.gitlab,
+    actions.folder,
+  )
+  const edit = sheet.draft
   const asked = () => {
     const kind = edit()?.kind
     if (kind === 'github') return actions.github
     return kind === 'gitlab' ? actions.gitlab : actions.folder
   }
-  const open = () => {
-    actions.github.reset()
-    actions.gitlab.reset()
-    actions.folder.reset()
-    setMissing(undefined)
-    setEdit(newSource('github'))
-  }
+  const open = () => sheet.open(newSource('github'))
   const connect = async () => {
     const now = edit()
     if (!now) return
     const stops = sourceError(now, remote())
-    setMissing(stops)
+    sheet.setMissing(stops)
     if (stops) return
     try {
       if (now.kind === 'github') {
@@ -115,15 +106,14 @@ export default function Sources() {
       }
       if (now.kind === 'gitlab') {
         const said = await actions.gitlab.mutate(gitlabBody(now))
-        setEdit(undefined)
-        navigate(links.source(said.integration.id))
+        sheet.closeAnd(() => navigate(links.source(said.integration.id)))
         return
       }
       await actions.folder.mutate({
         repository_path: now.path.trim(),
         display_name: now.name.trim() || undefined,
       })
-      setEdit(undefined)
+      sheet.close()
       overlays.notify('Folder added')
     } catch {
       // The sheet stays open and says so.
@@ -156,51 +146,48 @@ export default function Sources() {
         </For>
       </Section>
       <Sheet
-        open={edit() !== undefined}
+        open={sheet.isOpen()}
         title="Connect source"
-        verb={edit()?.kind === 'github' ? 'Continue on GitHub' : 'Connect'}
-        pending={asked().isPending}
-        error={
-          missing() ??
-          (asked().isError
-            ? refusal(asked().error, 'Could not connect the source')
-            : undefined)
+        verb={
+          sheet.draft()?.kind === 'github' ? 'Continue on GitHub' : 'Connect'
         }
-        onClose={() => setEdit(undefined)}
+        pending={asked().isPending}
+        error={sheet.error(asked(), 'Could not connect the source')}
+        onClose={sheet.close}
         onDone={() => void connect()}
       >
         <Field
           kind="select"
           label="Kind"
-          value={edit()?.kind ?? 'github'}
+          value={sheet.draft()?.kind ?? 'github'}
           options={KINDS}
           onChange={(next) => {
             const kind = sourceKind(next)
-            if (kind) change({ kind })
+            if (kind) sheet.patch({ kind })
           }}
         />
-        <Show when={edit()?.kind === 'gitlab'}>
+        <Show when={sheet.draft()?.kind === 'gitlab'}>
           <Field
             kind="text"
             label="Host"
-            value={edit()?.host ?? ''}
-            onChange={(host) => change({ host })}
+            value={sheet.draft()?.host ?? ''}
+            onChange={sheet.field('host')}
           />
           <Field
             kind="select"
             label="Sign in with"
-            value={edit()?.signIn ?? 'personal_token'}
+            value={sheet.draft()?.signIn ?? 'personal_token'}
             options={SIGN_INS}
-            onChange={(signIn) => change({ signIn })}
+            onChange={sheet.field('signIn')}
           />
           <Show
-            when={edit()?.signIn === 'oauth_app'}
+            when={sheet.draft()?.signIn === 'oauth_app'}
             fallback={
               <Field
                 kind="secret"
                 label="Access token"
-                value={edit()?.token ?? ''}
-                onChange={(token) => change({ token })}
+                value={sheet.draft()?.token ?? ''}
+                onChange={sheet.field('token')}
               />
             }
           >
@@ -210,30 +197,30 @@ export default function Sources() {
             <Field
               kind="code"
               label="Application ID"
-              value={edit()?.clientId ?? ''}
-              onChange={(clientId) => change({ clientId })}
+              value={sheet.draft()?.clientId ?? ''}
+              onChange={sheet.field('clientId')}
             />
             <Field
               kind="secret"
               label="Secret"
-              value={edit()?.clientSecret ?? ''}
-              onChange={(clientSecret) => change({ clientSecret })}
+              value={sheet.draft()?.clientSecret ?? ''}
+              onChange={sheet.field('clientSecret')}
             />
           </Show>
         </Show>
-        <Show when={edit()?.kind === 'local_git'}>
+        <Show when={sheet.draft()?.kind === 'local_git'}>
           <Field
             kind="code"
             label="Folder"
             placeholder="/Users/you/code/app"
-            value={edit()?.path ?? ''}
-            onChange={(path) => change({ path })}
+            value={sheet.draft()?.path ?? ''}
+            onChange={sheet.field('path')}
           />
           <Field
             kind="text"
             label="Name"
-            value={edit()?.name ?? ''}
-            onChange={(name) => change({ name })}
+            value={sheet.draft()?.name ?? ''}
+            onChange={sheet.field('name')}
           />
         </Show>
       </Sheet>

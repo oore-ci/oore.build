@@ -42,12 +42,21 @@ export function useReleases(running: {
   backend: () => Health | undefined
 }) {
   const instance = createMemo(() => session().instance.id)
-  const versions = createMemo(() => ({
-    web: running.web()?.version ?? null,
-    backend: running.backend()?.version ?? null,
-    channel: running.backend()?.channel ?? null,
-    repo: running.backend()?.github_repo ?? null,
-  }))
+  const versions = createMemo(
+    () => ({
+      web: running.web()?.version ?? null,
+      backend: running.backend()?.version ?? null,
+      channel: running.backend()?.channel ?? null,
+      repo: running.backend()?.github_repo ?? null,
+    }),
+    {
+      equals: (a, b) =>
+        a.web === b.web &&
+        a.backend === b.backend &&
+        a.channel === b.channel &&
+        a.repo === b.repo,
+    },
+  )
   // The web app follows the backend's channel.
   const web = useQuery(() => {
     const now = versions()
@@ -76,17 +85,16 @@ export function useReleases(running: {
     const now = versions()
     return {
       queryKey: [instance(), 'release', 'backend', now.backend, now.channel],
+      enabled: Boolean(now.backend && now.channel && now.repo),
       queryFn: ({ signal }: { signal: AbortSignal }) =>
-        now.backend && now.channel && now.repo
-          ? releaseCheck(
-              new URLSearchParams({
-                current: now.backend,
-                channel: now.channel,
-                repo: now.repo,
-              }),
-              signal,
-            )
-          : Promise.resolve(null),
+        releaseCheck(
+          new URLSearchParams({
+            current: now.backend!,
+            channel: now.channel!,
+            repo: now.repo!,
+          }),
+          signal,
+        ),
       refetchInterval: RELEASE_MS,
     }
   })

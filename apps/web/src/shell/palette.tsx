@@ -15,7 +15,7 @@ import {
   DialogContent,
   DialogTitle,
 } from '@ui-sdk/solid/dialog'
-import { createMemo, For, Show } from 'solid-js'
+import { createMemo, For, onFlush, Show } from 'solid-js'
 import { session } from '../data/session'
 import { placesFor, settingsFor } from './places'
 
@@ -24,7 +24,9 @@ export default function Palette(props: {
   onOpenChange: (open: boolean) => void
 }) {
   const navigate = useNavigate()
-  const settings = createMemo(() => settingsFor(session().role))
+  const role = createMemo(() => session().role)
+  const places = createMemo(() => placesFor(role()))
+  const settings = createMemo(() => settingsFor(role()))
   return (
     <Dialog open={props.open} onOpenChange={(next) => props.onOpenChange(next)}>
       <DialogBackdrop />
@@ -32,7 +34,7 @@ export default function Palette(props: {
         <DialogTitle class="sr">Search</DialogTitle>
         <Command
           onAction={(href) => {
-            props.onOpenChange(false)
+            onFlush(() => props.onOpenChange(false))
             navigate(String(href))
           }}
         >
@@ -41,18 +43,22 @@ export default function Palette(props: {
           <CommandList>
             <CommandGroup>
               <CommandGroupLabel>Go to</CommandGroupLabel>
-              <For each={placesFor(session().role)}>
+              <For each={places()} keyed={(place) => place.href}>
                 {(place) => (
-                  <CommandItem value={place.href}>{place.title}</CommandItem>
+                  <CommandItem value={place().href}>
+                    {place().title}
+                  </CommandItem>
                 )}
               </For>
             </CommandGroup>
             <Show when={settings().length > 0}>
               <CommandGroup>
                 <CommandGroupLabel>Settings</CommandGroupLabel>
-                <For each={settings()}>
+                <For each={settings()} keyed={(place) => place.href}>
                   {(place) => (
-                    <CommandItem value={place.href}>{place.title}</CommandItem>
+                    <CommandItem value={place().href}>
+                      {place().title}
+                    </CommandItem>
                   )}
                 </For>
               </CommandGroup>

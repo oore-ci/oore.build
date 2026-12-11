@@ -1,5 +1,5 @@
 import { demoApi } from './api'
-import { HttpResponse, delay } from 'msw'
+import { HttpResponse } from 'msw'
 import * as z from 'zod'
 import type {
   ConfigureExternalAccessOidcRequest,
@@ -12,6 +12,7 @@ import type {
 } from '@oore/client/models'
 import { requireDemoInstancePermission } from '../authorization'
 import { demoState } from '../state'
+import { demoDelay } from './helpers'
 
 const DEMO_OIDC_ISSUER = 'https://accounts.google.com'
 
@@ -151,12 +152,12 @@ function buildPreflight(origin: string) {
 
 export const settingsHandlers = [
   demoApi.getArtifactStorageSettings(async () => {
-    await delay(150)
+    await demoDelay(150)
     return HttpResponse.json({ settings: demoState.artifactStorage })
   }),
 
   demoApi.updateArtifactStorageSettings(async ({ request }) => {
-    await delay(300)
+    await demoDelay(300)
     const forbidden = requireDemoInstancePermission(
       request,
       'instance_settings:write',
@@ -189,7 +190,7 @@ export const settingsHandlers = [
   }),
 
   demoApi.getInstancePreferences(async ({ request }) => {
-    await delay(150)
+    await demoDelay(150)
     const forbidden = requireDemoInstancePermission(
       request,
       'instance_settings:read',
@@ -199,7 +200,7 @@ export const settingsHandlers = [
   }),
 
   demoApi.updateInstancePreferences(async ({ request }) => {
-    await delay(300)
+    await demoDelay(300)
     const forbidden = requireDemoInstancePermission(
       request,
       'instance_settings:write',
@@ -228,19 +229,19 @@ export const settingsHandlers = [
   }),
 
   demoApi.getExternalAccessPreflight(async ({ request }) => {
-    await delay(200)
+    await demoDelay(200)
     const origin = new URL(request.url).origin
     return HttpResponse.json(buildPreflight(origin))
   }),
 
   demoApi.getExternalAccessNetworkSettings(async ({ request }) => {
-    await delay(150)
+    await demoDelay(150)
     ensureExternalAccessDefaults(new URL(request.url).origin)
     return HttpResponse.json({ settings: demoState.externalAccessNetwork })
   }),
 
   demoApi.updateExternalAccessNetworkSettings(async ({ request }) => {
-    await delay(250)
+    await demoDelay(250)
     const forbidden = requireDemoInstancePermission(
       request,
       'instance_settings:write',
@@ -259,12 +260,12 @@ export const settingsHandlers = [
   }),
 
   demoApi.getExternalAccessTrustedProxySettings(async () => {
-    await delay(150)
+    await demoDelay(150)
     return HttpResponse.json({ settings: demoState.trustedProxy })
   }),
 
   demoApi.updateExternalAccessTrustedProxySettings(async ({ request }) => {
-    await delay(250)
+    await demoDelay(250)
     const forbidden = requireDemoInstancePermission(
       request,
       'instance_settings:write',
@@ -296,7 +297,7 @@ export const settingsHandlers = [
   }),
 
   demoApi.getExternalAccessOidc(async () => {
-    await delay(150)
+    await demoDelay(150)
     if (!demoState.oidc.configured) {
       return HttpResponse.json(
         {
@@ -320,7 +321,7 @@ export const settingsHandlers = [
   }),
 
   demoApi.configureExternalAccessOidc(async ({ request }) => {
-    await delay(250)
+    await demoDelay(250)
     const forbidden = requireDemoInstancePermission(
       request,
       'instance_settings:write',
@@ -343,7 +344,7 @@ export const settingsHandlers = [
   }),
 
   demoApi.testOidcConnection(async ({ request }) => {
-    await delay(500)
+    await demoDelay(500)
     const forbidden = requireDemoInstancePermission(
       request,
       'instance_settings:write',
