@@ -11,9 +11,6 @@ const probe = `${here}.probe/src/screens`
 const kitProbe = `${here}.probe/src/kit`
 
 const rootDir = fileURLToPath(new URL('../../../../../', import.meta.url))
-const oxlintBin = fileURLToPath(
-  new URL('../../../../../node_modules/.bin/oxlint', import.meta.url),
-)
 let screenDiagnostics = []
 let kitDiagnostics = []
 
@@ -24,14 +21,22 @@ beforeAll(() => {
   cpSync(`${here}fixtures/native-controls.tsx.txt`, `${kitProbe}/probe.tsx`)
 
   const run = spawnSync(
-    oxlintBin,
-    ['-f', 'json', `${probe}/probe.tsx`, `${kitProbe}/probe.tsx`],
+    process.execPath,
+    [
+      'x',
+      'oxlint',
+      '-f',
+      'json',
+      `${probe}/probe.tsx`,
+      `${kitProbe}/probe.tsx`,
+    ],
     {
       cwd: rootDir,
       encoding: 'utf8',
     },
   )
   assert.equal(run.error, undefined, run.error?.message)
+  assert.ok(run.stdout, `oxlint produced no JSON output: ${run.stderr}`)
   const parsed = JSON.parse(run.stdout)
   screenDiagnostics = parsed.diagnostics.filter(
     (entry) =>
