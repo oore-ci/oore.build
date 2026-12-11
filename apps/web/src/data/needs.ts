@@ -58,6 +58,24 @@ export function blockedBuilds(builds: ReadonlyArray<Build>): Array<Build> {
     .sort((a, b) => a.queued_at - b.queued_at)
 }
 
+function groupBy<Item>(
+  items: ReadonlyArray<Item>,
+  keyOf: (item: Item) => string | undefined,
+): Map<string, Array<Item>> {
+  const map = new Map<string, Array<Item>>()
+  for (const item of items) {
+    const key = keyOf(item)
+    if (key === undefined) continue
+    let bucket = map.get(key)
+    if (!bucket) {
+      bucket = []
+      map.set(key, bucket)
+    }
+    bucket.push(item)
+  }
+  return map
+}
+
 function waiting(count: number): string {
   return count === 1 ? '1 build waiting' : `${count} builds waiting`
 }
@@ -97,14 +115,11 @@ export function blockedNeeds(
     })
   }
 
-  const byProject = new Map<string, Array<Build>>()
-  for (const build of blocked) {
-    if (build.runner_policy_block_reason === 'instance_paused') continue
-    byProject.set(build.project_id, [
-      ...(byProject.get(build.project_id) ?? []),
-      build,
-    ])
-  }
+  const byProject = groupBy(blocked, (build) =>
+    build.runner_policy_block_reason === 'instance_paused'
+      ? undefined
+      : build.project_id,
+  )
   for (const builds of byProject.values()) {
     const oldest = builds[0]
     if (!oldest) continue
@@ -134,14 +149,9 @@ export function failingNeeds(
   pipelines: ReadonlyArray<FailingPipelineInsights>,
   nowSeconds: number,
 ): Array<Need> {
-  const byProject = new Map<string, Array<FailingPipelineInsights>>()
-  for (const pipeline of pipelines) {
-    if (pipeline.current_streak === 0) continue
-    byProject.set(pipeline.project_id, [
-      ...(byProject.get(pipeline.project_id) ?? []),
-      pipeline,
-    ])
-  }
+  const byProject = groupBy(pipelines, (pipeline) =>
+    pipeline.current_streak === 0 ? undefined : pipeline.project_id,
+  )
   return [...byProject.values()].flatMap((failing) => {
     // The daemon ranks the longest streak first.
     const worst = failing[0]
@@ -208,11 +218,10 @@ export function signingNeeds(
   projectNames: ReadonlyMap<string, string>,
   nowSeconds: number,
 ): Array<Need> {
-  const byIdentity = new Map<string, Array<SigningExpiry>>()
-  for (const item of expiring) {
-    const key = `${item.projectId}:${item.identityName}:${item.band}`
-    byIdentity.set(key, [...(byIdentity.get(key) ?? []), item])
-  }
+  const byIdentity = groupBy(
+    expiring,
+    (item) => `${item.projectId}:${item.identityName}:${item.band}`,
+  )
   return [...byIdentity.entries()].flatMap(([key, items]) => {
     // Soonest first, as `signingExpiries` lists them.
     const first = items[0]
@@ -278,11 +287,7 @@ export function feedbackNeeds(
   recent: ReadonlyArray<RecentFeedback>,
   nowSeconds: number,
 ): Array<Need> {
-  const byBuild = new Map<string, Array<RecentFeedback>>()
-  for (const item of recent) {
-    const id = item.feedback.build_id
-    byBuild.set(id, [...(byBuild.get(id) ?? []), item])
-  }
+  const byBuild = groupBy(recent, (item) => item.feedback.build_id)
   return [...byBuild.entries()].map(([buildId, notes]) => {
     const newest = notes.reduce((a, b) =>
       b.feedback.created_at > a.feedback.created_at ? b : a,

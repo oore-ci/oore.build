@@ -1,9 +1,13 @@
 // Kit: Table. Rows that share columns. The first column names the row and,
 // when the row leads somewhere, is its link; the link covers the whole row.
 import type { JSX } from '@solidjs/web'
-import { createMemo, For, Show } from 'solid-js'
-import { Menu, type MenuItem } from './menu'
+import { createMemo, For, lazy, Loading, Show } from 'solid-js'
+import type { MenuItem } from './menu'
 import { State, type StateName } from './state'
+
+const LazyMenu = lazy(() =>
+  import('./menu').then((module) => ({ default: module.Menu })),
+)
 
 export interface Column<Item> {
   title: string
@@ -95,7 +99,9 @@ export function Table<Item>(props: {
               <Show when={props.menu}>
                 {(menu) => (
                   <span class="act" role="cell">
-                    <Menu items={menu()(item())} />
+                    <Loading>
+                      <LazyMenu items={menu()(item())} />
+                    </Loading>
                   </span>
                 )}
               </Show>

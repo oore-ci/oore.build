@@ -4,6 +4,7 @@ import type { ApprovalRequest } from '@oore/client/models'
 import { getDemoPersonaFromRequest } from '../personas'
 import { ago } from '../seed'
 import { demoState } from '../state'
+import { demoError, demoNotFound } from './helpers'
 
 type Persona = ReturnType<typeof getDemoPersonaFromRequest>
 
@@ -25,13 +26,6 @@ function view(persona: Persona, request: ApprovalRequest): ApprovalRequest {
   return { ...request, can_decide: canDecide(persona, request) }
 }
 
-function notFound() {
-  return HttpResponse.json(
-    { error: 'Approval request not found', code: 'not_found' },
-    { status: 404 },
-  )
-}
-
 function decide(approve: boolean) {
   return async ({
     params,
@@ -45,23 +39,21 @@ function decide(approve: boolean) {
     const found = demoState.approvalRequests.find(
       (candidate) => candidate.id === params.approval_request_id,
     )
-    if (!found || !canSee(persona, found)) return notFound()
+    if (!found || !canSee(persona, found)) {
+      return demoNotFound('Approval request')
+    }
     if (found.status !== 'pending') {
-      return HttpResponse.json(
-        {
-          error: 'This request was already approved, denied or expired',
-          code: 'approval_request_not_pending',
-        },
-        { status: 409 },
+      return demoError(
+        'This request was already approved, denied or expired',
+        'approval_request_not_pending',
+        409,
       )
     }
     if (!canDecide(persona, found)) {
-      return HttpResponse.json(
-        {
-          error: 'You cannot do this yourself, so you cannot approve it',
-          code: 'approval_not_allowed',
-        },
-        { status: 403 },
+      return demoError(
+        'You cannot do this yourself, so you cannot approve it',
+        'approval_not_allowed',
+        403,
       )
     }
     found.status = approve ? 'approved' : 'denied'
@@ -105,7 +97,9 @@ export const approvalRequestHandlers = [
     const found = demoState.approvalRequests.find(
       (candidate) => candidate.id === params.approval_request_id,
     )
-    if (!found || !canSee(persona, found)) return notFound()
+    if (!found || !canSee(persona, found)) {
+      return demoNotFound('Approval request')
+    }
     return HttpResponse.json(view(persona, found))
   }),
 

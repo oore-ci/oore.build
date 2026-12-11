@@ -9,7 +9,14 @@ import {
   ScrollAreaThumb,
   ScrollAreaViewport,
 } from '@ui-sdk/solid/scroll-area'
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js'
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onSettled,
+  Show,
+} from 'solid-js'
 import { Button } from './button'
 import { useOverlays } from './overlays'
 import { State, type StateName } from './state'
@@ -38,7 +45,30 @@ const BRIEF = 12
 /** How far outside the visible part a block is already drawn. */
 const AHEAD = '600px'
 
-function Text(props: { text: string; find: string }) {
+function sameBlock(
+  prior: Array<LogLine> | undefined,
+  lines: Array<LogLine>,
+  start: number,
+): boolean {
+  if (!prior || prior.length !== BLOCK || start + BLOCK > lines.length) {
+    return false
+  }
+  for (let i = 0; i < BLOCK; i += 1) {
+    const a = prior[i]
+    const b = lines[start + i]
+    if (
+      a.n !== b.n ||
+      a.text !== b.text ||
+      a.at !== b.at ||
+      a.kind !== b.kind
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function HighlightText(props: { text: string; find: string }) {
   const parts = createMemo(() => {
     const find = props.find
     if (!find) return [props.text]
@@ -72,20 +102,27 @@ function Text(props: { text: string; find: string }) {
   )
 }
 
-function Block(props: { lines: Array<LogLine>; find: string }) {
+function Text(props: { text: string; find: string }) {
+  return (
+    <Show when={props.find} fallback={<span>{props.text}</span>}>
+      <HighlightText text={props.text} find={props.find} />
+    </Show>
+  )
+}
+
+function Block(props: {
+  lines: Array<LogLine>
+  find: string
+  observe: (
+    element: HTMLDivElement,
+    onNear: (near: boolean) => void,
+  ) => () => void
+}) {
   const [place, setPlace] = createSignal<HTMLDivElement>()
   const [near, setNear] = createSignal(false)
   createEffect(place, (element) => {
     if (!element) return undefined
-    const watcher = new IntersectionObserver(
-      (entries) => setNear(entries.some((entry) => entry.isIntersecting)),
-      {
-        root: element.closest('[data-slot="scroll-area-viewport"]'),
-        rootMargin: AHEAD,
-      },
-    )
-    watcher.observe(element)
-    return () => watcher.disconnect()
+    return props.observe(element, setNear)
   })
   return (
     <div class="blk" style={{ '--lines': props.lines.length }} ref={setPlace}>
@@ -123,6 +160,35 @@ export function Log(props: {
   const [stamps, setStamps] = createSignal(false)
   const [wrap, setWrap] = createSignal(false)
 
+  let watcher: IntersectionObserver | undefined
+  const listeners = new WeakMap<Element, (near: boolean) => void>()
+  const observe = (
+    element: HTMLDivElement,
+    onNear: (near: boolean) => void,
+  ) => {
+    watcher ??= new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          listeners.get(entry.target)?.(entry.isIntersecting)
+        }
+      },
+      {
+        root: element.closest('[data-slot="scroll-area-viewport"]'),
+        rootMargin: AHEAD,
+      },
+    )
+    listeners.set(element, onNear)
+    watcher.observe(element)
+    return () => {
+      listeners.delete(element)
+      watcher?.unobserve(element)
+    }
+  }
+  onSettled(() => () => {
+    watcher?.disconnect()
+    watcher = undefined
+  })
+
   const brief = () => !props.live && props.lines.length <= BRIEF
   const needle = createMemo(() => find().trim().toLowerCase())
   // Not every source records when a line was written.
@@ -144,11 +210,15 @@ export function Log(props: {
     }
     return folded() ? props.lines.slice(folded()) : props.lines
   })
-  const blocks = createMemo(() => {
+  const blocks = createMemo<Array<Array<LogLine>>>((prev) => {
     const lines = shown()
-    return Array.from({ length: Math.ceil(lines.length / BLOCK) }, (_, at) =>
-      lines.slice(at * BLOCK, (at + 1) * BLOCK),
-    )
+    return Array.from({ length: Math.ceil(lines.length / BLOCK) }, (_, at) => {
+      const start = at * BLOCK
+      const prior = prev?.[at]
+      return prior && sameBlock(prior, lines, start)
+        ? prior
+        : lines.slice(start, start + BLOCK)
+    })
   })
   /** Room for the longest line number. */
   const digits = () => String(props.lines.at(-1)?.n ?? 0).length
@@ -228,7 +298,9 @@ export function Log(props: {
                 </Fold>
               </Show>
               <For each={blocks()} keyed={false}>
-                {(block) => <Block lines={block()} find={needle()} />}
+                {(block) => (
+                  <Block lines={block()} find={needle()} observe={observe} />
+                )}
               </For>
             </ScrollAreaContent>
           </ScrollAreaViewport>

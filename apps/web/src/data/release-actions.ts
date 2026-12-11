@@ -17,9 +17,8 @@ import {
   resumeRelease,
   retryRelease,
 } from '@oore/client/operations'
-import { useMutation } from '@tanstack/solid-query'
 import { client } from './client'
-import { refresh } from './refresh'
+import { mutateAction } from './refresh'
 
 const SEND = {
   approve: approveRelease,
@@ -39,8 +38,8 @@ const SEND = {
 }
 
 export function useReleaseAction(releaseId: () => string) {
-  return useMutation(() => ({
-    mutationFn: (sent: {
+  return mutateAction(
+    (sent: {
       action: ReleaseAction
       /** The share of users a raised rollout reaches, from 0 to 1. */
       fraction?: number
@@ -51,6 +50,7 @@ export function useReleaseAction(releaseId: () => string) {
         body:
           sent.fraction === undefined ? undefined : { fraction: sent.fraction },
       }),
-    onSuccess: () => refresh('Releases', 'Inbox'),
-  }))
+    'Releases',
+    'Inbox',
+  )
 }

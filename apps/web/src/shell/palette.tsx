@@ -15,7 +15,7 @@ import {
   DialogContent,
   DialogTitle,
 } from '@ui-sdk/solid/dialog'
-import { For } from 'solid-js'
+import { createMemo, For, Show } from 'solid-js'
 import { session } from '../data/session'
 import { placesFor, settingsFor } from './places'
 
@@ -24,6 +24,7 @@ export default function Palette(props: {
   onOpenChange: (open: boolean) => void
 }) {
   const navigate = useNavigate()
+  const settings = createMemo(() => settingsFor(session().role))
   return (
     <Dialog open={props.open} onOpenChange={(next) => props.onOpenChange(next)}>
       <DialogBackdrop />
@@ -46,14 +47,16 @@ export default function Palette(props: {
                 )}
               </For>
             </CommandGroup>
-            <CommandGroup>
-              <CommandGroupLabel>Settings</CommandGroupLabel>
-              <For each={settingsFor(session().role)}>
-                {(place) => (
-                  <CommandItem value={place.href}>{place.title}</CommandItem>
-                )}
-              </For>
-            </CommandGroup>
+            <Show when={settings().length > 0}>
+              <CommandGroup>
+                <CommandGroupLabel>Settings</CommandGroupLabel>
+                <For each={settings()}>
+                  {(place) => (
+                    <CommandItem value={place.href}>{place.title}</CommandItem>
+                  )}
+                </For>
+              </CommandGroup>
+            </Show>
           </CommandList>
         </Command>
       </DialogContent>

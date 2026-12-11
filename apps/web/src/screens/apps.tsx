@@ -1,6 +1,6 @@
 // Every app, the one built last first.
 import { useNavigate, useSearchParams } from '@solidjs/router'
-import { createSignal, Show, untrack } from 'solid-js'
+import { createMemo, createSignal, Show, untrack } from 'solid-js'
 import { answer } from '../data/answer'
 import { appLines } from '../data/apps'
 import { askedToAdd } from '../data/add-app'
@@ -15,13 +15,14 @@ import { AddApp } from './add-app'
 import { AppTable } from './app-table'
 
 export default function Apps() {
-  const { builds, insights, projects } = homeQueries()
-  const apps = () =>
+  const { builds, insights, projects } = homeQueries(false)
+  const apps = createMemo(() =>
     appLines(
       projects.data?.projects ?? [],
       answer(insights)?.projects ?? [],
       answer(builds)?.builds ?? [],
-    )
+    ),
+  )
   // `oore setup` ends on this page with the app's folder ready to add.
   const [search, setSearch] = useSearchParams()
   const asked = untrack(() => askedToAdd(search))
@@ -42,7 +43,7 @@ export default function Apps() {
   const trySample = async () => {
     try {
       const made = await sample.mutate()
-      navigate(links.app(made.project.id) ?? links.home())
+      navigate(links.app(made.project.id))
     } catch (cause) {
       overlays.notify(refusal(cause, 'Could not add the sample app'))
     }

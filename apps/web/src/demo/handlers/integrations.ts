@@ -5,6 +5,13 @@ import { ago } from '../seed'
 import type { Integration } from '@oore/client/models'
 import { requireDemoInstancePermission } from '../authorization'
 import { demoState } from '../state'
+import {
+  demoError,
+  demoNotFound,
+  findRepository,
+  nowEpoch,
+  paginate,
+} from './helpers'
 
 export const integrationHandlers = [
   demoApi.listOperatorIncidents(async ({ request }) => {
@@ -81,11 +88,10 @@ export const integrationHandlers = [
                 : left.updated_at - right.updated_at
         return direction * result
       })
-    const limit = Math.min(Number(url.searchParams.get('limit')) || 20, 200)
-    const offset = Number(url.searchParams.get('offset')) || 0
+    const page = paginate(integrations, url.searchParams, 20, 200)
     return HttpResponse.json({
-      integrations: integrations.slice(offset, offset + limit),
-      total: integrations.length,
+      integrations: page.items,
+      total: page.total,
       active_total: demoState.integrations.filter(
         (integration) => integration.status === 'active',
       ).length,
@@ -95,12 +101,7 @@ export const integrationHandlers = [
   demoApi.getIntegration(async ({ params }) => {
     await delay(150)
     const integration = demoState.integrations.find((i) => i.id === params.id)
-    if (!integration) {
-      return HttpResponse.json(
-        { error: 'Integration not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    if (!integration) return demoNotFound('Integration')
     const installations = demoState.installations[integration.id] ?? []
     const repos = demoState.repositories[integration.id] ?? []
     return HttpResponse.json({
@@ -143,17 +144,13 @@ export const integrationHandlers = [
       (candidate) => candidate.id === params.id,
     )
     if (demoState.scenario === 'degraded' && integration?.status === 'error') {
-      return HttpResponse.json(
-        {
-          error: 'Source synchronization is unavailable.',
-          code: 'source_error',
-        },
-        { status: 503 },
+      return demoError(
+        'Source synchronization is unavailable.',
+        'source_error',
+        503,
       )
     }
     const url = new URL(request.url)
-    const limit = Math.min(Number(url.searchParams.get('limit')) || 500, 500)
-    const offset = Math.max(Number(url.searchParams.get('offset')) || 0, 0)
     const repositories = demoState.repositories[String(params.id)] ?? []
     const query = url.searchParams.get('q')?.toLowerCase()
     const filtered = repositories.filter((repository) =>
@@ -167,9 +164,10 @@ export const integrationHandlers = [
             .some((value) => value?.toLowerCase().includes(query))
         : true,
     )
+    const page = paginate(filtered, url.searchParams, 500, 500)
     return HttpResponse.json({
-      repositories: filtered.slice(offset, offset + limit),
-      total: filtered.length,
+      repositories: page.items,
+      total: page.total,
     })
   }),
 
@@ -177,8 +175,6 @@ export const integrationHandlers = [
     await delay(150)
     const url = new URL(request.url)
     const query = url.searchParams.get('q')?.toLowerCase()
-    const limit = Math.min(Number(url.searchParams.get('limit')) || 100, 100)
-    const offset = Math.max(Number(url.searchParams.get('offset')) || 0, 0)
     const repositories = Object.entries(demoState.repositories)
       .flatMap(([integrationId, repositories]) => {
         const integration = demoState.integrations.find(
@@ -206,23 +202,17 @@ export const integrationHandlers = [
       )
       .slice()
       .sort((left, right) => left.full_name.localeCompare(right.full_name))
+    const page = paginate(repositories, url.searchParams, 100, 100)
     return HttpResponse.json({
-      repositories: repositories.slice(offset, offset + limit),
-      total: repositories.length,
+      repositories: page.items,
+      total: page.total,
     })
   }),
 
   demoApi.repositoryAvatar(async ({ params }) => {
     await delay(80)
-    const repository = Object.values(demoState.repositories)
-      .flatMap((repositories) => repositories ?? [])
-      .find((item) => item.id === params.id)
-    if (!repository) {
-      return HttpResponse.json(
-        { error: 'Repository not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    const repository = findRepository(String(params.id))
+    if (!repository) return demoNotFound('Repository')
     const initials = repository.full_name
       .split('/')
       .at(-1)!
@@ -375,7 +365,7 @@ export const integrationHandlers = [
         display_name: z.string().optional(),
       })
       .parse(await request.json())
-    const now = Math.floor(Date.now() / 1000)
+    const now = nowEpoch()
     const index =
       demoState.integrations.filter(
         (candidate) => candidate.provider === 'local_git',

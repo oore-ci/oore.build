@@ -36,7 +36,7 @@ export function useBuildFiles(builds: () => ReadonlyArray<Build>) {
     const { instance, token } = session()
     return {
       queryKey: [instance.id, 'build-files', ids],
-      enabled: !!token,
+      enabled: !!token && ids !== '',
       queryFn: async () => {
         try {
           const answer = await listBuildArtifacts({

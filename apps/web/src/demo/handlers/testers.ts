@@ -4,7 +4,6 @@ import type {
   ArtifactInstall,
   BuildRetention,
   BuildShare,
-  DeviceRegistration,
   LatestInstallLink,
   RecentFeedback,
   TesterGroup,
@@ -14,8 +13,9 @@ import type {
 import { demoApi } from './api'
 import { requireDemoProjectPermission } from '../authorization'
 import { getDemoPersonaFromRequest, getDemoProjectRole } from '../personas'
-import { BUILD_IDS, USER_IDS, ago } from '../seed'
+import { ago } from '../seed'
 import { demoState } from '../state'
+import { demoNotFound } from './helpers'
 
 const DAY = 86_400
 
@@ -44,64 +44,8 @@ function members(userIds: Array<string>): Array<TesterGroupMember> {
   return userIds.flatMap((id) => member(id) ?? [])
 }
 
-const groups = new Map<string, TesterGroup>([
-  [
-    'tg-demo-qa',
-    {
-      id: 'tg-demo-qa',
-      name: 'QA team',
-      members: members([USER_IDS.qaViewer, USER_IDS.developer, USER_IDS.admin]),
-      created_at: ago(DAY * 20),
-      updated_at: ago(DAY * 3),
-    },
-  ],
-  [
-    'tg-demo-design',
-    {
-      id: 'tg-demo-design',
-      name: 'Design review',
-      members: members([USER_IDS.owner, USER_IDS.qaViewer]),
-      created_at: ago(DAY * 12),
-      updated_at: ago(DAY * 12),
-    },
-  ],
-])
-
-const sharesByBuild = new Map<string, Array<BuildShare>>([
-  [
-    BUILD_IDS.succeeded1,
-    [
-      {
-        id: 'share-demo-001',
-        build_id: BUILD_IDS.succeeded1,
-        group_id: 'tg-demo-qa',
-        group_name: 'QA team',
-        message: 'Check the new checkout and saved addresses.',
-        sent_by_email: 'demo+developer@oore.build',
-        sent_at: ago(7200),
-        recipients: members([
-          USER_IDS.qaViewer,
-          USER_IDS.developer,
-          USER_IDS.admin,
-        ]).map((recipient, index) => ({
-          ...recipient,
-          installed_at: index < 2 ? ago(6000 - index * 1500) : null,
-          no_access: false,
-        })),
-      },
-    ],
-  ],
-])
-
-const linksByPipeline = new Map<string, Array<LatestInstallLink>>()
-const keptBuilds = new Set<string>()
-const registrations = new Map<
-  string,
-  { registration: DeviceRegistration; polls: number }
->()
-
 function seededLinks(pipelineId: string): Array<LatestInstallLink> {
-  const existing = linksByPipeline.get(pipelineId)
+  const existing = demoState.latestInstallLinks.get(pipelineId)
   if (existing) return existing
   const pipeline = demoState.pipelines.find((p) => p.id === pipelineId)
   const platforms = (pipeline?.execution_config.platforms ?? []).filter(
@@ -121,13 +65,13 @@ function seededLinks(pipelineId: string): Array<LatestInstallLink> {
       last_used_at: ago(3 * 3600),
       use_count: 14,
     }))
-  linksByPipeline.set(pipelineId, links)
+  demoState.latestInstallLinks.set(pipelineId, links)
   return links
 }
 
 function installsFor(buildId: string): Array<ArtifactInstall> {
   const artifact = demoState.artifacts[buildId]?.[0]
-  return (sharesByBuild.get(buildId) ?? [])
+  return (demoState.buildShares.get(buildId) ?? [])
     .flatMap((share) => share.recipients)
     .flatMap((recipient) =>
       recipient.installed_at
@@ -152,22 +96,13 @@ export function demoRetention(buildId: string): BuildRetention {
       ['rolling', 'paused', 'in_review', 'complete'].includes(release.state),
   )
   const build = demoState.builds.find((candidate) => candidate.id === buildId)
+  const kept = demoState.keptBuilds.has(buildId)
   return {
-    kept: keptBuilds.has(buildId),
+    kept,
     kept_by_release: live,
     kept_by_status: false,
-    expires_at:
-      keptBuilds.has(buildId) || live
-        ? null
-        : (build?.created_at ?? ago(0)) + 30 * DAY,
+    expires_at: kept || live ? null : (build?.created_at ?? ago(0)) + 30 * DAY,
   }
-}
-
-function notFound(what: string) {
-  return HttpResponse.json(
-    { error: `${what} not found`, code: 'not_found' },
-    { status: 404 },
-  )
 }
 
 function visibleBuild(request: Request, buildId: string) {
@@ -180,7 +115,7 @@ function visibleBuild(request: Request, buildId: string) {
 export const testerHandlers = [
   demoApi.listTesterGroups(async () => {
     await delay(120)
-    return HttpResponse.json({ groups: [...groups.values()] })
+    return HttpResponse.json({ groups: [...demoState.testerGroups.values()] })
   }),
 
   demoApi.createTesterGroup(async ({ request }) => {
@@ -192,13 +127,13 @@ export const testerHandlers = [
       created_at: ago(0),
       updated_at: ago(0),
     }
-    groups.set(group.id, group)
+    demoState.testerGroups.set(group.id, group)
     return HttpResponse.json(group)
   }),
 
   demoApi.updateTesterGroup(async ({ params, request }) => {
-    const existing = groups.get(String(params.group_id))
-    if (!existing) return notFound('Group')
+    const existing = demoState.testerGroups.get(String(params.group_id))
+    if (!existing) return demoNotFound('Group')
     const body = groupSchema.parse(await request.json())
     const group = {
       ...existing,
@@ -206,25 +141,27 @@ export const testerHandlers = [
       members: members(body.member_user_ids),
       updated_at: ago(0),
     }
-    groups.set(group.id, group)
+    demoState.testerGroups.set(group.id, group)
     return HttpResponse.json(group)
   }),
 
   demoApi.deleteTesterGroup(({ params }) => {
-    groups.delete(String(params.group_id))
+    demoState.testerGroups.delete(String(params.group_id))
     return new HttpResponse(null, { status: 204 })
   }),
 
   demoApi.listBuildShares(async ({ params, request }) => {
     await delay(120)
     const build = visibleBuild(request, String(params.build_id))
-    if (!build) return notFound('Build')
-    return HttpResponse.json({ shares: sharesByBuild.get(build.id) ?? [] })
+    if (!build) return demoNotFound('Build')
+    return HttpResponse.json({
+      shares: demoState.buildShares.get(build.id) ?? [],
+    })
   }),
 
   demoApi.sendBuildToGroup(async ({ params, request }) => {
     const build = visibleBuild(request, String(params.build_id))
-    if (!build) return notFound('Build')
+    if (!build) return demoNotFound('Build')
     const forbidden = requireDemoProjectPermission(
       request,
       build.project_id,
@@ -232,8 +169,8 @@ export const testerHandlers = [
     )
     if (forbidden) return forbidden
     const body = sendSchema.parse(await request.json())
-    const group = groups.get(body.group_id)
-    if (!group) return notFound('Group')
+    const group = demoState.testerGroups.get(body.group_id)
+    if (!group) return demoNotFound('Group')
     const share: BuildShare = {
       id: `share-demo-${crypto.randomUUID().slice(0, 8)}`,
       build_id: build.id,
@@ -248,24 +185,27 @@ export const testerHandlers = [
         no_access: false,
       })),
     }
-    sharesByBuild.set(build.id, [share, ...(sharesByBuild.get(build.id) ?? [])])
+    demoState.buildShares.set(build.id, [
+      share,
+      ...(demoState.buildShares.get(build.id) ?? []),
+    ])
     return HttpResponse.json(share)
   }),
 
   demoApi.listBuildInstalls(async ({ params, request }) => {
     await delay(120)
     const build = visibleBuild(request, String(params.build_id))
-    if (!build) return notFound('Build')
+    if (!build) return demoNotFound('Build')
     return HttpResponse.json({ installs: installsFor(build.id) })
   }),
 
   demoApi.keepBuild(({ params }) => {
-    keptBuilds.add(String(params.build_id))
+    demoState.keptBuilds.add(String(params.build_id))
     return new HttpResponse(null, { status: 204 })
   }),
 
   demoApi.unkeepBuild(({ params }) => {
-    keptBuilds.delete(String(params.build_id))
+    demoState.keptBuilds.delete(String(params.build_id))
     return new HttpResponse(null, { status: 204 })
   }),
 
@@ -292,7 +232,7 @@ export const testerHandlers = [
       last_used_at: null,
       use_count: 0,
     }
-    linksByPipeline.set(pipelineId, [
+    demoState.latestInstallLinks.set(pipelineId, [
       ...seededLinks(pipelineId),
       { ...link, url: null },
     ])
@@ -300,8 +240,8 @@ export const testerHandlers = [
   }),
 
   demoApi.deleteLatestInstallLink(({ params }) => {
-    for (const [pipelineId, links] of linksByPipeline) {
-      linksByPipeline.set(
+    for (const [pipelineId, links] of demoState.latestInstallLinks) {
+      demoState.latestInstallLinks.set(
         pipelineId,
         links.filter((link) => link.id !== params.link_id),
       )
@@ -336,22 +276,24 @@ export const testerHandlers = [
     await delay(300)
     const body = registrationSchema.parse(await request.json())
     const id = `devreg-demo-${crypto.randomUUID().slice(0, 8)}`
-    const registration: DeviceRegistration = {
+    const registration = {
       id,
       pipeline_id: String(params.pipeline_id),
-      state: 'pending',
+      state: 'pending' as const,
       device_name: body.device_name ?? null,
       profile_url: `${globalThis.location.origin}/install/register-device/demo/profile.mobileconfig`,
       created_at: ago(0),
       expires_at: ago(-15 * 60),
     }
-    registrations.set(id, { registration, polls: 0 })
+    demoState.deviceRegistrations.set(id, { registration, polls: 0 })
     return HttpResponse.json(registration)
   }),
 
   demoApi.getDeviceRegistration(({ params }) => {
-    const entry = registrations.get(String(params.registration_id))
-    if (!entry) return notFound('Registration')
+    const entry = demoState.deviceRegistrations.get(
+      String(params.registration_id),
+    )
+    if (!entry) return demoNotFound('Registration')
     entry.polls += 1
     // The demo phone "installs" the profile after a few seconds.
     if (entry.polls > 2) {

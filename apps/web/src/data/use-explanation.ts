@@ -8,7 +8,7 @@ import {
 } from '@oore/client/solid-query'
 import { useMutation, useQuery } from '@tanstack/solid-query'
 import { untrack } from 'solid-js'
-import { cache, scoped, spared } from './cache'
+import { cache, scoped, spared, when } from './cache'
 import { client } from './client'
 import { explanationPoll } from './explanation'
 
@@ -16,17 +16,19 @@ const MS = 1000
 
 /** What the build's tests said. A build that ran none answers no summary. */
 export function useBuildTests(buildId: () => string, ended: () => boolean) {
-  return useQuery(() => {
-    const options = spared(
-      scoped(
-        getBuildTestResultsOptions({
-          client: client(),
-          path: { build_id: buildId() },
-        }),
+  return useQuery(() =>
+    when(
+      spared(
+        scoped(
+          getBuildTestResultsOptions({
+            client: client(),
+            path: { build_id: buildId() },
+          }),
+        ),
       ),
-    )
-    return { ...options, enabled: options.enabled && ended() }
-  })
+      ended(),
+    ),
+  )
 }
 
 /**
@@ -48,15 +50,11 @@ export function useExplanation(
         }),
       ),
     )
-  const found = useQuery(() => {
-    const options = asked()
-    return {
-      ...options,
-      enabled: options.enabled && stopped(),
-      refetchInterval: (query) =>
-        explanationPoll(query.state.data, untrack(finishedAt), Date.now() / MS),
-    }
-  })
+  const found = useQuery(() => ({
+    ...when(asked(), stopped()),
+    refetchInterval: (query) =>
+      explanationPoll(query.state.data, untrack(finishedAt), Date.now() / MS),
+  }))
   const meta = useQuery(() =>
     spared(scoped(getInstanceMetaOptions({ client: client() }))),
   )

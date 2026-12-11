@@ -193,6 +193,7 @@ function UpdatesPage(props: {
       ? web
       : (backend ?? web)
   }
+  const diffs = createMemo(() => changes(told()))
 
   return (
     <Page
@@ -257,7 +258,7 @@ function UpdatesPage(props: {
           </For>
         </Section>
       </Show>
-      <Show when={changes(told()).length > 0}>
+      <Show when={diffs().length > 0}>
         <Section
           title="What changes"
           action={
@@ -266,7 +267,7 @@ function UpdatesPage(props: {
               : undefined
           }
         >
-          <For each={changes(told())} keyed={(change) => change.id}>
+          <For each={diffs()} keyed={(change) => change.id}>
             {(change) => (
               <Row title={change().text} href={change().href}>
                 <Mono>{change().version}</Mono>

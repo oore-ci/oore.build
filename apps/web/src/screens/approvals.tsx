@@ -2,7 +2,7 @@
 import type { ApprovalRequest } from '@oore/client/models'
 import { listApprovalRequestsOptions } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
-import { For, Show } from 'solid-js'
+import { createMemo, For, Show } from 'solid-js'
 import { approvalState, asker, decided, isWaiting } from '../data/approvals'
 import { scoped } from '../data/cache'
 import { client } from '../data/client'
@@ -21,8 +21,10 @@ export default function Approvals() {
   )
   const decision = useDecision()
   const all = (): Array<ApprovalRequest> => listed.data?.approval_requests ?? []
-  const waiting = () => all().filter(isWaiting)
-  const recent = () => all().filter((request) => !isWaiting(request))
+  const waiting = createMemo(() => all().filter(isWaiting))
+  const recent = createMemo(() =>
+    all().filter((request) => !isWaiting(request)),
+  )
 
   return (
     <Page title="Approvals">

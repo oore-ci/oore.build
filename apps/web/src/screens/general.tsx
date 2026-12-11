@@ -14,7 +14,7 @@ import {
   getInstancePreferencesOptions,
 } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
-import { createSignal, For, Show } from 'solid-js'
+import { createMemo, createSignal, For, Show } from 'solid-js'
 import { answer } from '../data/answer'
 import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
@@ -74,7 +74,8 @@ function GeneralPage(props: {
   )
   const stops = () => (remote() ? [] : blockers(answer(preflight)))
 
-  const before = () => generalEdit(props.preferences, props.ai)
+  const before = createMemo(() => generalEdit(props.preferences, props.ai))
+  const address = createMemo(() => networkLine(props.network))
   const [typed, setTyped] = createSignal<GeneralEdit>()
   const now = () => typed() ?? before()
   const set = <Key extends keyof GeneralEdit>(key: Key) => {
@@ -101,6 +102,17 @@ function GeneralPage(props: {
   const [network, setNetwork] = createSignal<NetworkEdit>()
   const [signIn, setSignIn] = createSignal<SignInEdit>()
   const [missing, setMissing] = createSignal<string>()
+  const draftField =
+    <Draft extends NetworkEdit | SignInEdit>(
+      update: (next: (now: Draft | undefined) => Draft | undefined) => void,
+    ) =>
+    <Key extends keyof Draft>(key: Key, clearMissing = false) =>
+    (value: Draft[Key]) => {
+      if (clearMissing) setMissing(undefined)
+      update((edit) => (edit ? { ...edit, [key]: value } : edit))
+    }
+  const setNet = draftField(setNetwork)
+  const setSign = draftField(setSignIn)
   const saveNetwork = async () => {
     const edit = network()
     if (!edit) return
@@ -189,8 +201,8 @@ function GeneralPage(props: {
         aside={owner() ? undefined : remote() ? 'On' : 'Off'}
         action={reaching()}
       >
-        <Row title="Address" meta={networkLine(props.network)}>
-          {networkLine(props.network) ? undefined : 'Not set'}
+        <Row title="Address" meta={address()}>
+          {address() ? undefined : 'Not set'}
           {edits('Address', openNetwork)}
         </Row>
         <Row
@@ -293,27 +305,19 @@ function GeneralPage(props: {
           label="Public URL"
           placeholder="https://ci.team.dev"
           value={network()?.publicUrl ?? ''}
-          onChange={(publicUrl) => {
-            setMissing(undefined)
-            setNetwork((edit) => (edit ? { ...edit, publicUrl } : edit))
-          }}
+          onChange={setNet('publicUrl', true)}
         />
         <Field
           kind="code"
           label="Allowed origins"
           value={network()?.origins ?? ''}
-          onChange={(origins) => {
-            setMissing(undefined)
-            setNetwork((edit) => (edit ? { ...edit, origins } : edit))
-          }}
+          onChange={setNet('origins', true)}
         />
         <Field
           kind="code"
           label="Downloads URL"
           value={network()?.artifactUrl ?? ''}
-          onChange={(artifactUrl) =>
-            setNetwork((edit) => (edit ? { ...edit, artifactUrl } : edit))
-          }
+          onChange={setNet('artifactUrl')}
         />
       </Sheet>
       <Sheet
@@ -338,9 +342,7 @@ function GeneralPage(props: {
           onChange={(next) => {
             const picked = SIGN_INS.find((each) => each.id === next)
             setMissing(undefined)
-            if (picked) {
-              setSignIn((edit) => (edit ? { ...edit, mode: picked.id } : edit))
-            }
+            if (picked) setSign('mode')(picked.id)
           }}
         />
         <Show
@@ -351,26 +353,20 @@ function GeneralPage(props: {
                 kind="code"
                 label="Issuer URL"
                 value={signIn()?.issuer ?? ''}
-                onChange={(issuer) =>
-                  setSignIn((edit) => (edit ? { ...edit, issuer } : edit))
-                }
+                onChange={setSign('issuer')}
               />
               <Field
                 kind="code"
                 label="Client ID"
                 value={signIn()?.clientId ?? ''}
-                onChange={(clientId) =>
-                  setSignIn((edit) => (edit ? { ...edit, clientId } : edit))
-                }
+                onChange={setSign('clientId')}
               />
               <Field
                 kind="secret"
                 label="Client secret"
                 stored={answer(oidc)?.has_client_secret}
                 value={signIn()?.clientSecret ?? ''}
-                onChange={(clientSecret) =>
-                  setSignIn((edit) => (edit ? { ...edit, clientSecret } : edit))
-                }
+                onChange={setSign('clientSecret')}
               />
             </>
           }
@@ -379,27 +375,21 @@ function GeneralPage(props: {
             kind="code"
             label="Email header"
             value={signIn()?.header ?? ''}
-            onChange={(header) =>
-              setSignIn((edit) => (edit ? { ...edit, header } : edit))
-            }
+            onChange={setSign('header')}
           />
           <Field
             kind="code"
             label="Proxy addresses"
             placeholder="10.0.0.0/8"
             value={signIn()?.proxies ?? ''}
-            onChange={(proxies) =>
-              setSignIn((edit) => (edit ? { ...edit, proxies } : edit))
-            }
+            onChange={setSign('proxies')}
           />
           <Field
             kind="secret"
             label="Shared secret"
             stored={answer(proxy)?.settings.has_shared_secret}
             value={signIn()?.sharedSecret ?? ''}
-            onChange={(sharedSecret) =>
-              setSignIn((edit) => (edit ? { ...edit, sharedSecret } : edit))
-            }
+            onChange={setSign('sharedSecret')}
           />
         </Show>
       </Sheet>

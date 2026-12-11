@@ -8,7 +8,7 @@ import { getBuildLogs } from '@oore/client/operations'
 import { getBuildLogsOptions } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
 import { createEffect, createMemo, createSignal, untrack } from 'solid-js'
-import { scoped } from './cache'
+import { scoped, when } from './cache'
 import { client } from './client'
 import { createLogFrameBatcher, mergeBuildLogChunks } from './log-merge'
 import { session } from './session'
@@ -168,11 +168,12 @@ export function useBuildLog(
   const whole = useQuery(() => {
     const api = client()
     const id = buildId()
-    const options = scoped(
-      getBuildLogsOptions({ client: api, path: { build_id: id } }),
+    const options = when(
+      scoped(getBuildLogsOptions({ client: api, path: { build_id: id } })),
+      !going(),
     )
     return {
-      enabled: options.enabled && !going(),
+      enabled: options.enabled,
       queryKey: options.queryKey,
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         wholeLog(api, id, signal),

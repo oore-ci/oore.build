@@ -17,7 +17,7 @@ import {
   listSigningIdentitiesOptions,
 } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
-import { createSignal, For, Show } from 'solid-js'
+import { createMemo, createSignal, For, Show } from 'solid-js'
 import { answer } from '../data/answer'
 import {
   APP_ROLES,
@@ -25,7 +25,7 @@ import {
   rolesFor,
   useAppActions,
 } from '../data/app-actions'
-import { scoped, spared } from '../data/cache'
+import { scoped, spared, when } from '../data/cache'
 import { client } from '../data/client'
 import { seesEveryApp } from '../data/permissions'
 import { session } from '../data/session'
@@ -42,6 +42,7 @@ import {
   Section,
   Sheet,
   useOverlays,
+  type MenuItem,
 } from '../kit'
 import { Secrets } from './secrets'
 import { SigningSheet } from './signing-sheet'
@@ -63,6 +64,40 @@ function checked(last: { ok: boolean; message: string } | null | undefined) {
     : { state: 'bad' as const, wrong: last.message }
 }
 
+function StoreRow(props: {
+  title: string
+  check: { ok: boolean; message: string } | null | undefined
+  connected: boolean
+  canConnect: boolean
+  details: string
+  actions: Array<MenuItem>
+  onConnect: () => void
+}) {
+  const last = () => checked(props.check)
+  return (
+    <Row
+      state={last().state}
+      title={props.title}
+      meta={
+        <Show when={last().wrong} fallback={props.details}>
+          {(wrong) => <Bad>{wrong()}</Bad>}
+        </Show>
+      }
+    >
+      <Show
+        when={props.connected}
+        fallback={
+          <Show when={props.canConnect}>
+            <Button onClick={() => props.onConnect()}>Connect</Button>
+          </Show>
+        }
+      >
+        <Menu label={`${props.title} actions`} items={props.actions} />
+      </Show>
+    </Row>
+  )
+}
+
 function Stores(props: { project: Project; actions: Actions }) {
   const overlays = useOverlays()
   const path = () => ({ project_id: props.project.id })
@@ -70,15 +105,12 @@ function Stores(props: { project: Project; actions: Actions }) {
     spared(scoped(getProjectStoresOptions({ client: client(), path: path() }))),
   )
   // App Store keys belong to the instance; only its admins can list them.
-  const keys = useQuery(() => {
-    const options = spared(
-      scoped(listAppStoreConnectKeysOptions({ client: client() })),
-    )
-    return {
-      ...options,
-      enabled: options.enabled && seesEveryApp(session().role),
-    }
-  })
+  const keys = useQuery(() =>
+    when(
+      spared(scoped(listAppStoreConnectKeysOptions({ client: client() }))),
+      seesEveryApp(session().role),
+    ),
+  )
   const secrets = useQuery(() =>
     spared(
       scoped(listProjectSecretsOptions({ client: client(), path: path() })),
@@ -251,31 +283,32 @@ function Stores(props: { project: Project; actions: Actions }) {
       action={{ verb: 'Add signing', onAct: () => setSigningSheet('new') }}
     >
       <For each={identities()} keyed={(identity) => identity.id}>
-        {(identity) => (
-          <Row
-            state={
-              identityLine(identity(), nowSeconds()).bad ? 'bad' : undefined
-            }
-            title={identity().name}
-            meta={identityLine(identity(), nowSeconds()).text}
-          >
-            <Menu
-              label={`${identity().name} actions`}
-              items={[
-                {
-                  title: 'Replace files',
-                  onAct: () => {
-                    setSigningSheet(identity())
+        {(identity) => {
+          const line = createMemo(() => identityLine(identity(), nowSeconds()))
+          return (
+            <Row
+              state={line().bad ? 'bad' : undefined}
+              title={identity().name}
+              meta={line().text}
+            >
+              <Menu
+                label={`${identity().name} actions`}
+                items={[
+                  {
+                    title: 'Replace files',
+                    onAct: () => {
+                      setSigningSheet(identity())
+                    },
                   },
-                },
-                {
-                  title: 'Delete',
-                  onAct: () => void removeIdentity(identity()),
-                },
-              ]}
-            />
-          </Row>
-        )}
+                  {
+                    title: 'Delete',
+                    onAct: () => void removeIdentity(identity()),
+                  },
+                ]}
+              />
+            </Row>
+          )
+        }}
       </For>
       <SigningSheet
         open={signingSheet() !== undefined}
@@ -283,56 +316,28 @@ function Stores(props: { project: Project; actions: Actions }) {
         replaces={replaced()}
         onClose={() => setSigningSheet(undefined)}
       />
-      <Row
-        state={checked(appStore()?.last_check).state}
+      <StoreRow
         title="App Store"
-        meta={
-          <Show
-            when={checked(appStore()?.last_check).wrong}
-            fallback={[appStore()?.key.name, appStore()?.bundle_id]
-              .filter(Boolean)
-              .join(' · ')}
-          >
-            {(wrong) => <Bad>{wrong()}</Bad>}
-          </Show>
-        }
-      >
-        <Show
-          when={appStore()}
-          fallback={
-            <Show when={keyChoices().length > 0}>
-              <Button onClick={() => open('appStore')}>Connect</Button>
-            </Show>
-          }
-        >
-          <Menu label="App Store actions" items={menu('appStore')} />
-        </Show>
-      </Row>
-      <Row
-        state={checked(play()?.last_check).state}
+        check={appStore()?.last_check}
+        connected={Boolean(appStore())}
+        canConnect={keyChoices().length > 0}
+        details={[appStore()?.key.name, appStore()?.bundle_id]
+          .filter(Boolean)
+          .join(' · ')}
+        actions={menu('appStore')}
+        onConnect={() => open('appStore')}
+      />
+      <StoreRow
         title="Google Play"
-        meta={
-          <Show
-            when={checked(play()?.last_check).wrong}
-            fallback={[play()?.package_name, play()?.service_account_secret]
-              .filter(Boolean)
-              .join(' · ')}
-          >
-            {(wrong) => <Bad>{wrong()}</Bad>}
-          </Show>
-        }
-      >
-        <Show
-          when={play()}
-          fallback={
-            <Show when={secretChoices().length > 0}>
-              <Button onClick={() => open('play')}>Connect</Button>
-            </Show>
-          }
-        >
-          <Menu label="Google Play actions" items={menu('play')} />
-        </Show>
-      </Row>
+        check={play()?.last_check}
+        connected={Boolean(play())}
+        canConnect={secretChoices().length > 0}
+        details={[play()?.package_name, play()?.service_account_secret]
+          .filter(Boolean)
+          .join(' · ')}
+        actions={menu('play')}
+        onConnect={() => open('play')}
+      />
       <Sheet
         open={editing() !== undefined}
         title={editing() === 'appStore' ? 'App Store' : 'Google Play'}
@@ -392,25 +397,27 @@ function Access(props: { project: Project; actions: Actions }) {
   const [adding, setAdding] = createSignal(false)
   const [person, setPerson] = createSignal('')
   const [role, setRole] = createSignal<ProjectRole>('developer')
-  const others = useQuery(() => {
-    const options = scoped(
-      listProjectMemberCandidatesOptions({ client: client(), path: path() }),
-    )
-    return { ...options, enabled: options.enabled && adding() }
-  })
+  const others = useQuery(() =>
+    when(
+      scoped(
+        listProjectMemberCandidatesOptions({ client: client(), path: path() }),
+      ),
+      adding(),
+    ),
+  )
   const members = () => answer(asked)?.members ?? []
-  const choices = () =>
-    (others.isSuccess ? others.data.candidates : []).map((candidate) => ({
+  const candidates = createMemo(() =>
+    others.isSuccess ? others.data.candidates : [],
+  )
+  const choices = createMemo(() =>
+    candidates().map((candidate) => ({
       id: candidate.id,
       title: candidate.display_name ?? candidate.email,
-    }))
+    })),
+  )
   const picked = () => person() || choices()[0]?.id || ''
   const roles = () =>
-    rolesFor(
-      (others.isSuccess ? others.data.candidates : []).find(
-        (candidate) => candidate.id === picked(),
-      )?.role,
-    )
+    rolesFor(candidates().find((candidate) => candidate.id === picked())?.role)
   const pickedRole = () =>
     roles().find((each) => each.id === role())?.id ?? roles()[0]?.id ?? role()
   const name = (member: ProjectMember) =>

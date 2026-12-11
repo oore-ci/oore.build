@@ -51,8 +51,8 @@ export function BuildList(props: {
   const total = () => asked[0]?.data?.total ?? 0
   const loadingMore = () =>
     asked.some((page, index) => index > 0 && page.isPending)
-  const moving = () => movingFirst(builds())
-  const finished = () => builds().filter((build) => !isGoing(build))
+  const moving = createMemo(() => movingFirst(builds()))
+  const finished = createMemo(() => builds().filter((build) => !isGoing(build)))
 
   return (
     <Show when={builds().length > 0} fallback={<Empty title={props.nothing} />}>
@@ -68,17 +68,17 @@ export function BuildList(props: {
           <For each={finished()} keyed={(build) => build.id}>
             {(build) => <BuildRow build={build()} app={props.app} />}
           </For>
-          <Show when={builds().length < total()}>
-            <Row title={`${builds().length} of ${total()}`}>
-              <Button
-                pending={loadingMore()}
-                onClick={() => setPages((count) => count + 1)}
-              >
-                Show more
-              </Button>
-            </Row>
-          </Show>
         </Section>
+      </Show>
+      <Show when={builds().length < total()}>
+        <Row title={`${builds().length} of ${total()}`}>
+          <Button
+            pending={loadingMore()}
+            onClick={() => setPages((count) => count + 1)}
+          >
+            Show more
+          </Button>
+        </Row>
       </Show>
     </Show>
   )

@@ -6,10 +6,9 @@ import {
   deleteSigningIdentity,
   updateSigningIdentity,
 } from '@oore/client/operations'
-import { useMutation } from '@tanstack/solid-query'
 import { client } from './client'
 import { base64 } from './files'
-import { refresh } from './refresh'
+import { mutateAction } from './refresh'
 import type { IdentityUpload } from './signing'
 
 async function body(
@@ -49,13 +48,9 @@ async function body(
 }
 
 export function useSigningActions(projectId: () => string) {
-  const changed = () => refresh('Projects', 'Pipeline Signing')
   /** Adds an identity, or replaces the files of the one named. */
-  const save = useMutation(() => ({
-    mutationFn: async (sent: {
-      upload: IdentityUpload
-      replaces: string | undefined
-    }) => {
+  const save = mutateAction(
+    async (sent: { upload: IdentityUpload; replaces: string | undefined }) => {
       const made = await body(sent.upload)
       return sent.replaces
         ? updateSigningIdentity({
@@ -69,15 +64,17 @@ export function useSigningActions(projectId: () => string) {
             body: made,
           })
     },
-    onSuccess: changed,
-  }))
-  const remove = useMutation(() => ({
-    mutationFn: (identityId: string) =>
+    'Projects',
+    'Pipeline Signing',
+  )
+  const remove = mutateAction(
+    (identityId: string) =>
       deleteSigningIdentity({
         client: client(),
         path: { project_id: projectId(), identity_id: identityId },
       }),
-    onSuccess: changed,
-  }))
+    'Projects',
+    'Pipeline Signing',
+  )
   return { remove, save }
 }

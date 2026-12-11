@@ -13,7 +13,7 @@ import {
 } from '@oore/client/solid-query'
 import { useNavigate, useParams, useSearchParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
-import { createSignal, For, Show } from 'solid-js'
+import { createMemo, createSignal, For, lazy, Loading, Show } from 'solid-js'
 import { answer } from '../data/answer'
 import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
@@ -42,11 +42,16 @@ import {
   type MenuItem,
   type Tab,
 } from '../kit'
-import { BuildList } from './build-list'
 import { BuildRow } from './build-row'
 import { PipelineSetup } from './pipeline-setup'
 import { RunBuild } from './run-build'
-import { Secrets } from './secrets'
+
+const BuildList = lazy(() =>
+  import('./build-list').then((module) => ({ default: module.BuildList })),
+)
+const Secrets = lazy(() =>
+  import('./secrets').then((module) => ({ default: module.Secrets })),
+)
 
 const RECENT = 5
 
@@ -92,15 +97,18 @@ function Overview(props: {
       <Show when={workflows().length > 0}>
         <Section title="Workflows">
           <For each={workflows()} keyed={(workflow) => workflow.name}>
-            {(workflow) => (
-              <Row
-                state={workflowLine(workflow()).bad ? 'bad' : undefined}
-                title={workflow().name}
-                meta={workflowLine(workflow()).text}
-              >
-                {workflow().triggers.join(', ')}
-              </Row>
-            )}
+            {(workflow) => {
+              const line = createMemo(() => workflowLine(workflow()))
+              return (
+                <Row
+                  state={line().bad ? 'bad' : undefined}
+                  title={workflow().name}
+                  meta={line().text}
+                >
+                  {workflow().triggers.join(', ')}
+                </Row>
+              )
+            }}
           </For>
         </Section>
       </Show>
@@ -182,7 +190,7 @@ function PipelinePage(props: {
     try {
       await actions.remove.mutate()
       overlays.notify(`Deleted ${pipeline().name}`)
-      navigate(links.app(props.project.id) ?? links.home())
+      navigate(links.app(props.project.id))
     } catch {
       overlays.notify('Could not delete the pipeline')
     }
@@ -220,11 +228,13 @@ function PipelinePage(props: {
       title: 'Builds',
       count: props.detail.build_count,
       body: () => (
-        <BuildList
-          filter={{ pipeline_id: pipeline().id }}
-          nothing="No builds yet"
-          app={false}
-        />
+        <Loading>
+          <BuildList
+            filter={{ pipeline_id: pipeline().id }}
+            nothing="No builds yet"
+            app={false}
+          />
+        </Loading>
       ),
     },
     ...(edits()
@@ -232,7 +242,11 @@ function PipelinePage(props: {
           {
             id: 'secrets',
             title: 'Secrets',
-            body: () => <Secrets scope={{ pipelineId: pipeline().id }} />,
+            body: () => (
+              <Loading>
+                <Secrets scope={{ pipelineId: pipeline().id }} />
+              </Loading>
+            ),
           },
         ]
       : []),

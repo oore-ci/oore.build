@@ -6,7 +6,7 @@ import {
   getReleaseNotesOptions,
 } from '@oore/client/solid-query'
 import { useMutation, useQuery } from '@tanstack/solid-query'
-import { scoped, spared } from './cache'
+import { scoped, spared, when } from './cache'
 import { client } from './client'
 import { registeringPoll } from './tester-build'
 
@@ -17,15 +17,17 @@ export function useReleaseNotes(
 ) {
   return useQuery(() => {
     const version = versionName()
-    const options = spared(
-      scoped(
-        getReleaseNotesOptions({
-          client: client(),
-          path: { project_id: projectId(), version_name: version ?? '' },
-        }),
+    return when(
+      spared(
+        scoped(
+          getReleaseNotesOptions({
+            client: client(),
+            path: { project_id: projectId(), version_name: version ?? '' },
+          }),
+        ),
       ),
+      !!version,
     )
-    return { ...options, enabled: options.enabled && !!version }
   })
 }
 

@@ -1,9 +1,8 @@
 // Starting a build by hand.
 import type { Pipeline } from '@oore/client/models'
 import { createBuild } from '@oore/client/operations'
-import { useMutation } from '@tanstack/solid-query'
 import { client } from './client'
-import { refresh } from './refresh'
+import { mutateAction } from './refresh'
 
 export interface Run {
   projectId: string
@@ -21,8 +20,8 @@ export function startable(pipelines: ReadonlyArray<Pipeline>): Array<Pipeline> {
 }
 
 export function useRunBuild() {
-  return useMutation(() => ({
-    mutationFn: (run: Run) =>
+  return mutateAction(
+    (run: Run) =>
       createBuild({
         client: client(),
         path: { project_id: run.projectId },
@@ -32,6 +31,7 @@ export function useRunBuild() {
           workflow: run.workflow || undefined,
         },
       }),
-    onSuccess: () => refresh('Builds', 'Projects'),
-  }))
+    'Builds',
+    'Projects',
+  )
 }

@@ -4,6 +4,7 @@ import * as z from 'zod'
 import { ago } from '../seed'
 import { requireDemoInstancePermission } from '../authorization'
 import { demoState } from '../state'
+import { demoNotFound, paginate } from './helpers'
 
 export const runnerHandlers = [
   demoApi.listRunners(async ({ request }) => {
@@ -12,8 +13,6 @@ export const runnerHandlers = [
     const query = url.searchParams.get('q')?.toLowerCase()
     const sort = url.searchParams.get('sort') ?? 'created_at'
     const direction = url.searchParams.get('direction') === 'asc' ? 1 : -1
-    const limit = Math.min(Number(url.searchParams.get('limit')) || 20, 100)
-    const offset = Math.max(Number(url.searchParams.get('offset')) || 0, 0)
     const runners = demoState.runners
       .filter((runner) =>
         query
@@ -45,9 +44,10 @@ export const runnerHandlers = [
           String(leftValue ?? '').localeCompare(String(rightValue ?? ''))
         )
       })
+    const page = paginate(runners, url.searchParams, 20, 100)
     return HttpResponse.json({
-      runners: runners.slice(offset, offset + limit),
-      total: runners.length,
+      runners: page.items,
+      total: page.total,
       online_total: demoState.runners.filter(
         (runner) => runner.status === 'online' || runner.status === 'busy',
       ).length,
@@ -61,12 +61,7 @@ export const runnerHandlers = [
   demoApi.getRunner(async ({ params }) => {
     await delay(150)
     const runner = demoState.runners.find((r) => r.id === params.runner_id)
-    if (!runner) {
-      return HttpResponse.json(
-        { error: 'Runner not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    if (!runner) return demoNotFound('Runner')
     return HttpResponse.json({ runner })
   }),
 
@@ -75,12 +70,7 @@ export const runnerHandlers = [
     const forbidden = requireDemoInstancePermission(request, 'runners:write')
     if (forbidden) return forbidden
     const index = demoState.runners.findIndex((r) => r.id === params.runner_id)
-    if (index === -1) {
-      return HttpResponse.json(
-        { error: 'Runner not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    if (index === -1) return demoNotFound('Runner')
     demoState.runners.splice(index, 1)
     return new HttpResponse(null, { status: 204 })
   }),
@@ -97,12 +87,7 @@ export const runnerHandlers = [
       })
       .parse(await request.json())
     const runner = demoState.runners.find((r) => r.id === params.runner_id)
-    if (!runner) {
-      return HttpResponse.json(
-        { error: 'Runner not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    if (!runner) return demoNotFound('Runner')
     if (body.custom_labels) {
       const previous = new Set(runner.custom_labels ?? [])
       const detected = (runner.labels ?? []).filter(
@@ -121,12 +106,7 @@ export const runnerHandlers = [
       const forbidden = requireDemoInstancePermission(request, 'runners:write')
       if (forbidden) return forbidden
       const runner = demoState.runners.find((r) => r.id === params.runner_id)
-      if (!runner) {
-        return HttpResponse.json(
-          { error: 'Runner not found', code: 'not_found' },
-          { status: 404 },
-        )
-      }
+      if (!runner) return demoNotFound('Runner')
       Object.assign(runner, {
         cache_purge_requested_at: ago(0),
         updated_at: ago(0),

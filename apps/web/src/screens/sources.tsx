@@ -108,7 +108,7 @@ export default function Sources() {
       if (now.kind === 'github') {
         const said = await actions.github.mutate({
           webhook_url: urls().githubWebhook,
-          redirect_url: `${location.origin}${links.sources() ?? ''}`,
+          redirect_url: `${location.origin}${links.sources()}`,
         })
         location.assign(said.create_url)
         return
@@ -116,7 +116,7 @@ export default function Sources() {
       if (now.kind === 'gitlab') {
         const said = await actions.gitlab.mutate(gitlabBody(now))
         setEdit(undefined)
-        navigate(links.source(said.integration.id) ?? links.home())
+        navigate(links.source(said.integration.id))
         return
       }
       await actions.folder.mutate({

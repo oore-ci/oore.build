@@ -21,6 +21,11 @@ import {
   keepSetupSession,
   setupSession,
 } from './setup-session'
+import {
+  OIDC_FLOW_KEY,
+  OIDC_INSTANCE_KEY,
+  OIDC_STATE_KEY,
+} from './sign-in-actions'
 
 const SETUP = new Set(['Setup'])
 
@@ -37,6 +42,14 @@ function held() {
   return clientWith(now.token)
 }
 
+async function step(
+  work: () => Promise<{ session_expires_at?: number | null }>,
+): Promise<void> {
+  const answer = await work()
+  extendSetupSession(answer.session_expires_at)
+  await asked()
+}
+
 export async function startSetup(token: string): Promise<void> {
   const answer = await verifyBootstrapToken({
     client: client(),
@@ -49,37 +62,33 @@ export async function startSetup(token: string): Promise<void> {
   await asked()
 }
 
-export async function chooseAccess(access: Access): Promise<void> {
-  const answer = await setupPreferences({
-    client: held(),
-    body:
-      access === 'local'
-        ? { runtime_mode: 'local' }
-        : { runtime_mode: 'remote', remote_auth_mode: access },
-  })
-  extendSetupSession(answer.session_expires_at)
-  await asked()
+export function chooseAccess(access: Access): Promise<void> {
+  return step(() =>
+    setupPreferences({
+      client: held(),
+      body:
+        access === 'local'
+          ? { runtime_mode: 'local' }
+          : { runtime_mode: 'remote', remote_auth_mode: access },
+    }),
+  )
 }
 
-export async function saveProvider(body: OidcConfigureRequest): Promise<void> {
-  const answer = await configureOidc({ client: held(), body })
-  extendSetupSession(answer.session_expires_at)
-  await asked()
+export function saveProvider(body: OidcConfigureRequest): Promise<void> {
+  return step(() => configureOidc({ client: held(), body }))
 }
 
-export async function createLocalOwner(email: string): Promise<void> {
-  const answer = await setupLocalOwnerCreate({
-    client: held(),
-    body: { email },
-  })
-  extendSetupSession(answer.session_expires_at)
-  await asked()
+export function createLocalOwner(email: string): Promise<void> {
+  return step(() =>
+    setupLocalOwnerCreate({
+      client: held(),
+      body: { email },
+    }),
+  )
 }
 
-export async function claimProxyOwner(): Promise<void> {
-  const answer = await setupOwnerClaimTrustedProxy({ client: held() })
-  extendSetupSession(answer.session_expires_at)
-  await asked()
+export function claimProxyOwner(): Promise<void> {
+  return step(() => setupOwnerClaimTrustedProxy({ client: held() }))
 }
 
 /** Leaves for the identity provider; `/auth/callback` finishes the proof. */
@@ -88,9 +97,9 @@ export async function proveOwner(): Promise<void> {
     client: held(),
     body: { redirect_uri: `${location.origin}/auth/callback` },
   })
-  sessionStorage.setItem('oore_oidc_state', started.state)
-  sessionStorage.setItem('oore_oidc_instance', session().instance.id)
-  sessionStorage.setItem('oore_oidc_flow', 'setup_owner')
+  sessionStorage.setItem(OIDC_STATE_KEY, started.state)
+  sessionStorage.setItem(OIDC_INSTANCE_KEY, session().instance.id)
+  sessionStorage.setItem(OIDC_FLOW_KEY, 'setup_owner')
   location.assign(started.authorization_url)
 }
 

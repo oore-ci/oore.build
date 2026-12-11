@@ -6,32 +6,26 @@ const REPAIRS = ['/settings/sources', '/settings/runners']
 
 export const links = {
   home: (): string => '/',
-  build: (buildId: string): string | undefined => `/builds/${buildId}`,
-  builds: (): string | undefined => '/builds',
-  app: (projectId: string): string | undefined => `/apps/${projectId}`,
-  apps: (): string | undefined => '/apps',
-  appBuilds: (projectId: string): string | undefined =>
-    `/apps/${projectId}?tab=builds`,
-  pipeline: (projectId: string, pipelineId: string): string | undefined =>
+  build: (buildId: string): string => `/builds/${buildId}`,
+  builds: (): string => '/builds',
+  app: (projectId: string): string => `/apps/${projectId}`,
+  apps: (): string => '/apps',
+  appBuilds: (projectId: string): string => `/apps/${projectId}?tab=builds`,
+  pipeline: (projectId: string, pipelineId: string): string =>
     `/apps/${projectId}/pipelines/${pipelineId}`,
-  appSigning: (projectId: string): string | undefined =>
-    `/apps/${projectId}?tab=settings`,
-  appReleases: (projectId: string): string | undefined =>
-    `/apps/${projectId}?tab=releases`,
-  release: (releaseId: string): string | undefined => `/releases/${releaseId}`,
-  approvals: (): string | undefined => '/approvals',
-  approval: (approvalId: string): string | undefined =>
-    `/approvals/${approvalId}`,
-  insights: (): string | undefined => '/insights',
-  runners: (): string | undefined => '/settings/runners',
-  runner: (runnerId: string): string | undefined =>
-    `/settings/runners/${runnerId}`,
-  channels: (): string | undefined => '/settings/notifications',
-  channel: (channelId: string): string | undefined =>
+  appSigning: (projectId: string): string => `/apps/${projectId}?tab=settings`,
+  appReleases: (projectId: string): string => `/apps/${projectId}?tab=releases`,
+  release: (releaseId: string): string => `/releases/${releaseId}`,
+  approvals: (): string => '/approvals',
+  approval: (approvalId: string): string => `/approvals/${approvalId}`,
+  insights: (): string => '/insights',
+  runners: (): string => '/settings/runners',
+  runner: (runnerId: string): string => `/settings/runners/${runnerId}`,
+  channels: (): string => '/settings/notifications',
+  channel: (channelId: string): string =>
     `/settings/notifications/${channelId}`,
-  sources: (): string | undefined => '/settings/sources',
-  source: (sourceId: string): string | undefined =>
-    `/settings/sources/${sourceId}`,
+  sources: (): string => '/settings/sources',
+  source: (sourceId: string): string => `/settings/sources/${sourceId}`,
   /**
    * The daemon names the page that repairs an incident. Its address is kept
    * when it is a page this interface has, without the old tab it asked for.

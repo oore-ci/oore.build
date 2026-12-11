@@ -9,7 +9,7 @@ import {
 } from '@oore/client/solid-query'
 import { useNavigate, useParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
-import { createMemo, createSignal, For, Show } from 'solid-js'
+import { createMemo, createSignal, For, lazy, Loading, Show } from 'solid-js'
 import {
   downloadAddress,
   installAddress,
@@ -18,7 +18,7 @@ import {
 import { useBuildLog } from '../data/build-log'
 import { inWords, isGoing, verdict } from '../data/builds'
 import { installDevice, installFor } from '../data/installs'
-import { scoped, spared } from '../data/cache'
+import { scoped, spared, when } from '../data/cache'
 import { client } from '../data/client'
 import { copyText, fileSize, saveText } from '../data/files'
 import { links } from '../data/links'
@@ -50,6 +50,7 @@ import {
   Log,
   Mono,
   Page,
+  Pending,
   Row,
   Section,
   Sheet,
@@ -63,7 +64,10 @@ import {
 } from '../kit'
 import { FailedTests, Why } from './build-why'
 import { ReleaseRow } from './release-row'
-import { TesterBuild } from './tester-build'
+
+const TesterBuild = lazy(() =>
+  import('./tester-build').then((module) => ({ default: module.TesterBuild })),
+)
 
 const GOING_POLL_MS = 5000
 const SHA = 7
@@ -120,6 +124,7 @@ function facts(build: Build, tests: TestsLine | undefined): Array<Fact> {
 
 function Files(props: { files: Array<Artifact> }) {
   const overlays = useOverlays()
+  const device = installDevice(navigator.userAgent)
   const download = async (file: Artifact) => {
     try {
       location.assign(await downloadAddress(file.id))
@@ -128,8 +133,7 @@ function Files(props: { files: Array<Artifact> }) {
     }
   }
   // On a phone, the file made for it installs instead of downloading.
-  const mine = () =>
-    installFor(props.files, installDevice(navigator.userAgent), nowSeconds())
+  const mine = () => installFor(props.files, device, nowSeconds())
   const install = async (file: Artifact) => {
     try {
       location.assign(await installAddress(file.id))
@@ -202,15 +206,18 @@ function BuildPage(props: { detail: BuildDetailResponse }) {
   const files = useQuery(() =>
     spared(scoped(listArtifactsOptions({ client: client(), path: path() }))),
   )
-  const hint = useQuery(() => {
-    const options = spared(
-      scoped(getBuildFailureHintOptions({ client: client(), path: path() })),
-    )
-    return { ...options, enabled: options.enabled && stopped() }
-  })
+  const hint = useQuery(() =>
+    when(
+      spared(
+        scoped(getBuildFailureHintOptions({ client: client(), path: path() })),
+      ),
+      stopped(),
+    ),
+  )
   const tests = useBuildTests(buildId, () => !going())
   const why = useExplanation(buildId, stopped, () => build().finished_at)
   const log = useBuildLog(buildId, going, () => refresh('Builds'))
+  const hasLog = createMemo(() => log.lines().length > 0)
   const actions = useBuildActions(buildId)
 
   const read = createMemo(() =>
@@ -230,8 +237,7 @@ function BuildPage(props: { detail: BuildDetailResponse }) {
 
   const open = (next: Build, said: string) => {
     overlays.notify(said)
-    const href = links.build(next.id)
-    if (href) navigate(href)
+    navigate(links.build(next.id))
   }
   /** Runs one action and says how it went, in a line. */
   const attempt = async <Made,>(
@@ -370,7 +376,7 @@ function BuildPage(props: { detail: BuildDetailResponse }) {
             overlays.notify(copied ? 'Link copied' : 'Could not copy the link'),
           ),
       },
-      ...(log.lines().length > 0
+      ...(hasLog()
         ? [
             {
               title: 'Download log',
@@ -520,7 +526,9 @@ function Loaded(props: { id: string }) {
           when={isTester(session().role)}
           fallback={<BuildPage detail={detail()} />}
         >
-          <TesterBuild detail={detail()} />
+          <Loading fallback={<Pending />}>
+            <TesterBuild detail={detail()} />
+          </Loading>
         </Show>
       )}
     </Show>

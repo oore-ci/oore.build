@@ -157,7 +157,7 @@ function SourcePage(props: { found: IntegrationDetailResponse }) {
     if (!yes) return
     try {
       await actions.disconnect.mutate(source().id)
-      navigate(links.sources() ?? links.home())
+      navigate(links.sources())
     } catch (cause) {
       overlays.notify(refusal(cause, 'Could not disconnect the source'))
     }

@@ -28,11 +28,9 @@ function releasePlace(store: string, track: string) {
   return track === 'testflight' ? 'TestFlight' : 'App Store'
 }
 
-const preferencesByUser = new Map<string, NotificationPreferences>()
-
 function preferencesFor(userId: string): NotificationPreferences {
   return (
-    preferencesByUser.get(userId) ?? {
+    demoState.notificationPreferences.get(userId) ?? {
       my_builds: 'failed',
       approvals: true,
       followed_releases: true,
@@ -177,7 +175,7 @@ export const personalHandlers = [
     await delay(150)
     const persona = getDemoPersonaFromRequest(request)
     const body: NotificationPreferences = await request.json()
-    preferencesByUser.set(persona.userId, body)
+    demoState.notificationPreferences.set(persona.userId, body)
     return HttpResponse.json({
       preferences: body,
       email_available: demoState.notificationChannels.some(

@@ -1,27 +1,17 @@
 import { HttpResponse, delay } from 'msw'
 import * as z from 'zod'
-import type { TokenAbility, UserRole } from '@oore/client/models'
+import type { UserRole } from '@oore/client/models'
 import { demoApi } from './api'
 import { getDemoPersonaFromRequest } from '../personas'
 import { requireDemoInstancePermission } from '../authorization'
 import { ago } from '../seed'
 import { demoState, type DemoMcpOAuthRequest } from '../state'
-
-const ALL_ABILITIES: Array<TokenAbility> = [
-  'read',
-  'build',
-  'release_operate',
-  'release_manage',
-  'manage',
-]
-
-/** What each role may give a token, as the daemon decides it. */
-function grantableAbilities(role: UserRole): Array<TokenAbility> {
-  if (role === 'owner' || role === 'admin') return ALL_ABILITIES
-  if (role === 'developer')
-    return ['read', 'build', 'release_operate', 'manage']
-  return ['read']
-}
+import {
+  checkAbilityEscalation,
+  demoError,
+  grantableAbilities,
+  issueDemoToken,
+} from './helpers'
 
 function findRequest(id: string): DemoMcpOAuthRequest | undefined {
   return demoState.mcpOAuthRequests.find(
@@ -51,23 +41,18 @@ function withParams(uri: string, params: Record<string, string>): string {
 }
 
 function notFound() {
-  return HttpResponse.json(
-    {
-      error:
-        'No app is waiting to connect with this link. Connect the app again.',
-      code: 'not_found',
-    },
-    { status: 404 },
+  return demoError(
+    'No app is waiting to connect with this link. Connect the app again.',
+    'not_found',
+    404,
   )
 }
 
 function notPending() {
-  return HttpResponse.json(
-    {
-      error: 'This request was already approved, denied or expired.',
-      code: 'mcp_oauth_not_pending',
-    },
-    { status: 409 },
+  return demoError(
+    'This request was already approved, denied or expired.',
+    'mcp_oauth_not_pending',
+    409,
   )
 }
 
@@ -107,44 +92,23 @@ export const mcpOAuthHandlers = [
     if (!found) return notFound()
     if (found.status !== 'pending') return notPending()
     const body = approveBody.parse(await request.json().catch(() => ({})))
-    const allowed = grantableAbilities(persona.role)
-    const extra = body.abilities?.find((ability) => !allowed.includes(ability))
-    if (extra) {
-      return HttpResponse.json(
-        {
-          error: `Your role cannot give the '${extra}' ability, because it does not hold it`,
-          code: 'ability_escalation',
-        },
-        { status: 403 },
-      )
-    }
-    const abilities = [
-      ...new Set<TokenAbility>([
-        'read',
-        ...(body.abilities ?? ['read', 'build']),
-      ]),
-    ]
+    const escalated = checkAbilityEscalation(
+      body.abilities,
+      grantableAbilities(persona.role),
+    )
+    if (escalated) return escalated
     // The demo client trades its code at once.
     found.status = 'consumed'
-    const id = `token-demo-mcp-${Date.now()}`
-    demoState.apiTokens.unshift({
-      id,
+    issueDemoToken({
+      id: `token-demo-mcp-${Date.now()}`,
       name: `${found.client_name} (MCP)`,
-      prefix: `oore_${id.slice(-8)}`,
       role: persona.role,
-      created_by: persona.userId,
-      created_by_email: persona.email,
-      created_at: ago(0),
-      expires_at: body.expires_at ?? ago(-90 * 86400),
-      last_used_at: null,
-      is_expired: false,
-      is_revoked: false,
-      abilities,
-      abilities_chosen: true,
-      project_ids: body.project_ids ?? [],
-      approval_abilities: (body.approval_abilities ?? []).filter((ability) =>
-        abilities.includes(ability),
-      ),
+      createdBy: persona.userId,
+      createdByEmail: persona.email,
+      expiresAt: body.expires_at ?? ago(-90 * 86400),
+      abilities: body.abilities,
+      approvalAbilities: body.approval_abilities,
+      projectIds: body.project_ids,
     })
     return HttpResponse.json({
       status: 'approved' as const,

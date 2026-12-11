@@ -1,20 +1,27 @@
 // The frame every screen sits in: the sidebar, and above the page the one
 // Notice for a state that blocks the whole app.
 import { isOoreApiError } from '@oore/client/client'
+import type { User } from '@oore/client/models'
 import { getMeOptions } from '@oore/client/solid-query'
 import { useIsRouting, useLocation } from '@solidjs/router'
 import type { JSX } from '@solidjs/web'
 import { useQuery } from '@tanstack/solid-query'
-import { Progress } from '@ui-sdk/solid/progress'
-import { createEffect, Errored, For, lazy, Loading, Show } from 'solid-js'
+import {
+  createEffect,
+  createMemo,
+  Errored,
+  For,
+  lazy,
+  Loading,
+  Show,
+} from 'solid-js'
 import { scoped } from '../data/cache'
 import { client } from '../data/client'
 import { isTester } from '../data/permissions'
 import { session } from '../data/session'
 import { signInHref, standsAlone } from '../data/opening'
-import { Notice, type Blocker } from '../kit/notice'
+import type { Blocker } from '../kit/notice'
 import { Pending } from '../kit/pending'
-import { Failed } from './failed'
 import { placesFor, settingsFor } from './places'
 import { Search } from './search'
 import { Wordmark } from './wordmark'
@@ -22,6 +29,13 @@ import { Wordmark } from './wordmark'
 const demo = import.meta.env.VITE_DEMO_MODE === 'true'
 
 const NeedsDot = lazy(() => import('./needs-dot'))
+const RoutingProgress = lazy(() => import('./routing-progress'))
+const Failed = lazy(() =>
+  import('./failed').then((module) => ({ default: module.Failed })),
+)
+const Notice = lazy(() =>
+  import('../kit/notice').then((module) => ({ default: module.Notice })),
+)
 
 /** Answers a proxy gives when the daemon behind it is not there. */
 const GATEWAY_ERRORS = new Set([502, 503, 504])
@@ -97,20 +111,26 @@ export function Shell(props: { children: JSX.Element }) {
           </header>
         }
       >
-        <Sidebar />
+        <Sidebar user={me.data?.user} />
       </Show>
       <main class="main">
         <Loading>
           <Show when={routing()}>
-            <Progress class="going" aria-label="Loading" />
+            <RoutingProgress />
           </Show>
         </Loading>
         <Show when={!alone() && blocker()}>
-          {(now) => <Notice blocker={now()} />}
+          {(now) => (
+            <Loading>
+              <Notice blocker={now()} />
+            </Loading>
+          )}
         </Show>
         <Errored
           fallback={(cause, reset) => (
-            <Failed cause={cause()} onRetry={reset} />
+            <Loading>
+              <Failed cause={cause()} onRetry={reset} />
+            </Loading>
           )}
         >
           <Loading fallback={<Pending />}>{props.children}</Loading>
@@ -120,8 +140,8 @@ export function Shell(props: { children: JSX.Element }) {
   )
 }
 
-function Sidebar() {
-  const me = useQuery(() => scoped(getMeOptions({ client: client() })))
+function Sidebar(props: { user?: User }) {
+  const settings = createMemo(() => settingsFor(session().role))
   return (
     <aside class="side">
       <a href="/" aria-label="Oore home">
@@ -146,7 +166,7 @@ function Sidebar() {
         <a class="po" href="/account">
           <span>Account</span>
         </a>
-        <Show when={settingsFor(session().role)[0]}>
+        <Show when={settings()[0]}>
           {(first) => (
             <a class="po" href={first().href}>
               <span>Settings</span>
@@ -154,12 +174,12 @@ function Sidebar() {
           )}
         </Show>
       </nav>
-      <Show when={settingsFor(session().role).length > 0}>
+      <Show when={settings().length > 0}>
         <nav class="nav s" aria-labelledby="nav-settings">
           <div class="navh" id="nav-settings">
             Settings
           </div>
-          <For each={settingsFor(session().role)}>
+          <For each={settings()}>
             {(place) => (
               <a href={place.href}>
                 <span>{place.title}</span>
@@ -170,7 +190,7 @@ function Sidebar() {
       </Show>
       <Errored fallback={() => undefined}>
         <Loading>
-          <Show when={me.data?.user}>
+          <Show when={props.user}>
             {(user) => (
               <a class="who" href="/account">
                 {user().display_name?.trim() || user().email}

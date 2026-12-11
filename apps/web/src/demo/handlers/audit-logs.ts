@@ -1,8 +1,13 @@
 import { demoApi } from './api'
 import { HttpResponse, delay } from 'msw'
-import type { AuditLogCategory, AuditLogEntry } from '@oore/client/models'
+import type {
+  AuditLogCategory,
+  AuditLogEntry,
+  Build,
+} from '@oore/client/models'
 import { demoState } from '../state'
 import { auditDetailTexts } from '../rules'
+import { nowEpoch, paginate } from './helpers'
 
 const DAY = 86_400
 
@@ -60,35 +65,13 @@ function referencedIds(entry: AuditLogEntry) {
   return ids
 }
 
-/** Names the records an entry refers to, as the daemon does on read. */
-function withNames(entry: AuditLogEntry): AuditLogEntry {
-  const ids = referencedIds(entry)
-  const artifacts = Object.entries(demoState.artifacts).flatMap(
-    ([buildId, list]) =>
-      (list ?? []).map((artifact) => ({ artifact, buildId })),
-  )
-  const buildOf = (id: string) =>
-    demoState.builds.find((build) => build.id === id) ??
-    demoState.builds.find(
-      (build) =>
-        build.id ===
-        artifacts.find(({ artifact }) => artifact.id === id)?.buildId,
-    )
-  const build = ids.map(buildOf).find(Boolean)
-  const pipeline = demoState.pipelines.find(
-    (candidate) =>
-      candidate.id ===
-      (build?.pipeline_id ??
-        ids.find((id) => demoState.pipelines.some((p) => p.id === id))),
-  )
-  const projectId =
-    build?.project_id ??
-    pipeline?.project_id ??
-    ids.find((id) => demoState.projects.some((project) => project.id === id))
-  const project = demoState.projects.find(
-    (candidate) => candidate.id === projectId,
-  )
-
+/** Names the records entries refer to, indexed once per request. */
+function createNameResolver() {
+  const buildsById = new Map(demoState.builds.map((b) => [b.id, b]))
+  const pipelinesById = new Map(demoState.pipelines.map((p) => [p.id, p]))
+  const projectsById = new Map(demoState.projects.map((p) => [p.id, p]))
+  const usersById = new Map(demoState.users.map((u) => [u.id, u]))
+  const artifactBuildById = new Map<string, Build>()
   const known = new Map<string, string>([
     ...demoState.users.map(
       (user) => [user.id, user.display_name || user.email] as const,
@@ -103,25 +86,54 @@ function withNames(entry: AuditLogEntry): AuditLogEntry {
       (item) => [item.id, item.name] as const,
     ),
     ...demoState.apiTokens.map((item) => [item.id, item.name] as const),
-    ...artifacts.map(({ artifact }) => [artifact.id, artifact.name] as const),
     ['grp-demo-qa', 'QA team'],
-  ])
-  const actor = demoState.users.find((user) => user.id === entry.actor_id)
-
-  return {
-    ...entry,
-    actor_name: actor?.display_name ?? null,
-    actor_kind: actor?.kind,
-    category: category(entry),
-    project_id: project?.id ?? null,
-    project_name: project?.name ?? null,
-    pipeline_id: pipeline?.id ?? null,
-    pipeline_name: pipeline?.name ?? null,
-    build_id: build?.id ?? null,
-    build_number: build?.build_number ?? null,
-    names: Object.fromEntries(
-      ids.flatMap((id) => (known.has(id) ? [[id, known.get(id)!]] : [])),
+    ...[...demoState.testerGroups.values()].map(
+      (group) => [group.id, group.name] as const,
     ),
+  ])
+  for (const [buildId, list] of Object.entries(demoState.artifacts)) {
+    const parent = buildsById.get(buildId)
+    for (const artifact of list ?? []) {
+      known.set(artifact.id, artifact.name)
+      if (parent) artifactBuildById.set(artifact.id, parent)
+    }
+  }
+
+  return (entry: AuditLogEntry): AuditLogEntry => {
+    const ids = referencedIds(entry)
+    let build: Build | undefined
+    for (const id of ids) {
+      build = buildsById.get(id) ?? artifactBuildById.get(id)
+      if (build) break
+    }
+    const pipeline = build
+      ? pipelinesById.get(build.pipeline_id)
+      : ids.map((id) => pipelinesById.get(id)).find(Boolean)
+    const projectId =
+      build?.project_id ??
+      pipeline?.project_id ??
+      ids.find((id) => projectsById.has(id))
+    const project = projectId ? projectsById.get(projectId) : undefined
+    const actor = entry.actor_id ? usersById.get(entry.actor_id) : undefined
+    const names: Record<string, string> = {}
+    for (const id of ids) {
+      const label = known.get(id)
+      if (label !== undefined) names[id] = label
+    }
+
+    return {
+      ...entry,
+      actor_name: actor?.display_name ?? null,
+      actor_kind: actor?.kind,
+      category: category(entry),
+      project_id: project?.id ?? null,
+      project_name: project?.name ?? null,
+      pipeline_id: pipeline?.id ?? null,
+      pipeline_name: pipeline?.name ?? null,
+      build_id: build?.id ?? null,
+      build_number: build?.build_number ?? null,
+      names,
+    }
   }
 }
 
@@ -143,18 +155,16 @@ export const auditLogHandlers = [
   demoApi.listAuditLogs(async ({ request }) => {
     await delay(200)
     const params = new URL(request.url).searchParams
-
-    const limit = Math.min(Number(params.get('limit')) || 50, 200)
-    const offset = Number(params.get('offset')) || 0
     const actorId = params.get('actor_id')
     const tokenId = params.get('token_id')
     const query = params.get('q')?.trim()
     const kind = params.get('category')
     const fromTs = Number(params.get('from_ts')) || undefined
     const toTs = Number(params.get('to_ts')) || undefined
+    const resolveNames = createNameResolver()
 
     const filtered = demoState.auditLogs
-      .map(withNames)
+      .map(resolveNames)
       .filter(
         (entry) =>
           (!actorId ||
@@ -172,9 +182,10 @@ export const auditLogHandlers = [
           right.created_at - left.created_at || right.id - left.id,
       )
 
+    const page = paginate(filtered, params)
     return HttpResponse.json({
-      entries: filtered.slice(offset, offset + limit),
-      total: filtered.length,
+      entries: page.items,
+      total: page.total,
     })
   }),
 
@@ -184,25 +195,32 @@ export const auditLogHandlers = [
     const span = Math.min(Number(params.get('days')) || 14, 90)
     const offset = (Number(params.get('utc_offset_minutes')) || 0) * 60
     const dayOf = (epochSecs: number) => Math.floor((epochSecs + offset) / DAY)
-    const firstDay = dayOf(Date.now() / 1000) - (span - 1)
-    const recent = demoState.auditLogs.filter(
-      (entry) => dayOf(entry.created_at) >= firstDay,
-    )
+    const firstDay = dayOf(nowEpoch()) - (span - 1)
+    const dayCounts = new Map<number, number>()
+    const actorIds = new Set<string>()
+    let total = 0
+    let problems = 0
+
+    for (const entry of demoState.auditLogs) {
+      const day = dayOf(entry.created_at)
+      if (day < firstDay) continue
+      total += 1
+      dayCounts.set(day, (dayCounts.get(day) ?? 0) + 1)
+      if (entry.actor_id) actorIds.add(entry.actor_id)
+      if (/blocked|failed|not_allowed/.test(entry.action)) problems += 1
+    }
 
     return HttpResponse.json({
-      days: Array.from({ length: span }, (_, index) => ({
-        date: new Date((firstDay + index) * DAY * 1000)
-          .toISOString()
-          .slice(0, 10),
-        count: recent.filter(
-          (entry) => dayOf(entry.created_at) === firstDay + index,
-        ).length,
-      })),
-      total: recent.length,
-      actors: new Set(recent.flatMap((entry) => entry.actor_id ?? [])).size,
-      problems: recent.filter((entry) =>
-        /blocked|failed|not_allowed/.test(entry.action),
-      ).length,
+      days: Array.from({ length: span }, (_, index) => {
+        const day = firstDay + index
+        return {
+          date: new Date(day * DAY * 1000).toISOString().slice(0, 10),
+          count: dayCounts.get(day) ?? 0,
+        }
+      }),
+      total,
+      actors: actorIds.size,
+      problems,
     })
   }),
 ]

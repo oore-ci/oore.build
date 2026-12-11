@@ -5,16 +5,15 @@ import { ago } from '../seed'
 import { getDemoPersonaFromRequest } from '../personas'
 import { requireDemoInstancePermission } from '../authorization'
 import { demoState } from '../state'
+import { demoError, demoNotFound, paginate } from './helpers'
 
 function requireAdmin(request: Request): Response | null {
   const { role } = getDemoPersonaFromRequest(request)
   if (role === 'owner' || role === 'admin') return null
-  return HttpResponse.json(
-    {
-      error: 'You do not have permission to access this resource.',
-      code: 'forbidden',
-    },
-    { status: 403 },
+  return demoError(
+    'You do not have permission to access this resource.',
+    'forbidden',
+    403,
   )
 }
 
@@ -27,8 +26,6 @@ export const userHandlers = [
     const query = url.searchParams.get('q')?.toLowerCase()
     const sort = url.searchParams.get('sort') ?? 'created_at'
     const direction = url.searchParams.get('direction') === 'asc' ? 1 : -1
-    const limit = Math.min(Number(url.searchParams.get('limit')) || 20, 100)
-    const offset = Math.max(Number(url.searchParams.get('offset')) || 0, 0)
     const kind = url.searchParams.get('kind')
     const users = demoState.users
       .filter((user) => (kind ? (user.kind ?? 'person') === kind : true))
@@ -59,9 +56,10 @@ export const userHandlers = [
                 : right.created_at
         return direction * String(leftValue).localeCompare(String(rightValue))
       })
+    const page = paginate(users, url.searchParams, 20, 100)
     return HttpResponse.json({
-      users: users.slice(offset, offset + limit),
-      total: users.length,
+      users: page.items,
+      total: page.total,
     })
   }),
 
@@ -104,12 +102,10 @@ export const userHandlers = [
           user.display_name?.toLowerCase() === body.name.toLowerCase(),
       )
     ) {
-      return HttpResponse.json(
-        {
-          error: `A service account named ${body.name} already exists`,
-          code: 'service_account_exists',
-        },
-        { status: 409 },
+      return demoError(
+        `A service account named ${body.name} already exists`,
+        'service_account_exists',
+        409,
       )
     }
     const id = `usr-demo-svc-${crypto.randomUUID().slice(0, 8)}`
@@ -137,12 +133,7 @@ export const userHandlers = [
     const user = demoState.users.find(
       (candidate) => candidate.id === params.user_id,
     )
-    if (!user) {
-      return HttpResponse.json(
-        { error: 'User not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    if (!user) return demoNotFound('User')
     user.role = body.role
     user.updated_at = ago(0)
     return HttpResponse.json({ user })
@@ -155,12 +146,7 @@ export const userHandlers = [
     const user = demoState.users.find(
       (candidate) => candidate.id === params.user_id,
     )
-    if (!user) {
-      return HttpResponse.json(
-        { error: 'User not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    if (!user) return demoNotFound('User')
     user.status = 'active'
     user.updated_at = ago(0)
     return HttpResponse.json({ user })
@@ -173,12 +159,7 @@ export const userHandlers = [
     const index = demoState.users.findIndex(
       (candidate) => candidate.id === params.user_id,
     )
-    if (index < 0) {
-      return HttpResponse.json(
-        { error: 'User not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    if (index < 0) return demoNotFound('User')
     // Like the daemon: the account is switched off, not removed, so it can
     // be enabled again.
     const user = demoState.users[index]

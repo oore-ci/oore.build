@@ -60,7 +60,15 @@ export function Qr(props: { value: string; label: string }) {
   createEffect(
     () => props.value,
     (value) => {
-      void draw(value).then(setDrawn)
+      let cancelled = false
+      const update = async () => {
+        const next = await draw(value)
+        if (!cancelled) setDrawn(next)
+      }
+      void update()
+      return () => {
+        cancelled = true
+      }
     },
   )
   return (

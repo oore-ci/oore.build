@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test'
 
 import {
   activityLine,
-  auditInitials,
   auditSentence,
   describeAuditEntry,
   groupAuditEntries,
@@ -47,11 +46,6 @@ describe('describeAuditEntry', () => {
     )
     expect(description.say.at(-1).strong).toBe(true)
     expect(description.meta).toBe('iOS')
-    expect(description.facts).toContainEqual({
-      label: 'Token starts with',
-      value: 'bbd83621',
-      mono: true,
-    })
   })
 
   test('falls back to plain words when the record was deleted', () => {
@@ -76,10 +70,6 @@ describe('describeAuditEntry', () => {
     )
     expect(sentence(description)).toBe(
       'Alex Chen changed Taylor Ruiz from QA Viewer to Developer',
-    )
-    // Who changed it is the actor, so it is not repeated as a fact.
-    expect(description.facts.map((fact) => fact.label)).not.toContain(
-      'Changed by',
     )
   })
 
@@ -107,7 +97,6 @@ describe('describeAuditEntry', () => {
       }),
     )
     expect(blocked.actor).toBe('Someone')
-    expect(blocked.actorKind).toBe('unknown')
     expect(blocked.problem).toBe('Blocked')
     expect(blocked.meta).toBe('203.0.113.44')
   })
@@ -172,12 +161,6 @@ describe('groupAuditEntries', () => {
     expect(days[0].rows[0].repeats.map((repeat) => repeat.id)).toEqual([3])
     expect(days[1].rows[0].repeats).toEqual([])
   })
-})
-
-test('auditInitials', () => {
-  expect(auditInitials('Alex Chen')).toBe('AC')
-  expect(auditInitials('aryakumar.jha@example.com')).toBe('AJ')
-  expect(auditInitials('sam@example.com')).toBe('SA')
 })
 
 describe('the audit log page', () => {

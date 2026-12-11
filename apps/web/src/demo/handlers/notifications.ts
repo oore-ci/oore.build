@@ -8,6 +8,7 @@ import type {
 } from '@oore/client/models'
 import { requireDemoInstancePermission } from '../authorization'
 import { demoState } from '../state'
+import { demoNotFound, nowEpoch, paginate } from './helpers'
 
 const channelTypeSchema = z.enum(['webhook', 'mattermost', 'email', 'slack'])
 const smtpTlsModeSchema = z.enum(['none', 'start_tls', 'tls'])
@@ -78,10 +79,6 @@ function listedChannel({
   return channel
 }
 
-function now(): number {
-  return Math.floor(Date.now() / 1000)
-}
-
 export const notificationHandlers = [
   demoApi.listNotificationChannels(async ({ request }) => {
     await delay(150)
@@ -89,8 +86,6 @@ export const notificationHandlers = [
     const query = url.searchParams.get('q')?.toLowerCase()
     const sort = url.searchParams.get('sort') ?? 'name'
     const direction = url.searchParams.get('direction') === 'desc' ? -1 : 1
-    const limit = Math.min(Number(url.searchParams.get('limit')) || 20, 100)
-    const offset = Math.max(Number(url.searchParams.get('offset')) || 0, 0)
     const channels = demoState.notificationChannels
       .filter((channel) =>
         query
@@ -119,9 +114,10 @@ export const notificationHandlers = [
                 : right.name
         return direction * String(leftValue).localeCompare(String(rightValue))
       })
+    const page = paginate(channels, url.searchParams, 20, 100)
     return HttpResponse.json({
-      channels: channels.slice(offset, offset + limit).map(listedChannel),
-      total: channels.length,
+      channels: page.items.map(listedChannel),
+      total: page.total,
     })
   }),
 
@@ -133,6 +129,7 @@ export const notificationHandlers = [
     )
     if (forbidden) return forbidden
     const body = createChannelSchema.parse(await request.json())
+    const timestamp = nowEpoch()
 
     const channel: NotificationChannel = {
       id: `notif-demo-${crypto.randomUUID().slice(0, 8)}`,
@@ -158,8 +155,8 @@ export const notificationHandlers = [
       slack_mentions: body.slack_mentions ?? [],
       slack_channel_id: body.slack_channel_id || undefined,
       created_by: 'usr-demo-owner-001',
-      created_at: now(),
-      updated_at: now(),
+      created_at: timestamp,
+      updated_at: timestamp,
     }
 
     demoState.notificationChannels.push(channel)
@@ -171,12 +168,7 @@ export const notificationHandlers = [
     const channel = demoState.notificationChannels.find(
       (c) => c.id === params.id,
     )
-    if (!channel) {
-      return HttpResponse.json(
-        { error: 'not_found', message: 'Channel not found' },
-        { status: 404 },
-      )
-    }
+    if (!channel) return demoNotFound('Channel')
     return HttpResponse.json({ channel })
   }),
 
@@ -190,12 +182,7 @@ export const notificationHandlers = [
     const idx = demoState.notificationChannels.findIndex(
       (c) => c.id === params.id,
     )
-    if (idx === -1) {
-      return HttpResponse.json(
-        { error: 'not_found', message: 'Channel not found' },
-        { status: 404 },
-      )
-    }
+    if (idx === -1) return demoNotFound('Channel')
     const body = updateChannelSchema.parse(await request.json())
     const existing = demoState.notificationChannels[idx]
 
@@ -233,7 +220,7 @@ export const notificationHandlers = [
         body.slack_channel_id == null
           ? existing.slack_channel_id
           : body.slack_channel_id || undefined,
-      updated_at: now(),
+      updated_at: nowEpoch(),
     }
 
     demoState.notificationChannels[idx] = updated
@@ -250,12 +237,7 @@ export const notificationHandlers = [
     const idx = demoState.notificationChannels.findIndex(
       (c) => c.id === params.id,
     )
-    if (idx === -1) {
-      return HttpResponse.json(
-        { error: 'not_found', message: 'Channel not found' },
-        { status: 404 },
-      )
-    }
+    if (idx === -1) return demoNotFound('Channel')
     demoState.notificationChannels.splice(idx, 1)
     demoState.notificationDeliveries = demoState.notificationDeliveries.filter(
       (delivery) => delivery.channel_id !== params.id,
@@ -273,12 +255,7 @@ export const notificationHandlers = [
     const channel = demoState.notificationChannels.find(
       (c) => c.id === params.id,
     )
-    if (!channel) {
-      return HttpResponse.json(
-        { error: 'not_found', message: 'Channel not found' },
-        { status: 404 },
-      )
-    }
+    if (!channel) return demoNotFound('Channel')
     return HttpResponse.json({ success: true })
   }),
 

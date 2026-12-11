@@ -248,28 +248,52 @@ function defaultStatusUrl() {
   return `http://${host}:${port}`
 }
 
-function parseStatusArgs(argv) {
-  const config = { url: defaultStatusUrl(), json: false }
+function parseFlags(argv, config, spec) {
+  const values = new Map(Object.entries(spec.values ?? {}))
+  const booleans = new Map(Object.entries(spec.booleans ?? {}))
+  const reject = new Set(spec.reject ?? [])
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === '--help' || arg === '-h') {
-      printStatusHelp()
+      spec.help()
       process.exit(0)
     }
-    if (arg === '--url') {
+    if (reject.has(arg)) {
+      throw new Error(
+        `${arg} is disabled because process arguments are observable; use ${arg}-file`,
+      )
+    }
+    const valueKey = values.get(arg)
+    if (valueKey !== undefined) {
       const value = argv[i + 1]
-      if (!value) throw new Error('--url requires a value')
-      config.url = value
+      if (!value) throw new Error(`${arg} requires a value`)
+      config[valueKey] = value
       i += 1
       continue
     }
-    if (arg === '--json') {
-      config.json = true
+    const boolKey = booleans.get(arg)
+    if (boolKey !== undefined) {
+      config[boolKey] = true
       continue
     }
-    throw new Error(`unknown status argument: ${arg}`)
+    throw new Error(`${spec.unknownPrefix}: ${arg}`)
   }
+
+  return config
+}
+
+function parseStatusArgs(argv) {
+  const config = parseFlags(
+    argv,
+    { url: defaultStatusUrl(), json: false },
+    {
+      help: printStatusHelp,
+      values: { '--url': 'url' },
+      booleans: { '--json': 'json' },
+      unknownPrefix: 'unknown status argument',
+    },
+  )
 
   const url = new URL(config.url)
   if (!['http:', 'https:'].includes(url.protocol)) {
@@ -283,111 +307,44 @@ function parseStatusArgs(argv) {
 }
 
 export function parseServeArgs(argv) {
-  const config = {
-    listen: DEFAULT_LISTEN,
-    backendUrl: DEFAULT_BACKEND_URL,
-    distDir: DEFAULT_DIST_DIR,
-    browserTransportProtected: false,
-    backendTransportProtected: false,
-    trustedProxySecret: DEFAULT_TRUSTED_PROXY_SECRET,
-    trustedProxySecretFile: DEFAULT_TRUSTED_PROXY_SECRET_FILE,
-    trustedProxyUserEmailHeader: DEFAULT_TRUSTED_PROXY_USER_EMAIL_HEADER,
-    upstreamTrustedProxySecret: DEFAULT_UPSTREAM_TRUSTED_PROXY_SECRET,
-    upstreamTrustedProxySecretFile: DEFAULT_UPSTREAM_TRUSTED_PROXY_SECRET_FILE,
-    upstreamTrustedProxySecretHeader:
-      DEFAULT_UPSTREAM_TRUSTED_PROXY_SECRET_HEADER,
-  }
-
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i]
-    if (arg === '--help' || arg === '-h') {
-      printHelp()
-      process.exit(0)
-    }
-
-    if (arg === '--listen') {
-      const value = argv[i + 1]
-      if (!value) throw new Error('--listen requires a value')
-      config.listen = value
-      i += 1
-      continue
-    }
-
-    if (arg === '--backend-url') {
-      const value = argv[i + 1]
-      if (!value) throw new Error('--backend-url requires a value')
-      config.backendUrl = value
-      i += 1
-      continue
-    }
-
-    if (arg === '--dist-dir') {
-      const value = argv[i + 1]
-      if (!value) throw new Error('--dist-dir requires a value')
-      config.distDir = value
-      i += 1
-      continue
-    }
-
-    if (arg === '--browser-transport-protected') {
-      config.browserTransportProtected = true
-      continue
-    }
-
-    if (arg === '--backend-transport-protected') {
-      config.backendTransportProtected = true
-      continue
-    }
-
-    if (
-      arg === '--trusted-proxy-secret' ||
-      arg === '--upstream-trusted-proxy-secret'
-    ) {
-      throw new Error(
-        `${arg} is disabled because process arguments are observable; use ${arg}-file`,
-      )
-    }
-
-    if (arg === '--trusted-proxy-secret-file') {
-      const value = argv[i + 1]
-      if (!value)
-        throw new Error('--trusted-proxy-secret-file requires a value')
-      config.trustedProxySecretFile = value
-      i += 1
-      continue
-    }
-
-    if (arg === '--trusted-proxy-user-email-header') {
-      const value = argv[i + 1]
-      if (!value)
-        throw new Error('--trusted-proxy-user-email-header requires a value')
-      config.trustedProxyUserEmailHeader = value
-      i += 1
-      continue
-    }
-
-    if (arg === '--upstream-trusted-proxy-secret-file') {
-      const value = argv[i + 1]
-      if (!value)
-        throw new Error('--upstream-trusted-proxy-secret-file requires a value')
-      config.upstreamTrustedProxySecretFile = value
-      i += 1
-      continue
-    }
-
-    if (arg === '--upstream-trusted-proxy-secret-header') {
-      const value = argv[i + 1]
-      if (!value)
-        throw new Error(
-          '--upstream-trusted-proxy-secret-header requires a value',
-        )
-      config.upstreamTrustedProxySecretHeader = value
-      i += 1
-      continue
-    }
-
-    throw new Error(`unknown argument: ${arg}`)
-  }
+  const config = parseFlags(
+    argv,
+    {
+      listen: DEFAULT_LISTEN,
+      backendUrl: DEFAULT_BACKEND_URL,
+      distDir: DEFAULT_DIST_DIR,
+      browserTransportProtected: false,
+      backendTransportProtected: false,
+      trustedProxySecret: DEFAULT_TRUSTED_PROXY_SECRET,
+      trustedProxySecretFile: DEFAULT_TRUSTED_PROXY_SECRET_FILE,
+      trustedProxyUserEmailHeader: DEFAULT_TRUSTED_PROXY_USER_EMAIL_HEADER,
+      upstreamTrustedProxySecret: DEFAULT_UPSTREAM_TRUSTED_PROXY_SECRET,
+      upstreamTrustedProxySecretFile:
+        DEFAULT_UPSTREAM_TRUSTED_PROXY_SECRET_FILE,
+      upstreamTrustedProxySecretHeader:
+        DEFAULT_UPSTREAM_TRUSTED_PROXY_SECRET_HEADER,
+    },
+    {
+      help: printHelp,
+      values: {
+        '--listen': 'listen',
+        '--backend-url': 'backendUrl',
+        '--dist-dir': 'distDir',
+        '--trusted-proxy-secret-file': 'trustedProxySecretFile',
+        '--trusted-proxy-user-email-header': 'trustedProxyUserEmailHeader',
+        '--upstream-trusted-proxy-secret-file':
+          'upstreamTrustedProxySecretFile',
+        '--upstream-trusted-proxy-secret-header':
+          'upstreamTrustedProxySecretHeader',
+      },
+      booleans: {
+        '--browser-transport-protected': 'browserTransportProtected',
+        '--backend-transport-protected': 'backendTransportProtected',
+      },
+      reject: ['--trusted-proxy-secret', '--upstream-trusted-proxy-secret'],
+      unknownPrefix: 'unknown argument',
+    },
+  )
 
   config.trustedProxySecret = resolveSecret(
     config.trustedProxySecret,
@@ -460,54 +417,29 @@ export function candidateValidationArgs(config, distDir) {
 }
 
 export function parseUpdateArgs(argv) {
-  const config = {
-    channel: process.env.OORE_CHANNEL || '',
-    repo: process.env.OORE_GITHUB_REPO || '',
-    switchChannel: false,
-    check: false,
-    force: false,
-  }
-
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i]
-    if (arg === '--help' || arg === '-h') {
-      printUpdateHelp()
-      process.exit(0)
-    }
-
-    if (arg === '--channel') {
-      const value = argv[i + 1]
-      if (!value) throw new Error('--channel requires a value')
-      config.channel = value
-      i += 1
-      continue
-    }
-
-    if (arg === '--repo') {
-      const value = argv[i + 1]
-      if (!value) throw new Error('--repo requires a value')
-      config.repo = value
-      i += 1
-      continue
-    }
-
-    if (arg === '--switch-channel') {
-      config.switchChannel = true
-      continue
-    }
-
-    if (arg === '--check') {
-      config.check = true
-      continue
-    }
-
-    if (arg === '--force') {
-      config.force = true
-      continue
-    }
-
-    throw new Error(`unknown update argument: ${arg}`)
-  }
+  const config = parseFlags(
+    argv,
+    {
+      channel: process.env.OORE_CHANNEL || '',
+      repo: process.env.OORE_GITHUB_REPO || '',
+      switchChannel: false,
+      check: false,
+      force: false,
+    },
+    {
+      help: printUpdateHelp,
+      values: {
+        '--channel': 'channel',
+        '--repo': 'repo',
+      },
+      booleans: {
+        '--switch-channel': 'switchChannel',
+        '--check': 'check',
+        '--force': 'force',
+      },
+      unknownPrefix: 'unknown update argument',
+    },
+  )
 
   if (config.switchChannel && !config.channel) {
     throw new Error('--switch-channel requires --channel')
@@ -515,21 +447,28 @@ export function parseUpdateArgs(argv) {
   return config
 }
 
-function parseCommand(argv) {
+export function parseCommand(argv) {
   const first = argv[0]
-  if (!first || first.startsWith('-')) {
-    return { command: 'serve', args: argv }
-  }
-
   if (first === '--version' || first === '-V') {
     return { command: 'version', args: [] }
+  }
+  if (first === '--help' || first === '-h') {
+    return { command: 'help', args: [] }
+  }
+  if (!first || first.startsWith('-')) {
+    return { command: 'serve', args: argv }
   }
 
   return { command: first, args: argv.slice(1) }
 }
 
-function resolveAssetPath(distDir, pathname) {
-  const decoded = decodeURIComponent(pathname)
+export function resolveAssetPath(distDir, pathname) {
+  let decoded
+  try {
+    decoded = decodeURIComponent(pathname)
+  } catch {
+    return null
+  }
   const stripped = decoded.replace(/^\/+/, '')
   const requested = stripped.length === 0 ? 'index.html' : stripped
   const candidate = path.resolve(distDir, requested)
@@ -540,22 +479,19 @@ function resolveAssetPath(distDir, pathname) {
   return candidate
 }
 
-function fileExists(filePath) {
+function statKind(filePath) {
   try {
     const stat = fs.statSync(filePath)
-    return stat.isFile()
+    if (stat.isFile()) return 'file'
+    if (stat.isDirectory()) return 'directory'
+    return null
   } catch {
-    return false
+    return null
   }
 }
 
-function isDirectory(filePath) {
-  try {
-    const stat = fs.statSync(filePath)
-    return stat.isDirectory()
-  } catch {
-    return false
-  }
+function fileExists(filePath) {
+  return statKind(filePath) === 'file'
 }
 
 function readTrimmedFile(filePath) {
@@ -792,26 +728,42 @@ function decodeReleaseMetadata(payload, description) {
   }
 }
 
-async function fetchReleaseManifest(channel, repo) {
+async function fetchSignedReleaseIndexJson(
+  relativePath,
+  description,
+  textLabel,
+  { wrapSyntaxError = false } = {},
+) {
   const baseUrl = (
     process.env.OORE_RELEASE_INDEX_BASE_URL || DEFAULT_RELEASE_INDEX_BASE_URL
   ).replace(/\/$/, '')
-  const url = `${baseUrl}/latest/${channel}.json`
+  const url = `${baseUrl}/${relativePath}`
   const payload = await downloadVerifiedReleaseMetadata(
     url,
     RELEASE_INDEX_NAMESPACE,
-    `${channel} release index`,
+    description,
     releaseIndexHeaders(),
   )
-  let release
   try {
-    release = JSON.parse(decodeReleaseMetadata(payload, 'release index'))
+    return {
+      data: JSON.parse(decodeReleaseMetadata(payload, textLabel)),
+      url,
+    }
   } catch (error) {
-    if (error instanceof SyntaxError) {
-      throw new Error(`failed to parse ${channel} release index JSON`)
+    if (wrapSyntaxError && error instanceof SyntaxError) {
+      throw new Error(`failed to parse ${description} JSON`)
     }
     throw error
   }
+}
+
+async function fetchReleaseManifest(channel, repo) {
+  const { data: release, url } = await fetchSignedReleaseIndexJson(
+    `latest/${channel}.json`,
+    `${channel} release index`,
+    'release index',
+    { wrapSyntaxError: true },
+  )
   if (
     release.schema_version !== 1 ||
     release.channel !== channel ||
@@ -831,7 +783,7 @@ async function fetchReleaseManifest(channel, repo) {
   return release
 }
 
-async function fetchBytes(
+async function streamBoundedResponse(
   url,
   {
     headers = githubHeaders(),
@@ -839,6 +791,7 @@ async function fetchBytes(
     limit = MAX_RELEASE_ARCHIVE_BYTES,
     description = 'release asset',
   } = {},
+  onChunk,
 ) {
   const response = await fetch(url, {
     headers,
@@ -859,9 +812,8 @@ async function fetchBytes(
     throw new Error(`${description} exceeds the size limit`)
   }
 
-  if (!response.body) return Buffer.alloc(0)
+  if (!response.body) return 0
   const reader = response.body.getReader()
-  const chunks = []
   let total = 0
   try {
     while (true) {
@@ -872,80 +824,55 @@ async function fetchBytes(
         await reader.cancel()
         throw new Error(`${description} exceeds the size limit`)
       }
-      chunks.push(Buffer.from(value))
+      onChunk(value)
     }
   } finally {
     reader.releaseLock()
   }
-  return Buffer.concat(chunks, total)
+  return total
 }
 
-async function downloadFileLimited(
-  url,
-  filePath,
-  {
-    headers = githubHeaders(),
-    timeout = 120_000,
-    limit = MAX_RELEASE_ARCHIVE_BYTES,
-    description = 'release asset',
-  } = {},
-) {
-  const response = await fetch(url, {
-    headers,
-    signal: AbortSignal.timeout(timeout),
+async function fetchBytes(url, options = {}) {
+  const chunks = []
+  const total = await streamBoundedResponse(url, options, (value) => {
+    chunks.push(Buffer.from(value))
   })
-  if (!response.ok) {
-    throw new Error(
-      `${description} download failed (${response.status}) for ${url}`,
-    )
-  }
-  const contentLength = response.headers.get('content-length')
-  if (
-    contentLength !== null &&
-    Number.isFinite(Number(contentLength)) &&
-    Number(contentLength) > limit
-  ) {
-    throw new Error(`${description} exceeds the size limit`)
-  }
+  return total === 0 ? Buffer.alloc(0) : Buffer.concat(chunks, total)
+}
 
-  const descriptor = fs.openSync(filePath, 'wx', 0o600)
+async function downloadFileLimited(url, filePath, options = {}) {
+  const description = options.description ?? 'release asset'
   const digest = crypto.createHash('sha256')
-  let total = 0
+  let descriptor = null
   try {
-    if (response.body) {
-      const reader = response.body.getReader()
-      try {
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          total += value.byteLength
-          if (total > limit) {
-            await reader.cancel()
-            throw new Error(`${description} exceeds the size limit`)
-          }
-          let offset = 0
-          while (offset < value.byteLength) {
-            const written = fs.writeSync(
-              descriptor,
-              value,
-              offset,
-              value.byteLength - offset,
-            )
-            if (written <= 0) {
-              throw new Error(`failed to write ${description}`)
-            }
-            offset += written
-          }
-          digest.update(value)
-        }
-      } finally {
-        reader.releaseLock()
+    await streamBoundedResponse(url, options, (value) => {
+      if (descriptor === null) {
+        descriptor = fs.openSync(filePath, 'wx', 0o600)
       }
+      let offset = 0
+      while (offset < value.byteLength) {
+        const written = fs.writeSync(
+          descriptor,
+          value,
+          offset,
+          value.byteLength - offset,
+        )
+        if (written <= 0) {
+          throw new Error(`failed to write ${description}`)
+        }
+        offset += written
+      }
+      digest.update(value)
+    })
+    if (descriptor === null) {
+      descriptor = fs.openSync(filePath, 'wx', 0o600)
     }
     fs.fsyncSync(descriptor)
   } catch (error) {
-    fs.closeSync(descriptor)
-    fs.rmSync(filePath, { force: true })
+    if (descriptor !== null) {
+      fs.closeSync(descriptor)
+      fs.rmSync(filePath, { force: true })
+    }
     throw error
   }
   fs.closeSync(descriptor)
@@ -958,18 +885,20 @@ async function downloadVerifiedReleaseMetadata(
   description,
   headers = githubHeaders(),
 ) {
-  const payload = await fetchBytes(url, {
-    headers,
-    timeout: 10_000,
-    limit: MAX_RELEASE_METADATA_BYTES,
-    description,
-  })
-  const signature = await fetchBytes(`${url}.sig`, {
-    headers,
-    timeout: 10_000,
-    limit: MAX_RELEASE_SIGNATURE_BYTES,
-    description: `${description} signature`,
-  })
+  const [payload, signature] = await Promise.all([
+    fetchBytes(url, {
+      headers,
+      timeout: 10_000,
+      limit: MAX_RELEASE_METADATA_BYTES,
+      description,
+    }),
+    fetchBytes(`${url}.sig`, {
+      headers,
+      timeout: 10_000,
+      limit: MAX_RELEASE_SIGNATURE_BYTES,
+      description: `${description} signature`,
+    }),
+  ])
   verifySignedReleaseMetadata(payload, signature, namespace, description)
   return payload
 }
@@ -1106,18 +1035,35 @@ function normalizeReleaseArchiveMember(rawName) {
   return parts.join('/')
 }
 
+const FIXED_RELEASE_ARCHIVE_PATHS = new Map([
+  ['LICENSE', 'file'],
+  ['VERSION', 'file'],
+  ['bin', 'directory'],
+  ['bin/oore-web', 'file'],
+  ['web-dist', 'directory'],
+])
+
+const REQUIRED_RELEASE_ARCHIVE_ENTRIES = [
+  ['LICENSE', 'file'],
+  ['VERSION', 'file'],
+  ['bin/oore-web', 'file'],
+  ['web-dist', 'directory'],
+  ['web-dist/index.html', 'file'],
+]
+
 function releaseArchivePathAllowed(relative, kind) {
   if (!relative) return kind === 'directory'
-  const fixed = new Map([
-    ['LICENSE', 'file'],
-    ['VERSION', 'file'],
-    ['bin', 'directory'],
-    ['bin/oore-web', 'file'],
-    ['web-dist', 'directory'],
-  ])
-  const expected = fixed.get(relative)
+  const expected = FIXED_RELEASE_ARCHIVE_PATHS.get(relative)
   if (expected) return kind === expected
   return relative.startsWith('web-dist/')
+}
+
+function assertRequiredReleaseEntries(seen) {
+  for (const [relative, kind] of REQUIRED_RELEASE_ARCHIVE_ENTRIES) {
+    if (seen.get(relative) !== kind) {
+      throw new Error(`release archive is missing ${relative}`)
+    }
+  }
 }
 
 function inspectReleaseArchive(bundlePath) {
@@ -1153,17 +1099,7 @@ function inspectReleaseArchive(bundlePath) {
     seen.set(relative, kind)
   }
 
-  for (const [relative, kind] of [
-    ['LICENSE', 'file'],
-    ['VERSION', 'file'],
-    ['bin/oore-web', 'file'],
-    ['web-dist', 'directory'],
-    ['web-dist/index.html', 'file'],
-  ]) {
-    if (seen.get(relative) !== kind) {
-      throw new Error(`release archive is missing ${relative}`)
-    }
-  }
+  assertRequiredReleaseEntries(seen)
 }
 
 async function measureReleaseArchivePayload(bundlePath) {
@@ -1302,17 +1238,7 @@ function validateExtractedWebRelease(extractDir, expectedVersion) {
     'release archive',
     releaseArchivePathAllowed,
   )
-  for (const [relative, kind] of [
-    ['LICENSE', 'file'],
-    ['VERSION', 'file'],
-    ['bin/oore-web', 'file'],
-    ['web-dist', 'directory'],
-    ['web-dist/index.html', 'file'],
-  ]) {
-    if (seen.get(relative) !== kind) {
-      throw new Error(`release archive is missing ${relative}`)
-    }
-  }
+  assertRequiredReleaseEntries(seen)
   requireRegularFile(
     path.join(extractDir, 'bin', 'oore-web'),
     'release archive launcher',
@@ -1404,7 +1330,7 @@ function openPrivateLockFile(lockPath) {
       throw new Error(`frontend update lock is unsafe: ${lockPath}`)
     }
     fs.fsyncSync(descriptor)
-    fsyncDirectory(lockDirectory)
+    fsyncPath(lockDirectory)
     return { descriptor, lockPath }
   } catch (error) {
     fs.closeSync(descriptor)
@@ -1456,6 +1382,7 @@ ${ready}`
   } finally {
     fs.closeSync(descriptor)
   }
+  child.stdin.on('error', () => {})
 
   let stderr = ''
   child.stderr.on('data', (chunk) => {
@@ -1581,17 +1508,8 @@ function updateTransactionOwnerPath(transactionRoot) {
   return path.join(transactionRoot, 'owner.json')
 }
 
-function fsyncDirectory(directory) {
-  const descriptor = fs.openSync(directory, fs.constants.O_RDONLY)
-  try {
-    fs.fsyncSync(descriptor)
-  } finally {
-    fs.closeSync(descriptor)
-  }
-}
-
-function fsyncFile(filePath) {
-  const descriptor = fs.openSync(filePath, fs.constants.O_RDONLY)
+function fsyncPath(targetPath) {
+  const descriptor = fs.openSync(targetPath, fs.constants.O_RDONLY)
   try {
     fs.fsyncSync(descriptor)
   } finally {
@@ -1613,15 +1531,15 @@ function ensureDirectoryDurable(directory) {
   }
   ensureDirectoryDurable(parent)
   fs.mkdirSync(directory)
-  fsyncDirectory(directory)
-  fsyncDirectory(parent)
+  fsyncPath(directory)
+  fsyncPath(parent)
 }
 
 function removeUpdatePath(filePath) {
   const kind = updatePathKind(filePath)
   if (!kind) return false
   fs.rmSync(filePath, { recursive: kind.kind === 'directory', force: false })
-  fsyncDirectory(path.dirname(filePath))
+  fsyncPath(path.dirname(filePath))
   return true
 }
 
@@ -1630,23 +1548,21 @@ function renameUpdatePath(source, destination) {
   const destinationParent = path.dirname(destination)
   ensureDirectoryDurable(destinationParent)
   fs.renameSync(source, destination)
-  fsyncDirectory(destinationParent)
-  if (sourceParent !== destinationParent) fsyncDirectory(sourceParent)
+  fsyncPath(destinationParent)
+  if (sourceParent !== destinationParent) fsyncPath(sourceParent)
 }
 
 function chmodUpdatePath(filePath, mode) {
   fs.chmodSync(filePath, mode)
-  const kind = updatePathKind(filePath)
-  if (kind?.kind === 'directory') fsyncDirectory(filePath)
-  else fsyncFile(filePath)
-  fsyncDirectory(path.dirname(filePath))
+  fsyncPath(filePath)
+  fsyncPath(path.dirname(filePath))
 }
 
 function writeFileDurable(filePath, contents, mode = 0o600) {
   ensureDirectoryDurable(path.dirname(filePath))
   fs.writeFileSync(filePath, contents, { mode })
-  fsyncFile(filePath)
-  fsyncDirectory(path.dirname(filePath))
+  fsyncPath(filePath)
+  fsyncPath(path.dirname(filePath))
 }
 
 function writeJsonAtomic(filePath, value) {
@@ -1664,8 +1580,12 @@ function writeJsonAtomic(filePath, value) {
   }
 }
 
-function errorMessage(error) {
-  return error instanceof Error ? error.message : String(error)
+function errorMessage(error, fallback) {
+  return error instanceof Error
+    ? error.message
+    : fallback !== undefined
+      ? fallback
+      : String(error)
 }
 
 function readJsonFile(filePath, description) {
@@ -1701,12 +1621,12 @@ function copyUpdatePath(source, destination, kind) {
       preserveTimestamps: true,
     })
     fsyncUpdateTree(destination)
-    fsyncDirectory(path.dirname(destination))
+    fsyncPath(path.dirname(destination))
     return
   }
   fs.copyFileSync(source, destination)
-  fsyncFile(destination)
-  fsyncDirectory(path.dirname(destination))
+  fsyncPath(destination)
+  fsyncPath(path.dirname(destination))
 }
 
 function fsyncUpdateTree(root) {
@@ -1716,11 +1636,11 @@ function fsyncUpdateTree(root) {
     const kind = updatePathKind(current.filePath)
     if (!kind) throw new Error(`update path disappeared: ${current.filePath}`)
     if (kind.kind === 'file') {
-      fsyncFile(current.filePath)
+      fsyncPath(current.filePath)
       continue
     }
     if (current.visited) {
-      fsyncDirectory(current.filePath)
+      fsyncPath(current.filePath)
       continue
     }
     stack.push({ filePath: current.filePath, visited: true })
@@ -1833,14 +1753,18 @@ function publishUpdatePath(transactionRoot, installRoot, entry) {
     return
   }
 
-  ensureDirectoryDurable(path.dirname(displaced))
-  removeUpdatePath(displaced)
-  if (current) renameUpdatePath(target, displaced)
+  swapUpdatePath(staged, target, displaced, current)
+}
+
+function swapUpdatePath(source, target, backupPath, current) {
+  ensureDirectoryDurable(path.dirname(backupPath))
+  removeUpdatePath(backupPath)
+  if (current) renameUpdatePath(target, backupPath)
   try {
-    renameUpdatePath(staged, target)
+    renameUpdatePath(source, target)
   } catch (error) {
-    if (current && updatePathKind(displaced) && !updatePathKind(target)) {
-      renameUpdatePath(displaced, target)
+    if (current && updatePathKind(backupPath) && !updatePathKind(target)) {
+      renameUpdatePath(backupPath, target)
     }
     throw error
   }
@@ -1856,17 +1780,7 @@ function replaceTargetFromPreserved(preserved, target, transactionRoot, entry) {
     renameUpdatePath(preserved, target)
   } else {
     const discarded = path.join(transactionRoot, 'discarded', entry.relative)
-    ensureDirectoryDurable(path.dirname(discarded))
-    removeUpdatePath(discarded)
-    if (current) renameUpdatePath(target, discarded)
-    try {
-      renameUpdatePath(preserved, target)
-    } catch (error) {
-      if (current && updatePathKind(discarded) && !updatePathKind(target)) {
-        renameUpdatePath(discarded, target)
-      }
-      throw error
-    }
+    swapUpdatePath(preserved, target, discarded, current)
   }
   chmodUpdatePath(target, entry.original_mode)
 }
@@ -1986,8 +1900,8 @@ function prepareUpdateTransaction(installRoot, candidates) {
   ensureDirectoryDurable(installRoot)
   try {
     fs.mkdirSync(transactionRoot, { mode: 0o700 })
-    fsyncDirectory(transactionRoot)
-    fsyncDirectory(installRoot)
+    fsyncPath(transactionRoot)
+    fsyncPath(installRoot)
   } catch (error) {
     if (error?.code === 'EEXIST') {
       throw new Error('another frontend update transaction already exists')
@@ -2260,37 +2174,8 @@ async function runStatus(config) {
   if (!report.ok) process.exitCode = 1
 }
 
-function validateUpdateCandidate(binaryPath, distDir, activeConfig) {
-  const result = spawnSync(
-    binaryPath,
-    candidateValidationArgs(activeConfig, distDir),
-    {
-      encoding: 'utf8',
-      timeout: 5000,
-      maxBuffer: 1024 * 1024,
-      env: {
-        ...process.env,
-        OORE_INSTALL_ROOT: path.dirname(path.dirname(binaryPath)),
-      },
-    },
-  )
-  if (result.error) {
-    throw new Error(
-      `candidate launcher validation failed: ${result.error.message}`,
-    )
-  }
-  if (result.status !== 0) {
-    const reason = (result.stderr || result.stdout || 'unknown error')
-      .trim()
-      .slice(0, 1024)
-    throw new Error(
-      `candidate launcher rejected the active service configuration: ${reason}`,
-    )
-  }
-}
-
-function validateCandidateLauncherVersion(binaryPath, expectedVersion) {
-  const result = spawnSync(binaryPath, ['version'], {
+function runCandidateLauncher(binaryPath, args, failurePrefix) {
+  const result = spawnSync(binaryPath, args, {
     encoding: 'utf8',
     timeout: 5000,
     maxBuffer: 1024 * 1024,
@@ -2300,16 +2185,39 @@ function validateCandidateLauncherVersion(binaryPath, expectedVersion) {
     },
   })
   if (result.error) {
+    throw new Error(`${failurePrefix} failed: ${result.error.message}`)
+  }
+  return result
+}
+
+function launcherFailureReason(result) {
+  return (result.stderr || result.stdout || 'unknown error')
+    .trim()
+    .slice(0, 1024)
+}
+
+function validateUpdateCandidate(binaryPath, distDir, activeConfig) {
+  const result = runCandidateLauncher(
+    binaryPath,
+    candidateValidationArgs(activeConfig, distDir),
+    'candidate launcher validation',
+  )
+  if (result.status !== 0) {
     throw new Error(
-      `candidate launcher version probe failed: ${result.error.message}`,
+      `candidate launcher rejected the active service configuration: ${launcherFailureReason(result)}`,
     )
   }
+}
+
+function validateCandidateLauncherVersion(binaryPath, expectedVersion) {
+  const result = runCandidateLauncher(
+    binaryPath,
+    ['version'],
+    'candidate launcher version probe',
+  )
   if (result.status !== 0 || result.stdout.trim() !== expectedVersion) {
-    const reason = (result.stderr || result.stdout || 'unknown error')
-      .trim()
-      .slice(0, 1024)
     throw new Error(
-      `candidate launcher does not report version ${expectedVersion}: ${reason}`,
+      `candidate launcher does not report version ${expectedVersion}: ${launcherFailureReason(result)}`,
     )
   }
 }
@@ -2515,6 +2423,7 @@ async function runUpdateWithAcquiredLock(config, activeConfig = null) {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 
+  clearWebUpdateStatusCache()
   log(`Updated oore-web to ${latest.raw}.`)
   return { current: current.raw, latest: latest.raw, updated: true }
 }
@@ -2538,6 +2447,14 @@ export function parseSystemctlShow(output) {
 // Checks an `oore-web.service` unit from `systemctl show`. Returns null when
 // the unit is not installed in that scope. With `pid`, the unit must be the
 // one running this process, so `process.exit(75)` leads to a restart.
+function currentUsername() {
+  try {
+    return os.userInfo().username
+  } catch {
+    return process.env.USER || process.env.LOGNAME || '<user>'
+  }
+}
+
 export function evaluateSystemdWebUnit(properties, { scope, pid, linger }) {
   if (properties.LoadState !== 'loaded') return null
   const service = `systemd ${scope} unit ${WEB_SYSTEMD_UNIT}`
@@ -2560,7 +2477,7 @@ export function evaluateSystemdWebUnit(properties, { scope, pid, linger }) {
     return {
       managed: false,
       service,
-      reason: `${WEB_SYSTEMD_UNIT} is a user unit without lingering, so it stops when you log out. Run loginctl enable-linger ${os.userInfo().username} or install it as a system unit.`,
+      reason: `${WEB_SYSTEMD_UNIT} is a user unit without lingering, so it stops when you log out. Run loginctl enable-linger ${currentUsername()} or install it as a system unit.`,
     }
   }
   return { managed: true, service, reason: null }
@@ -2915,24 +2832,36 @@ export function releasesSinceInstalled(history, current, latest, repo) {
 }
 
 async function fetchChannelHistory(channel) {
-  const baseUrl = (
-    process.env.OORE_RELEASE_INDEX_BASE_URL || DEFAULT_RELEASE_INDEX_BASE_URL
-  ).replace(/\/$/, '')
-  const url = `${baseUrl}/${channel}.json`
-  const payload = await downloadVerifiedReleaseMetadata(
-    url,
-    RELEASE_INDEX_NAMESPACE,
+  const { data: history, url } = await fetchSignedReleaseIndexJson(
+    `${channel}.json`,
     `${channel} release history`,
-    releaseIndexHeaders(),
+    'release history',
   )
-  const history = JSON.parse(decodeReleaseMetadata(payload, 'release history'))
   if (history?.schema_version !== 1 || history.channel !== channel) {
     throw new Error(`invalid ${channel} release history response from ${url}`)
   }
   return history
 }
 
-export async function getWebUpdateStatus(updateState, searchParams) {
+const WEB_UPDATE_STATUS_CACHE_TTL_MS = 30_000
+const webUpdateStatusCache = new Map()
+
+export function clearWebUpdateStatusCache() {
+  webUpdateStatusCache.clear()
+}
+
+export function webUpdateConflictReason(phase) {
+  if (phase === 'updating') return 'A frontend update is already in progress'
+  if (phase === 'restarting') {
+    return 'The frontend is restarting to finish an update'
+  }
+  return null
+}
+
+export async function getWebUpdateStatus(updateState, searchParams, deps = {}) {
+  const fetchRelease = deps.fetchRelease ?? fetchVerifiedWebRelease
+  const fetchHistory = deps.fetchHistory ?? fetchChannelHistory
+  const now = deps.now ?? (() => Date.now())
   const metadata = readInstalledMetadata()
   const current = parseVersion(searchParams.get('current') || metadata.version)
   const channel = parseChannel(
@@ -2943,23 +2872,45 @@ export async function getWebUpdateStatus(updateState, searchParams) {
   const repo = normalizeGitHubRepo(
     searchParams.get('repo') || metadata.github_repo,
   )
-  const { release, latest } = await fetchVerifiedWebRelease(channel, repo)
-  const service = managedWebService()
-  const updateAvailable = compareVersions(current, latest) < 0
-  // The history is extra context: without it the dialog falls back to the
-  // latest release notes.
-  const since = updateAvailable
-    ? await fetchChannelHistory(channel)
-        .then((history) =>
-          releasesSinceInstalled(history, current, latest, repo),
-        )
-        .catch((error) => {
-          console.warn(
-            `[oore-web] failed to read the ${channel} release history: ${errorMessage(error)}`,
+  const cacheKey = `${current.raw}\0${channel}\0${repo}`
+  const cached = webUpdateStatusCache.get(cacheKey)
+  let release
+  let latest
+  let updateAvailable
+  let since
+  if (cached && cached.expiresAt > now()) {
+    release = cached.release
+    latest = cached.latest
+    updateAvailable = cached.updateAvailable
+    since = cached.since
+  } else {
+    const resolved = await fetchRelease(channel, repo)
+    release = resolved.release
+    latest = resolved.latest
+    updateAvailable = compareVersions(current, latest) < 0
+    // The history is extra context: without it the dialog falls back to the
+    // latest release notes.
+    since = updateAvailable
+      ? await fetchHistory(channel)
+          .then((history) =>
+            releasesSinceInstalled(history, current, latest, repo),
           )
-          return null
-        })
-    : null
+          .catch((error) => {
+            console.warn(
+              `[oore-web] failed to read the ${channel} release history: ${errorMessage(error)}`,
+            )
+            return null
+          })
+      : null
+    webUpdateStatusCache.set(cacheKey, {
+      release,
+      latest,
+      updateAvailable,
+      since,
+      expiresAt: now() + WEB_UPDATE_STATUS_CACHE_TTL_MS,
+    })
+  }
+  const service = managedWebService()
   return {
     ...metadata,
     version: current.raw,
@@ -3009,13 +2960,22 @@ function withProxyHeader(response) {
   })
 }
 
+let cachedStripHeadersKey = null
+let cachedStripHeaders = null
+
 function headersToStripForTrustedProxy(config) {
-  return new Set([
+  const key = `${config.upstreamTrustedProxySecretHeader}\0${config.trustedProxyUserEmailHeader}`
+  if (cachedStripHeaders && cachedStripHeadersKey === key) {
+    return cachedStripHeaders
+  }
+  cachedStripHeadersKey = key
+  cachedStripHeaders = new Set([
     BACKEND_TRUSTED_PROXY_SECRET_HEADER,
     config.upstreamTrustedProxySecretHeader,
     config.trustedProxyUserEmailHeader,
     ...CLIENT_CONTROLLED_IDENTITY_HEADERS,
   ])
+  return cachedStripHeaders
 }
 
 export function applyTrustedProxyHeaders(request, headers, config) {
@@ -3069,7 +3029,7 @@ async function proxyRequest(request, backendUrl, url, config) {
       {
         error: 'Backend unreachable from local web launcher',
         code: 'backend_unreachable',
-        details: error instanceof Error ? error.message : 'request_failed',
+        details: errorMessage(error, 'request_failed'),
       },
       { status: 502 },
     )
@@ -3129,20 +3089,26 @@ export function spaFileResponse(filePath, pathname, acceptEncoding = '') {
   return new Response(file, { headers })
 }
 
-function serveSpa(distDir, pathname, acceptHeader, acceptEncoding) {
+export function serveSpa(
+  distDir,
+  pathname,
+  acceptHeader = '',
+  acceptEncoding = '',
+) {
   const assetPath = resolveAssetPath(distDir, pathname)
   if (!assetPath) {
     return new Response('Not found', { status: 404 })
   }
 
-  if (isDirectory(assetPath)) {
+  const kind = statKind(assetPath)
+  if (kind === 'directory') {
     const indexPath = path.join(assetPath, 'index.html')
     if (fileExists(indexPath)) {
       return spaFileResponse(indexPath, '/', acceptEncoding)
     }
   }
 
-  if (fileExists(assetPath)) {
+  if (kind === 'file') {
     return spaFileResponse(assetPath, pathname, acceptEncoding)
   }
 
@@ -3183,7 +3149,7 @@ async function main() {
       validateServeConfig(parseServeArgs(parsedCommand.args))
     } catch (error) {
       console.error(
-        `[oore-web] ${error instanceof Error ? error.message : 'invalid service configuration'}`,
+        `[oore-web] ${errorMessage(error, 'invalid service configuration')}`,
       )
       process.exit(2)
     }
@@ -3195,7 +3161,7 @@ async function main() {
       statusConfig = parseStatusArgs(parsedCommand.args)
     } catch (error) {
       console.error(
-        `[oore-web] ${error instanceof Error ? error.message : 'failed to parse status args'}`,
+        `[oore-web] ${errorMessage(error, 'failed to parse status args')}`,
       )
       printStatusHelp()
       process.exit(2)
@@ -3209,7 +3175,7 @@ async function main() {
       updateConfig = parseUpdateArgs(parsedCommand.args)
     } catch (error) {
       console.error(
-        `[oore-web] ${error instanceof Error ? error.message : 'failed to parse update args'}`,
+        `[oore-web] ${errorMessage(error, 'failed to parse update args')}`,
       )
       printUpdateHelp()
       process.exit(2)
@@ -3255,6 +3221,15 @@ async function main() {
     process.exit(2)
   }
 
+  let config
+  try {
+    config = parseServeArgs(parsedCommand.args)
+  } catch (error) {
+    console.error(`[oore-web] ${errorMessage(error, 'failed to parse args')}`)
+    printHelp()
+    process.exit(2)
+  }
+
   const installRoot = resolveInstallRoot()
   const recoveredUpdate = fs.existsSync(updateTransactionPath(installRoot))
     ? await recoverUpdateWithLocks(installRoot)
@@ -3265,23 +3240,12 @@ async function main() {
     )
   }
 
-  let config
-  try {
-    config = parseServeArgs(parsedCommand.args)
-  } catch (error) {
-    console.error(
-      `[oore-web] ${error instanceof Error ? error.message : 'failed to parse args'}`,
-    )
-    printHelp()
-    process.exit(2)
-  }
-
   let validated
   try {
     validated = validateServeConfig(config)
   } catch (error) {
     console.error(
-      `[oore-web] ${error instanceof Error ? error.message : 'invalid service configuration'}`,
+      `[oore-web] ${errorMessage(error, 'invalid service configuration')}`,
     )
     process.exit(2)
   }
@@ -3333,10 +3297,10 @@ async function main() {
           } catch (error) {
             return Response.json(
               {
-                error:
-                  error instanceof Error
-                    ? error.message
-                    : 'Failed to check for frontend updates',
+                error: errorMessage(
+                  error,
+                  'Failed to check for frontend updates',
+                ),
               },
               { status: 502 },
             )
@@ -3377,11 +3341,9 @@ async function main() {
         if (!service.managed) {
           return Response.json({ error: service.reason }, { status: 409 })
         }
-        if (updateState.phase === 'updating') {
-          return Response.json(
-            { error: 'A frontend update is already in progress' },
-            { status: 409 },
-          )
+        const conflict = webUpdateConflictReason(updateState.phase)
+        if (conflict) {
+          return Response.json({ error: conflict }, { status: 409 })
         }
 
         const { log, logPath } = openWebUpdateLog(installRoot)
@@ -3498,9 +3460,7 @@ async function main() {
 
 if (import.meta.main) {
   main().catch((error) => {
-    console.error(
-      `[oore-web] ${error instanceof Error ? error.message : error}`,
-    )
+    console.error(`[oore-web] ${errorMessage(error)}`)
     process.exit(1)
   })
 }

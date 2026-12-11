@@ -5,6 +5,8 @@ import { cache } from '../data/cache'
 import { OverlayRoot } from '../kit/overlays'
 import { Shell } from './shell'
 
+const Setup = lazy(() => import('../screens/setup'))
+
 const Router = createRouter({
   routes: [
     { path: '/', component: lazy(() => import('../screens/home')) },
@@ -103,8 +105,8 @@ const Router = createRouter({
       component: lazy(() => import('../screens/signed-in')),
     },
     // The React app had a page per setup step; those addresses still open.
-    { path: '/setup', component: lazy(() => import('../screens/setup')) },
-    { path: '/setup/*step', component: lazy(() => import('../screens/setup')) },
+    { path: '/setup', component: Setup },
+    { path: '/setup/*step', component: Setup },
     // The kit gallery is a reference for people building screens.
     ...(import.meta.env.DEV
       ? [{ path: '/kit', component: lazy(() => import('../screens/kit')) }]
