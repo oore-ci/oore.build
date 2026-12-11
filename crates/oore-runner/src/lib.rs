@@ -5397,6 +5397,7 @@ async fn execute_step_retry(
     retry_steps: &[String],
     steps: &mut Vec<StepResult>,
 ) -> anyhow::Result<()> {
+    let rjob = RunnerJob::new(client, daemon_url, config, &job.build_id);
     let RetryWorkspace {
         workspace,
         signing_workspace,
@@ -5412,19 +5413,10 @@ async fn execute_step_retry(
     .await
     .map_err(|error| anyhow::anyhow!("Failed to load secrets for this build: {error}"))?;
     log_seq.masker = SecretMasker::new(secrets.values().map(String::as_str));
-    let _ = append_runner_log_line(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
-        log_seq,
-        "stdout",
-        &format!(
+    rjob.stdout(log_seq, &format!(
             "[oore-retry] Retrying {} with the source build's stored artifacts. Build steps do not run again.",
             retry_steps.join(", ")
-        ),
-    )
-    .await;
+        )).await;
 
     let publish_plan = fetch_job_publish_plan(
         client,
@@ -5483,13 +5475,8 @@ async fn execute_step_retry(
 
     let step_name = "artifacts";
     let started = now_unix();
-    let _ = append_runner_log_line(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
+    rjob.stdout(
         log_seq,
-        "stdout",
         &step_start_marker(step_name, "Reuse the source build's stored artifacts"),
     )
     .await;
@@ -5510,13 +5497,8 @@ async fn execute_step_retry(
                 continue;
             };
             let dest = workspace.join(&relative);
-            let _ = append_runner_log_line(
-                client,
-                daemon_url,
-                config,
-                &job.build_id,
+            rjob.stdout(
                 log_seq,
-                "stdout",
                 &format!("[oore-retry] Downloading {}", artifact.name),
             )
             .await;
@@ -5563,24 +5545,11 @@ async fn execute_step_retry(
         &file_publish,
     ));
     if let Err(error) = &restore {
-        let _ = append_runner_log_line(
-            client,
-            daemon_url,
-            config,
-            &job.build_id,
-            log_seq,
-            "stderr",
-            &format!("[oore-retry] {error:#}"),
-        )
-        .await;
+        rjob.stderr(log_seq, &format!("[oore-retry] {error:#}"))
+            .await;
     }
-    let _ = append_runner_log_line(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
+    rjob.stdout(
         log_seq,
-        "stdout",
         &step_end_marker(
             step_name,
             if succeeded { "succeeded" } else { "failed" },
@@ -5624,6 +5593,7 @@ async fn run_checkout(
     authority: &Arc<BuildAuthorityState>,
     steps: &mut Vec<StepResult>,
 ) -> anyhow::Result<()> {
+    let rjob = RunnerJob::new(client, daemon_url, config, &job.build_id);
     let snapshot = &job.config_snapshot;
     let repo_url = snapshot
         .get("repo_url")
@@ -5652,26 +5622,13 @@ async fn run_checkout(
         add_checkout_proxy_config(&mut checkout, &effective_repo_url, &config.runner_token);
     }
 
-    let _ = append_runner_log_line(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
+    rjob.stdout(
         log_seq,
-        "stdout",
         &step_start_marker("checkout", &checkout.preview_command),
     )
     .await;
-    let _ = append_runner_log_line(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
-        log_seq,
-        "stdout",
-        &format!("$ {}", checkout.preview_command),
-    )
-    .await;
+    rjob.stdout(log_seq, &format!("$ {}", checkout.preview_command))
+        .await;
 
     let mut checkout_child = repository_shell_command(&checkout.shell_script, workspace);
     checkout_child
@@ -5703,46 +5660,19 @@ async fn run_checkout(
     let finished = now_unix();
     match clone_status {
         None => {
-            steps.push(StepResult {
-                name: "checkout".to_string(),
-                status: "failed".to_string(),
-                exit_code: None,
-                started_at: start,
-                finished_at: finished,
-                duration_ms: (finished - start) * 1000,
-                publish_from_file: false,
-            });
-            let _ = append_runner_log_line(
-                client,
-                daemon_url,
-                config,
-                &job.build_id,
-                log_seq,
-                "stdout",
-                &step_end_marker("checkout", "canceled", None),
-            )
-            .await;
+            steps.push(finished_step("checkout", false, None, start, finished));
+            rjob.stdout(log_seq, &step_end_marker("checkout", "canceled", None))
+                .await;
             return Err(authority.terminated());
         }
         Some(status) => {
             let exit_code = status.code();
             let success = exit_code == Some(0);
-            steps.push(StepResult {
-                name: "checkout".to_string(),
-                status: if success { "succeeded" } else { "failed" }.to_string(),
-                exit_code,
-                started_at: start,
-                finished_at: finished,
-                duration_ms: (finished - start) * 1000,
-                publish_from_file: false,
-            });
-            let _ = append_runner_log_line(
-                client,
-                daemon_url,
-                config,
-                &job.build_id,
+            steps.push(finished_step(
+                "checkout", success, exit_code, start, finished,
+            ));
+            rjob.stdout(
                 log_seq,
-                "stdout",
                 &step_end_marker(
                     "checkout",
                     if success { "succeeded" } else { "failed" },
@@ -5771,6 +5701,7 @@ async fn execute_build_steps(
     build_vm: &mut Option<BuildVm>,
     file_size_budgets: &mut Option<Vec<TargetSizeBudget>>,
 ) -> (Vec<StepResult>, anyhow::Result<()>) {
+    let rjob = RunnerJob::new(client, daemon_url, config, &job.build_id);
     // Pin signer executables before any repository-controlled checkout or build stage runs.
     let android_signing_toolchain = AndroidSigningToolchain::discover();
     let runner_workspace_root = match prepare_runner_workspace_root() {
@@ -5884,16 +5815,7 @@ async fn execute_build_steps(
     if let Some(caches) = caches {
         let observation = caches.observe(&workspace);
         for line in &observation.lines {
-            let _ = append_runner_log_line(
-                client,
-                daemon_url,
-                config,
-                &job.build_id,
-                log_seq,
-                "stdout",
-                line,
-            )
-            .await;
+            rjob.stdout(log_seq, line).await;
         }
         *cache_observation = Some(observation);
     }
@@ -6095,16 +6017,8 @@ async fn execute_build_steps(
     if let (Some(source), Some(variant), Some(_)) =
         (signing_source, signing_variant, &signing_inputs)
     {
-        let _ = append_runner_log_line(
-            client,
-            daemon_url,
-            config,
-            &job.build_id,
-            log_seq,
-            "stdout",
-            &android_signing_prepared_marker(source, variant),
-        )
-        .await;
+        rjob.stdout(log_seq, &android_signing_prepared_marker(source, variant))
+            .await;
     }
 
     // Flutter expects dart-defines to be materialized in a file. When pipeline
@@ -6146,16 +6060,7 @@ async fn execute_build_steps(
                 .as_ref()
                 .and_then(|observation| observation.derived_data_line.clone())
             {
-                let _ = append_runner_log_line(
-                    client,
-                    daemon_url,
-                    config,
-                    &job.build_id,
-                    log_seq,
-                    "stdout",
-                    &line,
-                )
-                .await;
+                rjob.stdout(log_seq, &line).await;
             }
             let started = now_unix();
             let found = host_flutter_version(&workspace, &step_env).await;
@@ -6163,11 +6068,7 @@ async fn execute_build_steps(
             let message = match &check {
                 Ok(message) | Err(message) => message.clone(),
             };
-            let _ = append_runner_log_line(
-                client,
-                daemon_url,
-                config,
-                &job.build_id,
+            rjob.log(
                 log_seq,
                 if check.is_ok() { "stdout" } else { "stderr" },
                 &message,
@@ -6175,28 +6076,21 @@ async fn execute_build_steps(
             .await;
             if check.is_err() {
                 let finished = now_unix();
-                steps.push(StepResult {
-                    name: "flutter-version".to_string(),
-                    status: "failed".to_string(),
-                    exit_code: Some(1),
-                    started_at: started,
-                    finished_at: finished,
-                    duration_ms: (finished - started) * 1000,
-                    publish_from_file: false,
-                });
+                steps.push(finished_step(
+                    "flutter-version",
+                    false,
+                    Some(1),
+                    started,
+                    finished,
+                ));
                 return (steps, Err(anyhow::anyhow!(message)));
             }
             None
         }
         BuildIsolation::Vm => {
             let started = now_unix();
-            let _ = append_runner_log_line(
-                client,
-                daemon_url,
-                config,
-                &job.build_id,
+            rjob.stdout(
                 log_seq,
-                "stdout",
                 &step_start_marker("vm-start", "Start a clean Tart VM for this build"),
             )
             .await;
@@ -6235,22 +6129,15 @@ async fn execute_build_steps(
             .await;
             let finished = now_unix();
             let succeeded = result.is_ok();
-            steps.push(StepResult {
-                name: "vm-start".to_string(),
-                status: if succeeded { "succeeded" } else { "failed" }.to_string(),
-                exit_code: Some(if succeeded { 0 } else { 1 }),
-                started_at: started,
-                finished_at: finished,
-                duration_ms: (finished - started) * 1000,
-                publish_from_file: false,
-            });
-            let _ = append_runner_log_line(
-                client,
-                daemon_url,
-                config,
-                &job.build_id,
+            steps.push(finished_step(
+                "vm-start",
+                succeeded,
+                Some(i32::from(!succeeded)),
+                started,
+                finished,
+            ));
+            rjob.stdout(
                 log_seq,
-                "stdout",
                 &step_end_marker(
                     "vm-start",
                     if succeeded { "succeeded" } else { "failed" },
@@ -6376,36 +6263,11 @@ async fn execute_build_steps(
                 None => normalized_command.clone(),
             };
 
-            let _ = append_runner_log_line(
-                client,
-                daemon_url,
-                config,
-                &job.build_id,
-                log_seq,
-                "stdout",
-                &step_start_marker(&step_name, &normalized_command),
-            )
-            .await;
-            let _ = append_runner_log_line(
-                client,
-                daemon_url,
-                config,
-                &job.build_id,
-                log_seq,
-                "stdout",
-                &format!("$ {command_preview}"),
-            )
-            .await;
-            let _ = append_runner_log_line(
-                client,
-                daemon_url,
-                config,
-                &job.build_id,
-                log_seq,
-                "stdout",
-                &render_step_env_preview(&step_env),
-            )
-            .await;
+            rjob.stdout(log_seq, &step_start_marker(&step_name, &normalized_command))
+                .await;
+            rjob.stdout(log_seq, &format!("$ {command_preview}")).await;
+            rjob.stdout(log_seq, &render_step_env_preview(&step_env))
+                .await;
 
             // Gradle signs the Android build with the managed keystore; the
             // android-sign step after it only checks, or signs as a fallback.
@@ -6435,26 +6297,12 @@ async fn execute_build_steps(
                     }
                     Err(error) => return (steps, Err(error)),
                 };
-                let _ = append_runner_log_line(
-                    client,
-                    daemon_url,
-                    config,
-                    &job.build_id,
-                    log_seq,
-                    "stdout",
-                    line,
-                )
-                .await;
+                rjob.stdout(log_seq, line).await;
             }
 
             if let Some(device) = &plan_step.device {
-                let _ = append_runner_log_line(
-                    client,
-                    daemon_url,
-                    config,
-                    &job.build_id,
+                rjob.stdout(
                     log_seq,
-                    "stdout",
                     &format!(
                         "[oore-device] This step runs on {}, created for it and removed after",
                         devices::describe(device)
@@ -6510,25 +6358,9 @@ async fn execute_build_steps(
             let finished = now_unix();
             match step_status {
                 None => {
-                    steps.push(StepResult {
-                        name: step_name,
-                        status: "failed".to_string(),
-                        exit_code: None,
-                        started_at: start,
-                        finished_at: finished,
-                        duration_ms: (finished - start) * 1000,
-                        publish_from_file: false,
-                    });
-                    let _ = append_runner_log_line(
-                        client,
-                        daemon_url,
-                        config,
-                        &job.build_id,
-                        log_seq,
-                        "stdout",
-                        &step_end_marker(&plan_step.name, "canceled", None),
-                    )
-                    .await;
+                    steps.push(finished_step(step_name, false, None, start, finished));
+                    rjob.stdout(log_seq, &step_end_marker(&plan_step.name, "canceled", None))
+                        .await;
                     return (steps, Err(authority.terminated()));
                 }
                 Some(status) => {
@@ -6536,30 +6368,22 @@ async fn execute_build_steps(
                     // The host collects test reports, archives and artifacts
                     // from its workspace, so bring the guest's changes over
                     // before anything reads it.
-                    let sync_error = match &vm {
-                        Some(vm) => match vm.vm.sync_workspace_out().await {
-                            Ok(took) => {
-                                if took >= VM_SYNC_NOTE_AFTER {
-                                    let _ = append_runner_log_line(
-                                        client,
-                                        daemon_url,
-                                        config,
-                                        &job.build_id,
-                                        log_seq,
-                                        "stdout",
-                                        &format!(
+                    let sync_error =
+                        match &vm {
+                            Some(vm) => match vm.vm.sync_workspace_out().await {
+                                Ok(took) => {
+                                    if took >= VM_SYNC_NOTE_AFTER {
+                                        rjob.stdout(log_seq, &format!(
                                             "[oore-vm] copied the workspace back from the VM in {}",
                                             tart::format_seconds(took)
-                                        ),
-                                    )
-                                    .await;
+                                        )).await;
+                                    }
+                                    None
                                 }
-                                None
-                            }
-                            Err(error) => Some(error),
-                        },
-                        None => None,
-                    };
+                                Err(error) => Some(error),
+                            },
+                            None => None,
+                        };
                     if let Some(report) = plan_step.test_report.as_deref()
                         && let Err(error) = copy_declared_test_report(
                             &workspace,
@@ -6568,16 +6392,7 @@ async fn execute_build_steps(
                             &step_name,
                         )
                     {
-                        let _ = append_runner_log_line(
-                            client,
-                            daemon_url,
-                            config,
-                            &job.build_id,
-                            log_seq,
-                            "stderr",
-                            &format!("[oore-tests] {error}"),
-                        )
-                        .await;
+                        rjob.stderr(log_seq, &format!("[oore-tests] {error}")).await;
                     }
                     report_step_tests(
                         client,
@@ -6613,41 +6428,24 @@ async fn execute_build_steps(
                             .reset_guest_dir(&step_test_reports_dir.display().to_string())
                             .await
                     {
-                        let _ = append_runner_log_line(
-                            client,
-                            daemon_url,
-                            config,
-                            &job.build_id,
+                        rjob.stderr(
                             log_seq,
-                            "stderr",
                             &format!(
                                 "[oore-tests] Could not clear the VM's test reports: {error:#}"
                             ),
                         )
                         .await;
                     }
-                    steps.push(StepResult {
-                        name: step_name,
-                        status: if exit_code == 0 {
-                            "succeeded"
-                        } else {
-                            "failed"
-                        }
-                        .to_string(),
-                        exit_code: Some(exit_code),
-                        started_at: start,
-                        finished_at: finished,
-                        duration_ms: (finished - start) * 1000,
-                        publish_from_file: false,
-                    });
+                    steps.push(finished_step(
+                        step_name,
+                        exit_code == 0,
+                        Some(exit_code),
+                        start,
+                        finished,
+                    ));
                     let step_name = plan_step.name.clone();
-                    let _ = append_runner_log_line(
-                        client,
-                        daemon_url,
-                        config,
-                        &job.build_id,
+                    rjob.stdout(
                         log_seq,
-                        "stdout",
                         &step_end_marker(
                             &step_name,
                             if exit_code == 0 {
@@ -6712,13 +6510,8 @@ Install the required tooling on the runner, set isolation: vm, or override build
                     {
                         let signing_step_name = "android-sign";
                         let signing_started = now_unix();
-                        let _ = append_runner_log_line(
-                            client,
-                            daemon_url,
-                            config,
-                            &job.build_id,
+                        rjob.stdout(
                             log_seq,
-                            "stdout",
                             &step_start_marker(
                                 signing_step_name,
                                 "Check the Android artifact's managed signature",
@@ -6740,54 +6533,25 @@ Install the required tooling on the runner, set isolation: vm, or override build
                         };
                         let signing_finished = now_unix();
                         let signing_succeeded = signing_result.is_ok();
-                        steps.push(StepResult {
-                            name: signing_step_name.to_string(),
-                            status: if signing_succeeded {
-                                "succeeded"
-                            } else {
-                                "failed"
-                            }
-                            .to_string(),
-                            exit_code: if signing_succeeded { Some(0) } else { Some(1) },
-                            started_at: signing_started,
-                            finished_at: signing_finished,
-                            duration_ms: (signing_finished - signing_started) * 1000,
-                            publish_from_file: false,
-                        });
+                        steps.push(finished_step(
+                            signing_step_name,
+                            signing_succeeded,
+                            Some(i32::from(!signing_succeeded)),
+                            signing_started,
+                            signing_finished,
+                        ));
                         match signing_result {
                             Ok(report) => {
-                                let _ = append_runner_log_line(
-                                    client,
-                                    daemon_url,
-                                    config,
-                                    &job.build_id,
-                                    log_seq,
-                                    "stdout",
-                                    &report.log_line(),
-                                )
-                                .await;
+                                rjob.stdout(log_seq, &report.log_line()).await;
                             }
                             Err(error) => {
-                                let _ = append_runner_log_line(
-                                    client,
-                                    daemon_url,
-                                    config,
-                                    &job.build_id,
-                                    log_seq,
-                                    "stderr",
-                                    &format!("[oore-signing] {error:#}"),
-                                )
-                                .await;
+                                rjob.stderr(log_seq, &format!("[oore-signing] {error:#}"))
+                                    .await;
                                 return (steps, Err(error));
                             }
                         }
-                        let _ = append_runner_log_line(
-                            client,
-                            daemon_url,
-                            config,
-                            &job.build_id,
+                        rjob.stdout(
                             log_seq,
-                            "stdout",
                             &step_end_marker(signing_step_name, "succeeded", Some(0)),
                         )
                         .await;
@@ -6806,13 +6570,8 @@ Install the required tooling on the runner, set isolation: vm, or override build
                                 Ok(prepared) => prepared,
                                 Err(error) => return (steps, Err(error)),
                             };
-                        let _ = append_runner_log_line(
-                            client,
-                            daemon_url,
-                            config,
-                            &job.build_id,
+                        rjob.stdout(
                             log_seq,
-                            "stdout",
                             &ios_signing_prepared_marker(
                                 ios_signing_source.unwrap_or("pipeline_profile"),
                                 bundle,
@@ -6822,13 +6581,8 @@ Install the required tooling on the runner, set isolation: vm, or override build
                         .await;
                         let signing_step_name = "ios-sign";
                         let signing_started = now_unix();
-                        let _ = append_runner_log_line(
-                            client,
-                            daemon_url,
-                            config,
-                            &job.build_id,
+                        rjob.stdout(
                             log_seq,
-                            "stdout",
                             &step_start_marker(
                                 signing_step_name,
                                 "Sign and package iOS archive with managed credentials",
@@ -6839,29 +6593,17 @@ Install the required tooling on the runner, set isolation: vm, or override build
                             manually_sign_ios_archive(&workspace, &materialization);
                         let signing_finished = now_unix();
                         let signing_succeeded = signing_result.is_ok();
-                        steps.push(StepResult {
-                            name: signing_step_name.to_string(),
-                            status: if signing_succeeded {
-                                "succeeded"
-                            } else {
-                                "failed"
-                            }
-                            .to_string(),
-                            exit_code: if signing_succeeded { Some(0) } else { Some(1) },
-                            started_at: signing_started,
-                            finished_at: signing_finished,
-                            duration_ms: (signing_finished - signing_started) * 1000,
-                            publish_from_file: false,
-                        });
+                        steps.push(finished_step(
+                            signing_step_name,
+                            signing_succeeded,
+                            Some(i32::from(!signing_succeeded)),
+                            signing_started,
+                            signing_finished,
+                        ));
                         match signing_result {
                             Ok(signed_archive) => {
-                                let _ = append_runner_log_line(
-                                    client,
-                                    daemon_url,
-                                    config,
-                                    &job.build_id,
+                                rjob.stdout(
                                     log_seq,
-                                    "stdout",
                                     &format!(
                                         "[oore-signing] Signed IPA created at {}",
                                         signed_archive.ipa_path.display()
@@ -6908,23 +6650,10 @@ Install the required tooling on the runner, set isolation: vm, or override build
                                 }));
                             }
                             Err(error) => {
-                                let _ = append_runner_log_line(
-                                    client,
-                                    daemon_url,
-                                    config,
-                                    &job.build_id,
+                                rjob.stderr(log_seq, &format!("[oore-signing] {error:#}"))
+                                    .await;
+                                rjob.stdout(
                                     log_seq,
-                                    "stderr",
-                                    &format!("[oore-signing] {error:#}"),
-                                )
-                                .await;
-                                let _ = append_runner_log_line(
-                                    client,
-                                    daemon_url,
-                                    config,
-                                    &job.build_id,
-                                    log_seq,
-                                    "stdout",
                                     &step_end_marker(signing_step_name, "failed", Some(1)),
                                 )
                                 .await;
@@ -6934,13 +6663,8 @@ Install the required tooling on the runner, set isolation: vm, or override build
                         if let Err(error) = cleanup.cleanup() {
                             return (steps, Err(error));
                         }
-                        let _ = append_runner_log_line(
-                            client,
-                            daemon_url,
-                            config,
-                            &job.build_id,
+                        rjob.stdout(
                             log_seq,
-                            "stdout",
                             &step_end_marker(signing_step_name, "succeeded", Some(0)),
                         )
                         .await;
@@ -7121,16 +6845,9 @@ async fn fail_publish_step(
         ("stderr", format!("[oore-publish] {error}")),
         ("stdout", step_end_marker(step_name, "failed", Some(1))),
     ] {
-        let _ = append_runner_log_line(
-            client,
-            daemon_url,
-            config,
-            &job.build_id,
-            log_seq,
-            stream,
-            &line,
-        )
-        .await;
+        RunnerJob::new(client, daemon_url, config, &job.build_id)
+            .log(log_seq, stream, &line)
+            .await;
     }
     steps.push(StepResult {
         name: step_name.to_string(),
@@ -7304,16 +7021,9 @@ async fn run_rehearsal_steps(
         plan,
     } = inputs;
     let mut log = async |stream: &str, line: String| {
-        let _ = append_runner_log_line(
-            client,
-            daemon_url,
-            config,
-            &job.build_id,
-            log_seq,
-            stream,
-            &line,
-        )
-        .await;
+        RunnerJob::new(client, daemon_url, config, &job.build_id)
+            .log(log_seq, stream, &line)
+            .await;
     };
     let play_planned = !matches!(plan.google_play, Ok(None));
     let app_store_planned = !matches!(plan.app_store, Ok(None));
@@ -7488,15 +7198,13 @@ async fn run_rehearsal_steps(
         )
         .await;
         let finished = now_unix();
-        steps.push(StepResult {
-            name: step_name.to_string(),
-            status: if failed { "failed" } else { "succeeded" }.to_string(),
-            exit_code: Some(i32::from(failed)),
-            started_at: started,
-            finished_at: finished,
-            duration_ms: (finished - started) * 1000,
-            publish_from_file: false,
-        });
+        steps.push(finished_step(
+            step_name,
+            !failed,
+            Some(i32::from(failed)),
+            started,
+            finished,
+        ));
         if failed {
             blocked.push(step_name);
         }
@@ -7556,19 +7264,12 @@ async fn finish_publish_step(
     failure_context: &'static str,
     result: anyhow::Result<(Option<String>, RunnerPublishResult)>,
 ) -> anyhow::Result<()> {
+    let rjob = RunnerJob::new(client, daemon_url, config, &job.build_id);
     match result {
         Ok((message, published)) => {
             if let Some(message) = message {
-                let _ = append_runner_log_line(
-                    client,
-                    daemon_url,
-                    config,
-                    &job.build_id,
-                    log_seq,
-                    "stdout",
-                    &format!("[oore-publish] {message}"),
-                )
-                .await;
+                rjob.stdout(log_seq, &format!("[oore-publish] {message}"))
+                    .await;
             }
             if let Err(error) = report_publish_result(
                 client,
@@ -7581,13 +7282,8 @@ async fn finish_publish_step(
             )
             .await
             {
-                let _ = append_runner_log_line(
-                    client,
-                    daemon_url,
-                    config,
-                    &job.build_id,
+                rjob.stderr(
                     log_seq,
-                    "stderr",
                     &format!(
                         "[oore-publish] Warning: the build is on {store_label}, but Oore could not \
                          record the release, so it will not track or roll it out: {error:#}"
@@ -7595,39 +7291,15 @@ async fn finish_publish_step(
                 )
                 .await;
             }
-            let _ = append_runner_log_line(
-                client,
-                daemon_url,
-                config,
-                &job.build_id,
-                log_seq,
-                "stdout",
-                &step_end_marker(step_name, "succeeded", Some(0)),
-            )
-            .await;
+            rjob.stdout(log_seq, &step_end_marker(step_name, "succeeded", Some(0)))
+                .await;
             Ok(())
         }
         Err(error) => {
-            let _ = append_runner_log_line(
-                client,
-                daemon_url,
-                config,
-                &job.build_id,
-                log_seq,
-                "stderr",
-                &format!("[oore-publish] {error:#}"),
-            )
-            .await;
-            let _ = append_runner_log_line(
-                client,
-                daemon_url,
-                config,
-                &job.build_id,
-                log_seq,
-                "stdout",
-                &step_end_marker(step_name, "failed", Some(1)),
-            )
-            .await;
+            rjob.stderr(log_seq, &format!("[oore-publish] {error:#}"))
+                .await;
+            rjob.stdout(log_seq, &step_end_marker(step_name, "failed", Some(1)))
+                .await;
             Err(error.context(failure_context))
         }
     }
@@ -7643,6 +7315,7 @@ async fn run_publish_steps(
     inputs: PublishInputs<'_>,
     steps: &mut Vec<StepResult>,
 ) -> anyhow::Result<()> {
+    let rjob = RunnerJob::new(client, daemon_url, config, &job.build_id);
     let PublishInputs {
         workspace,
         signing_workspace,
@@ -7673,16 +7346,8 @@ async fn run_publish_steps(
     };
     let publish_plan = file_publish.apply(settings);
     for note in &publish_plan.notes {
-        let _ = append_runner_log_line(
-            client,
-            daemon_url,
-            config,
-            &job.build_id,
-            log_seq,
-            "stdout",
-            &format!("[oore-publish] {note}"),
-        )
-        .await;
+        rjob.stdout(log_seq, &format!("[oore-publish] {note}"))
+            .await;
     }
     if publish_plan.rehearsal {
         return run_rehearsal_steps(
@@ -7724,18 +7389,9 @@ async fn run_publish_steps(
         ),
     ] {
         if turned_on && !built(platform) {
-            let _ = append_runner_log_line(
-                client,
-                daemon_url,
-                config,
-                &job.build_id,
-                log_seq,
-                "stdout",
-                &format!(
+            rjob.stdout(log_seq, &format!(
                     "[oore-publish] Skipping the {store} upload: this build did not build {platform_name}."
-                ),
-            )
-            .await;
+                )).await;
         }
     }
     let google_play = match publish_plan.google_play {
@@ -7759,16 +7415,8 @@ async fn run_publish_steps(
     if let Some(play) = google_play.as_ref() {
         let step_name = PUBLISH_PLAY_STEP;
         let started = now_unix();
-        let _ = append_runner_log_line(
-            client,
-            daemon_url,
-            config,
-            &job.build_id,
-            log_seq,
-            "stdout",
-            &step_start_marker(step_name, PLAY_TITLE),
-        )
-        .await;
+        rjob.stdout(log_seq, &step_start_marker(step_name, PLAY_TITLE))
+            .await;
         let mut lines = Vec::new();
         let result = publish::publish_to_google_play(
             client,
@@ -7800,31 +7448,18 @@ async fn run_publish_steps(
         )
         .await;
         for line in lines {
-            let _ = append_runner_log_line(
-                client,
-                daemon_url,
-                config,
-                &job.build_id,
-                log_seq,
-                "stdout",
-                &line,
-            )
-            .await;
+            rjob.stdout(log_seq, &line).await;
         }
         let finished = now_unix();
         steps.push(StepResult {
-            name: step_name.to_string(),
-            status: if result.is_ok() {
-                "succeeded"
-            } else {
-                "failed"
-            }
-            .to_string(),
-            exit_code: Some(if result.is_ok() { 0 } else { 1 }),
-            started_at: started,
-            finished_at: finished,
-            duration_ms: (finished - started) * 1000,
             publish_from_file: file_publish.play.is_some(),
+            ..finished_step(
+                step_name,
+                result.is_ok(),
+                Some(i32::from(result.is_err())),
+                started,
+                finished,
+            )
         });
         finish_publish_step(
             job,
@@ -7863,16 +7498,8 @@ async fn run_publish_steps(
     if let Some(app_store) = app_store.as_ref() {
         let step_name = PUBLISH_APP_STORE_STEP;
         let started = now_unix();
-        let _ = append_runner_log_line(
-            client,
-            daemon_url,
-            config,
-            &job.build_id,
-            log_seq,
-            "stdout",
-            &step_start_marker(step_name, APP_STORE_TITLE),
-        )
-        .await;
+        rjob.stdout(log_seq, &step_start_marker(step_name, APP_STORE_TITLE))
+            .await;
         let result = match (signed_ipa_path, ios_artifact_metadata) {
             (Some(ipa), Some(metadata)) => 'upload: {
                 let key_dir = signing_workspace.join(".oore").join("asc-keys");
@@ -7893,13 +7520,8 @@ async fn run_publish_steps(
                     };
                 findings.extend(number_findings.into_iter().map(|finding| finding.detail));
                 if let Some(skipped) = skipped {
-                    let _ = append_runner_log_line(
-                        client,
-                        daemon_url,
-                        config,
-                        &job.build_id,
+                    rjob.stdout(
                         log_seq,
-                        "stdout",
                         &format!("[oore-publish] Pre-flight: {skipped}; the upload goes ahead"),
                     )
                     .await;
@@ -7911,16 +7533,7 @@ async fn run_publish_steps(
                     Err(error) => break 'upload Err(error),
                 };
                 for warning in warnings {
-                    let _ = append_runner_log_line(
-                        client,
-                        daemon_url,
-                        config,
-                        &job.build_id,
-                        log_seq,
-                        "stdout",
-                        &warning,
-                    )
-                    .await;
+                    rjob.stdout(log_seq, &warning).await;
                 }
                 let release_notes = match app_store.config.release_notes_dir.as_deref() {
                     Some(dir) => match app_store_upload::read_release_notes_dir(workspace, dir) {
@@ -7969,18 +7582,14 @@ async fn run_publish_steps(
         };
         let finished = now_unix();
         steps.push(StepResult {
-            name: step_name.to_string(),
-            status: if result.is_ok() {
-                "succeeded"
-            } else {
-                "failed"
-            }
-            .to_string(),
-            exit_code: Some(if result.is_ok() { 0 } else { 1 }),
-            started_at: started,
-            finished_at: finished,
-            duration_ms: (finished - started) * 1000,
             publish_from_file: file_publish.testflight.is_some(),
+            ..finished_step(
+                step_name,
+                result.is_ok(),
+                Some(i32::from(result.is_err())),
+                started,
+                finished,
+            )
         });
         finish_publish_step(
             job,
@@ -8031,6 +7640,7 @@ async fn shutdown_build_vm(
     build_id: &str,
     log_seq: &mut BuildLogCursor,
 ) {
+    let rjob = RunnerJob::new(client, daemon_url, config, build_id);
     let BuildVm {
         mut vm,
         warm,
@@ -8069,21 +7679,13 @@ async fn shutdown_build_vm(
                         warm.name
                     ),
                 };
-                let _ = append_runner_log_line(
-                    client, daemon_url, config, build_id, log_seq, "stdout", &line,
-                )
-                .await;
+                rjob.stdout(log_seq, &line).await;
                 drop(slot);
                 return;
             }
             Err(reason) => {
-                let _ = append_runner_log_line(
-                    client,
-                    daemon_url,
-                    config,
-                    build_id,
+                rjob.stdout(
                     log_seq,
-                    "stdout",
                     &format!("Not keeping a warm image this time: {reason}"),
                 )
                 .await;
@@ -8091,33 +7693,20 @@ async fn shutdown_build_vm(
         }
     }
     if save_caches && vm.has_cache_saves() {
-        let _ = append_runner_log_line(
-            client,
-            daemon_url,
-            config,
-            build_id,
+        rjob.stdout(
             log_seq,
-            "stdout",
             &format!("Saving caches from VM {} to this runner", vm.name()),
         )
         .await;
         for line in vm.save_caches().await {
-            let _ = append_runner_log_line(
-                client, daemon_url, config, build_id, log_seq, "stdout", &line,
-            )
-            .await;
+            rjob.stdout(log_seq, &line).await;
         }
     }
     let name = vm.name().to_string();
     if let Err(error) = vm.delete().await {
         eprintln!("Warning: {error:#}; the runner retries before its next build");
-        let _ = append_runner_log_line(
-            client,
-            daemon_url,
-            config,
-            build_id,
+        rjob.stderr(
             log_seq,
-            "stderr",
             &format!("Could not delete VM {name}; the runner retries before its next build"),
         )
         .await;
@@ -8157,6 +7746,7 @@ async fn start_build_vm(
     flutter_version: &str,
     needs_xcode: bool,
 ) -> anyhow::Result<BuildVm> {
+    let rjob = RunnerJob::new(client, daemon_url, config, &job.build_id);
     let tart_bin = tart::find_tart().with_context(|| {
         format!(
             "This pipeline runs in a VM (isolation: vm), but Tart is not installed on this runner; install Tart {} or newer",
@@ -8191,13 +7781,8 @@ async fn start_build_vm(
             .as_ref()
             .map(|(raw, config)| (raw.as_str(), config.clone())),
     )?;
-    let _ = append_runner_log_line(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
+    rjob.stdout(
         log_seq,
-        "stdout",
         &format!(
             "Flutter {flutter_version} uses VM image {} (Tart {tart_version}){}",
             plan.name,
@@ -8218,13 +7803,8 @@ async fn start_build_vm(
         }
         if !waiting_logged {
             waiting_logged = true;
-            let _ = append_runner_log_line(
-                client,
-                daemon_url,
-                config,
-                &job.build_id,
+            rjob.stdout(
                 log_seq,
-                "stdout",
                 &format!(
                     "Waiting for a macOS VM slot; this host runs at most {} at a time",
                     tart::MAX_MACOS_VMS
@@ -8279,13 +7859,8 @@ async fn start_build_vm(
             created: if fresh { created.unwrap_or(now) } else { now },
         });
     }
-    let _ = append_runner_log_line(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
+    rjob.stdout(
         log_seq,
-        "stdout",
         &format!(
             "Cloning {source}{} into {name} (VM slot {})",
             if source == plan.name {
@@ -8356,24 +7931,10 @@ async fn start_build_vm(
         if let Some(warm) = warm.as_mut() {
             warm.created = now;
         }
-        let _ = append_runner_log_line(
-            client,
-            daemon_url,
-            config,
-            &job.build_id,
-            log_seq,
-            "stdout",
-            &note,
-        )
-        .await;
+        rjob.stdout(log_seq, &note).await;
     }
-    let _ = append_runner_log_line(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
+    rjob.stdout(
         log_seq,
-        "stdout",
         &format!(
             "VM {} is ready; the workspace was copied to {}",
             vm.name(),
@@ -8382,27 +7943,9 @@ async fn start_build_vm(
     )
     .await;
     let setup_note = vm.setup_note();
-    let _ = append_runner_log_line(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
-        log_seq,
-        "stdout",
-        &setup_note,
-    )
-    .await;
+    rjob.stdout(log_seq, &setup_note).await;
     for line in vm.cache_notes() {
-        let _ = append_runner_log_line(
-            client,
-            daemon_url,
-            config,
-            &job.build_id,
-            log_seq,
-            "stdout",
-            line,
-        )
-        .await;
+        rjob.stdout(log_seq, line).await;
     }
     Ok(BuildVm {
         vm,
@@ -8428,16 +7971,12 @@ async fn pull_registry_image(
     if tart::registry_image_cached(tart_bin, reference).await? {
         return Ok(());
     }
-    let _ = append_runner_log_line(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
-        log_seq,
-        "stdout",
-        &format!("Downloading {reference}; Tart reports its progress below"),
-    )
-    .await;
+    RunnerJob::new(client, daemon_url, config, &job.build_id)
+        .stdout(
+            log_seq,
+            &format!("Downloading {reference}; Tart reports its progress below"),
+        )
+        .await;
     let child = tart::spawn_pull(tart_bin, reference)?;
     let status = run_and_stream(
         child,
@@ -8473,6 +8012,7 @@ async fn ensure_vm_image(
     plan: &tart::ImagePlan,
     vm_name: &str,
 ) -> anyhow::Result<()> {
+    let rjob = RunnerJob::new(client, daemon_url, config, &job.build_id);
     let mut waiting_logged = false;
     let _image_lock = loop {
         if tart::local_image_exists(tart_bin, &plan.name).await? {
@@ -8483,13 +8023,8 @@ async fn ensure_vm_image(
         }
         if !waiting_logged {
             waiting_logged = true;
-            let _ = append_runner_log_line(
-                client,
-                daemon_url,
-                config,
-                &job.build_id,
+            rjob.stdout(
                 log_seq,
-                "stdout",
                 &format!(
                     "Another build is creating VM image {}; waiting for it",
                     plan.name
@@ -8514,19 +8049,10 @@ async fn ensure_vm_image(
         return Ok(());
     }
 
-    let _ = append_runner_log_line(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
-        log_seq,
-        "stdout",
-        &format!(
+    rjob.stdout(log_seq, &format!(
             "This runner has no VM image {}; building it from {}. The first build of a new image downloads the base and Flutter and can take an hour or more",
             plan.name, plan.base
-        ),
-    )
-    .await;
+        )).await;
     if tart::is_registry_reference(&plan.base) {
         pull_registry_image(
             job, client, daemon_url, config, log_seq, authority, tart_bin, &plan.base,
@@ -8595,13 +8121,8 @@ async fn ensure_vm_image(
         .keep_as(&plan.name)
         .await
         .context("saving the VM image failed")?;
-    let _ = append_runner_log_line(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
+    rjob.stdout(
         log_seq,
-        "stdout",
         &format!("VM image {} is ready and cached on this runner", plan.name),
     )
     .await;
@@ -8629,13 +8150,9 @@ async fn pull_shared_image(
     reference: &str,
     plan: &tart::ImagePlan,
 ) -> anyhow::Result<bool> {
-    let _ = append_runner_log_line(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
+    let rjob = RunnerJob::new(client, daemon_url, config, &job.build_id);
+    rjob.stdout(
         log_seq,
-        "stdout",
         &format!(
             "This runner has no VM image {}; looking for it in the shared registry as {reference}",
             plan.name
@@ -8658,19 +8175,10 @@ async fn pull_shared_image(
         Some(status) if status.success() => {
             match tart::adopt_registry_image(tart_bin, reference, &plan.name).await {
                 Ok(()) => {
-                    let _ = append_runner_log_line(
-                        client,
-                        daemon_url,
-                        config,
-                        &job.build_id,
-                        log_seq,
-                        "stdout",
-                        &format!(
+                    rjob.stdout(log_seq, &format!(
                             "VM image {} came from the shared registry and is cached on this runner",
                             plan.name
-                        ),
-                    )
-                    .await;
+                        )).await;
                     return Ok(true);
                 }
                 Err(error) => format!("Using {reference} failed ({error:#})"),
@@ -8678,13 +8186,8 @@ async fn pull_shared_image(
         }
         Some(_) => format!("The shared registry has no {reference}, or Tart could not reach it"),
     };
-    let _ = append_runner_log_line(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
+    rjob.stdout(
         log_seq,
-        "stdout",
         &format!("{note}; building the image on this runner instead"),
     )
     .await;
@@ -8706,19 +8209,11 @@ async fn push_shared_image(
     reference: &str,
     plan: &tart::ImagePlan,
 ) -> anyhow::Result<()> {
-    let _ = append_runner_log_line(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
-        log_seq,
-        "stdout",
-        &format!(
+    let rjob = RunnerJob::new(client, daemon_url, config, &job.build_id);
+    rjob.stdout(log_seq, &format!(
             "Sharing VM image {} with other runners as {reference}; Tart reports its progress below",
             plan.name
-        ),
-    )
-    .await;
+        )).await;
     let child = tart::spawn_push(tart_bin, &plan.name, reference)?;
     let status = run_and_stream(
         child,
@@ -8737,16 +8232,7 @@ async fn push_shared_image(
             "Sharing VM image {reference} failed with {status}; the build goes on, and other runners build the image themselves. Check `tart login` for the registry on this runner"
         ),
     };
-    let _ = append_runner_log_line(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
-        log_seq,
-        "stdout",
-        &line,
-    )
-    .await;
+    rjob.stdout(log_seq, &line).await;
     Ok(())
 }
 
@@ -8974,10 +8460,9 @@ async fn upload_device_capture(
         Err(error) => format!("[oore-device] Could not upload the failure screenshot: {error:#}"),
     };
     let _ = fs::remove_file(&path);
-    let _ = append_runner_log_line(
-        client, daemon_url, config, build_id, log_seq, "stdout", &line,
-    )
-    .await;
+    RunnerJob::new(client, daemon_url, config, build_id)
+        .stdout(log_seq, &line)
+        .await;
 }
 
 fn copy_declared_test_report(
@@ -9050,16 +8535,9 @@ async fn report_step_tests(
         return;
     };
     report.device = device;
-    let _ = append_runner_log_line(
-        client,
-        daemon_url,
-        config,
-        build_id,
-        log_seq,
-        "stdout",
-        &test_reports::summary_line(&report),
-    )
-    .await;
+    RunnerJob::new(client, daemon_url, config, build_id)
+        .stdout(log_seq, &test_reports::summary_line(&report))
+        .await;
     let result = client
         .post(format!(
             "{}/v1/runners/{}/jobs/{}/test-results",
@@ -9078,16 +8556,12 @@ async fn report_step_tests(
             }
         });
     if let Err(error) = result {
-        let _ = append_runner_log_line(
-            client,
-            daemon_url,
-            config,
-            build_id,
-            log_seq,
-            "stderr",
-            &format!("[oore-tests] Could not upload test results: {error}"),
-        )
-        .await;
+        RunnerJob::new(client, daemon_url, config, build_id)
+            .stderr(
+                log_seq,
+                &format!("[oore-tests] Could not upload test results: {error}"),
+            )
+            .await;
     }
 }
 
@@ -9239,17 +8713,13 @@ async fn run_analyzer_step(
     inputs: AnalyzeInputs<'_>,
     steps: &mut Vec<StepResult>,
 ) -> anyhow::Result<()> {
+    let rjob = RunnerJob::new(client, daemon_url, config, build_id);
     if !analyzer::analysis_enabled(inputs.env) {
         return Ok(());
     }
     let started = now_unix();
-    let _ = append_runner_log_line(
-        client,
-        daemon_url,
-        config,
-        build_id,
+    rjob.stdout(
         log_seq,
-        "stdout",
         &step_start_marker(analyzer::ANALYZE_STEP, analyzer::ANALYZE_COMMAND),
     )
     .await;
@@ -9267,10 +8737,7 @@ async fn run_analyzer_step(
     };
     let terminated = matches!(outcome, Err(AnalysisSkip::Terminated));
     for line in stderr_lines.iter().take(20) {
-        let _ = append_runner_log_line(
-            client, daemon_url, config, build_id, log_seq, "stderr", line,
-        )
-        .await;
+        rjob.stderr(log_seq, line).await;
     }
     let mut lines = Vec::new();
     let (status, exit_code) = match &outcome {
@@ -9315,10 +8782,7 @@ async fn run_analyzer_step(
         }
     };
     for line in &lines {
-        let _ = append_runner_log_line(
-            client, daemon_url, config, build_id, log_seq, "stdout", line,
-        )
-        .await;
+        rjob.stdout(log_seq, line).await;
     }
     let finished = now_unix();
     steps.push(StepResult {
@@ -9330,13 +8794,8 @@ async fn run_analyzer_step(
         duration_ms: (finished - started) * 1000,
         publish_from_file: false,
     });
-    let _ = append_runner_log_line(
-        client,
-        daemon_url,
-        config,
-        build_id,
+    rjob.stdout(
         log_seq,
-        "stdout",
         &step_end_marker(analyzer::ANALYZE_STEP, status, exit_code),
     )
     .await;
@@ -9504,6 +8963,69 @@ fn with_dart_define_file(command: &str, define_file: &str) -> String {
         return command.to_string();
     }
     format!("{command} --dart-define-from-file={define_file}")
+}
+
+#[derive(Clone, Copy)]
+struct RunnerJob<'a> {
+    client: &'a reqwest::Client,
+    daemon_url: &'a str,
+    config: &'a RunnerConfig,
+    build_id: &'a str,
+}
+
+impl<'a> RunnerJob<'a> {
+    fn new(
+        client: &'a reqwest::Client,
+        daemon_url: &'a str,
+        config: &'a RunnerConfig,
+        build_id: &'a str,
+    ) -> Self {
+        Self {
+            client,
+            daemon_url,
+            config,
+            build_id,
+        }
+    }
+
+    async fn log(self, cursor: &mut BuildLogCursor, stream: &str, content: &str) {
+        let _ = append_runner_log_line(
+            self.client,
+            self.daemon_url,
+            self.config,
+            self.build_id,
+            cursor,
+            stream,
+            content,
+        )
+        .await;
+    }
+
+    async fn stdout(self, cursor: &mut BuildLogCursor, content: &str) {
+        self.log(cursor, "stdout", content).await;
+    }
+
+    async fn stderr(self, cursor: &mut BuildLogCursor, content: &str) {
+        self.log(cursor, "stderr", content).await;
+    }
+}
+
+fn finished_step(
+    name: impl Into<String>,
+    succeeded: bool,
+    exit_code: Option<i32>,
+    started_at: i64,
+    finished_at: i64,
+) -> StepResult {
+    StepResult {
+        name: name.into(),
+        status: if succeeded { "succeeded" } else { "failed" }.to_string(),
+        exit_code,
+        started_at,
+        finished_at,
+        duration_ms: (finished_at - started_at) * 1000,
+        publish_from_file: false,
+    }
 }
 
 fn step_end_marker(name: &str, status: &str, exit_code: Option<i32>) -> String {
@@ -11123,47 +10645,106 @@ mod secret_tests {
 }
 
 #[cfg(test)]
-mod publish_report_tests {
+mod test_support {
     use std::time::Duration;
 
-    use oore_contract::{PublishStore, RunnerPublishResult};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    use super::{RunnerConfig, report_publish_result};
+    use super::RunnerConfig;
 
-    /// Answers each connection with the next status and counts requests.
-    async fn daemon(statuses: &'static [u16]) -> (String, tokio::task::JoinHandle<usize>) {
+    pub(super) fn runner_config(daemon_url: &str) -> RunnerConfig {
+        RunnerConfig {
+            runner_id: "r1".to_string(),
+            runner_token: "token".to_string(),
+            daemon_url: daemon_url.to_string(),
+            name: "test".to_string(),
+        }
+    }
+
+    pub(super) struct CapturedRequest {
+        pub line: String,
+        pub body: String,
+    }
+
+    /// Minimal HTTP/1.1 mock daemon that reads full request headers + body and
+    /// replies using `respond(index, &req) -> Option<(status, body)>`. Returning
+    /// `None` stops the server.
+    pub(super) async fn mock_daemon<F>(
+        timeout: Duration,
+        mut respond: F,
+    ) -> (String, tokio::task::JoinHandle<Vec<CapturedRequest>>)
+    where
+        F: FnMut(usize, &CapturedRequest) -> Option<(u16, &'static str)> + Send + 'static,
+    {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let handle = tokio::spawn(async move {
-            let mut served = 0;
-            for status in statuses {
-                let Ok(Ok((mut socket, _))) =
-                    tokio::time::timeout(Duration::from_millis(500), listener.accept()).await
-                else {
+            let mut captured = Vec::new();
+            while let Ok(Ok((mut socket, _))) =
+                tokio::time::timeout(timeout, listener.accept()).await
+            {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let (line, body) = loop {
+                    let read = socket.read(&mut buf).await.unwrap_or(0);
+                    raw.extend_from_slice(&buf[..read]);
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+                        let length = head
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())?
+                            })
+                            .unwrap_or(0);
+                        if rest.len() >= length || read == 0 {
+                            let line = head.lines().next().unwrap_or_default().to_string();
+                            break (line, rest.to_string());
+                        }
+                    } else if read == 0 {
+                        break (String::new(), String::new());
+                    }
+                };
+                let req = CapturedRequest { line, body };
+                let Some((status, resp_body)) = respond(captured.len(), &req) else {
                     break;
                 };
-                let mut buf = vec![0u8; 8192];
-                let _ = socket.read(&mut buf).await;
                 let response = format!(
-                    "HTTP/1.1 {status} X\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}"
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
                 );
                 socket.write_all(response.as_bytes()).await.unwrap();
-                served += 1;
+                captured.push(req);
             }
-            served
+            captured
         });
         (url, handle)
     }
+}
+
+#[cfg(test)]
+mod publish_report_tests {
+    use std::time::Duration;
+
+    use super::{report_publish_result, test_support};
+    use oore_contract::{PublishStore, RunnerPublishResult};
+
+    /// Answers each connection with the next status and counts requests.
+    async fn daemon(statuses: &'static [u16]) -> (String, tokio::task::JoinHandle<usize>) {
+        let (url, handle) = test_support::mock_daemon(Duration::from_millis(500), move |i, _| {
+            statuses.get(i).map(|&s| (s, "{}"))
+        })
+        .await;
+        (
+            url,
+            tokio::spawn(async move { handle.await.unwrap().len() }),
+        )
+    }
 
     async fn report(url: &str) -> anyhow::Result<()> {
-        let config = RunnerConfig {
-            runner_id: "r1".into(),
-            runner_token: "t".into(),
-            daemon_url: url.into(),
-            name: "runner".into(),
-        };
+        let config = test_support::runner_config(url);
         let result = RunnerPublishResult {
             store: PublishStore::GooglePlay,
             track: "production".into(),
@@ -11218,42 +10799,20 @@ mod publish_report_tests {
 
 #[cfg(test)]
 mod build_lifecycle_tests {
+    use super::test_support::{mock_daemon, runner_config as test_config};
     use super::*;
-    use tokio::io::AsyncWriteExt;
-
-    fn test_config(daemon_url: &str) -> RunnerConfig {
-        RunnerConfig {
-            runner_id: "r1".to_string(),
-            runner_token: "token".to_string(),
-            daemon_url: daemon_url.to_string(),
-            name: "test".to_string(),
-        }
-    }
 
     /// Answers one request per connection with each status in turn and
     /// returns how many requests it answered.
     async fn backend(statuses: Vec<u16>) -> (String, tokio::task::JoinHandle<usize>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            for (served, status) in statuses.iter().enumerate() {
-                let Ok(Ok((mut socket, _))) =
-                    tokio::time::timeout(Duration::from_secs(5), listener.accept()).await
-                else {
-                    return served;
-                };
-                let mut buf = vec![0u8; 16 * 1024];
-                let _ = socket.read(&mut buf).await.unwrap();
-                let body = r#"{"status":"running"}"#;
-                let response = format!(
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                socket.write_all(response.as_bytes()).await.unwrap();
-            }
-            statuses.len()
-        });
-        (url, server)
+        let (url, handle) = mock_daemon(Duration::from_secs(5), move |i, _| {
+            statuses.get(i).map(|&s| (s, r#"{"status":"running"}"#))
+        })
+        .await;
+        (
+            url,
+            tokio::spawn(async move { handle.await.unwrap().len() }),
+        )
     }
 
     fn quick_retries() -> RetryPolicy {
@@ -11511,67 +11070,32 @@ mod build_lifecycle_tests {
 mod artifact_reservation_tests {
     use std::time::Duration;
 
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-
-    use super::{RunnerConfig, reserve_artifact};
+    use super::{reserve_artifact, test_support};
 
     /// Answers each connection with the next (status, body) and returns the
     /// request bodies it received.
     async fn daemon(
         responses: Vec<(u16, &'static str)>,
     ) -> (String, tokio::task::JoinHandle<Vec<serde_json::Value>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let handle = tokio::spawn(async move {
-            let mut bodies = Vec::new();
-            for (status, body) in responses {
-                let Ok(Ok((mut socket, _))) =
-                    tokio::time::timeout(Duration::from_millis(500), listener.accept()).await
-                else {
-                    break;
-                };
-                let mut request = Vec::new();
-                let mut buf = [0u8; 4096];
-                let request_body = loop {
-                    let read = socket.read(&mut buf).await.unwrap();
-                    request.extend_from_slice(&buf[..read]);
-                    let text = String::from_utf8_lossy(&request).to_string();
-                    if let Some((head, rest)) = text.split_once("\r\n\r\n") {
-                        let length = head
-                            .lines()
-                            .find_map(|line| {
-                                let (key, value) = line.split_once(':')?;
-                                key.eq_ignore_ascii_case("content-length")
-                                    .then(|| value.trim().parse::<usize>().ok())?
-                            })
-                            .unwrap_or(0);
-                        if rest.len() >= length || read == 0 {
-                            break rest.to_string();
-                        }
-                    } else if read == 0 {
-                        break String::new();
-                    }
-                };
-                bodies.push(serde_json::from_str(&request_body).unwrap());
-                let response = format!(
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                socket.write_all(response.as_bytes()).await.unwrap();
-            }
-            bodies
-        });
-        (url, handle)
+        let (url, handle) = test_support::mock_daemon(Duration::from_millis(500), move |i, _| {
+            responses.get(i).copied()
+        })
+        .await;
+        (
+            url,
+            tokio::spawn(async move {
+                handle
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|r| serde_json::from_str(&r.body).unwrap())
+                    .collect()
+            }),
+        )
     }
 
     async fn reserve(url: &str, artifact_type: &str) -> anyhow::Result<reqwest::Response> {
-        let config = RunnerConfig {
-            runner_id: "r1".into(),
-            runner_token: "t".into(),
-            daemon_url: url.into(),
-            name: "runner".into(),
-        };
+        let config = test_support::runner_config(url);
         let body = serde_json::json!({ "name": "app.aab", "artifact_type": artifact_type });
         reserve_artifact(&reqwest::Client::new(), url, &config, "b1", "app.aab", body).await
     }
@@ -11619,7 +11143,6 @@ mod file_publish_tests {
         RunnerAppStorePublishPlan, RunnerAppStoreUploadCredentials,
     };
     use serde_json::json;
-    use tokio::io::AsyncWriteExt;
 
     const V2: &str = "version: 2\ntargets:\n  android:\n    build: flutter build appbundle --release\n    publish:\n      play: { track: closed, rollout: 0.2 }\n  ios:\n    build: flutter build ipa --release\n    publish:\n      testflight: { group: Beta }\n";
 
@@ -11735,29 +11258,16 @@ mod file_publish_tests {
         body: &'static str,
         requests: usize,
     ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let mut seen = Vec::new();
-            while seen.len() < requests {
-                let Ok(Ok((mut socket, _))) =
-                    tokio::time::timeout(Duration::from_secs(5), listener.accept()).await
-                else {
-                    break;
-                };
-                let mut buf = vec![0u8; 16 * 1024];
-                let read = socket.read(&mut buf).await.unwrap();
-                let head = String::from_utf8_lossy(&buf[..read]).to_string();
-                seen.push(head.lines().next().unwrap_or_default().to_string());
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                socket.write_all(response.as_bytes()).await.unwrap();
-            }
-            seen
-        });
-        (url, server)
+        let (url, handle) = test_support::mock_daemon(Duration::from_secs(5), move |i, _| {
+            (i < requests).then_some((200, body))
+        })
+        .await;
+        (
+            url,
+            tokio::spawn(
+                async move { handle.await.unwrap().into_iter().map(|r| r.line).collect() },
+            ),
+        )
     }
 
     async fn run_test_publish(
@@ -11879,36 +11389,25 @@ mod file_publish_tests {
     /// Answers by path: the job's secrets, a publish plan with Google Play
     /// on, no stored artifacts, and `{}` for everything else.
     async fn retry_daemon() -> (String, tokio::task::JoinHandle<Vec<String>>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let mut seen = Vec::new();
-            while let Ok(Ok((mut socket, _))) =
-                tokio::time::timeout(Duration::from_millis(500), listener.accept()).await
-            {
-                let mut buf = vec![0u8; 16 * 1024];
-                let read = socket.read(&mut buf).await.unwrap();
-                let head = String::from_utf8_lossy(&buf[..read]).to_string();
-                let line = head.lines().next().unwrap_or_default().to_string();
-                let body = if line.contains("/secrets ") {
-                    r#"{"secrets":[]}"#
-                } else if line.contains("/publish ") {
-                    r#"{"google_play":{"enabled":true,"service_account_secret":"PLAY","track":"internal"}}"#
-                } else if line.contains("/retry-artifacts ") {
-                    r#"{"artifacts":[]}"#
-                } else {
-                    "{}"
-                };
-                seen.push(line);
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                socket.write_all(response.as_bytes()).await.unwrap();
-            }
-            seen
-        });
-        (url, server)
+        let (url, handle) = test_support::mock_daemon(Duration::from_millis(500), |_, req| {
+            let body = if req.line.contains("/secrets ") {
+                r#"{"secrets":[]}"#
+            } else if req.line.contains("/publish ") {
+                r#"{"google_play":{"enabled":true,"service_account_secret":"PLAY","track":"internal"}}"#
+            } else if req.line.contains("/retry-artifacts ") {
+                r#"{"artifacts":[]}"#
+            } else {
+                "{}"
+            };
+            Some((200, body))
+        })
+        .await;
+        (
+            url,
+            tokio::spawn(
+                async move { handle.await.unwrap().into_iter().map(|r| r.line).collect() },
+            ),
+        )
     }
 
     async fn retry_play(snapshot: serde_json::Value) -> (String, Vec<StepResult>) {

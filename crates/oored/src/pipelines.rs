@@ -24,20 +24,19 @@ use oore_contract::{
 };
 use serde::Deserialize;
 use sqlx::Row;
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::project_rbac::{
     ProjectPermission, check_project_permission, require_pipeline_project_permission,
-    require_project_permission, resolve_effective_project_role,
+    resolve_effective_project_role,
 };
 use crate::rbac::check_permission;
-use crate::store::write_audit_log;
 use crate::util::{api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 const REDACTED_ENV_VALUE: &str = "[REDACTED]";
 
 // ── Validation helpers ──────────────────────────────────────────
@@ -374,14 +373,9 @@ async fn project_trigger_mode(
     .bind(project_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, project_id = %project_id, "failed to resolve project trigger mode");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to resolve project source",
-        )
-    })?
+    .map_err(crate::util::map_store_error(
+        "Failed to resolve project source",
+    ))?
     .flatten();
 
     Ok(match provider.as_deref() {
@@ -582,7 +576,7 @@ pub(crate) async fn insert_pipeline_for_file(
         "created_by": "repository",
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         None,
         "pipeline_created",
@@ -708,15 +702,13 @@ pub async fn create_pipeline(
 ) -> Result<(StatusCode, Json<CreatePipelineResponse>), (StatusCode, Json<ApiError>)> {
     let pool = state.db.clone();
 
-    let effective = resolve_effective_project_role(
+    crate::project_rbac::require_project_access(
         &pool,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         &project_id,
-        &auth.0.auth_source,
+        ProjectPermission::ManagePipelines,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::ManagePipelines)?;
 
     let name = req.name.trim();
     if name.is_empty() {
@@ -862,7 +854,7 @@ pub async fn create_pipeline(
         "created_by": auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "pipeline_created",
@@ -914,15 +906,13 @@ pub async fn list_pipelines(
 ) -> ApiResult<ListPipelinesResponse> {
     let pool = &state.db;
 
-    let effective = resolve_effective_project_role(
+    let effective = crate::project_rbac::require_project_access(
         pool,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         &project_id,
-        &auth.0.auth_source,
+        ProjectPermission::Read,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::Read)?;
     let can_manage = check_project_permission(&effective, ProjectPermission::ManagePipelines);
 
     // Validate project exists
@@ -1177,15 +1167,13 @@ pub async fn get_pipeline(
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Pipeline not found"))?;
 
     let project_id: String = pipeline_row.get("project_id");
-    let effective = resolve_effective_project_role(
+    let effective = crate::project_rbac::require_project_access(
         pool,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         &project_id,
-        &auth.0.auth_source,
+        ProjectPermission::Read,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::Read)?;
     let mut pipeline = shape_pipeline_response(
         row_to_pipeline(&pipeline_row),
         check_project_permission(&effective, ProjectPermission::ManagePipelines),
@@ -1272,15 +1260,13 @@ pub async fn list_pipeline_workflows(
         .map_err(map_store_error("Failed to fetch pipeline"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Pipeline not found"))?;
     let project_id: String = row.get("project_id");
-    let effective = resolve_effective_project_role(
+    crate::project_rbac::require_project_access(
         pool,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         &project_id,
-        &auth.0.auth_source,
+        ProjectPermission::Read,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::Read)?;
     let config_path: String = row.get("config_path");
     let default_workflow: Option<String> = row.try_get("workflow").ok().flatten();
 
@@ -1538,7 +1524,7 @@ pub async fn update_pipeline(
         "updated_by": auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         "pipeline_updated",
@@ -1596,7 +1582,7 @@ pub async fn delete_pipeline(
         "artifacts_left": artifacts_left,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         "pipeline_deleted",

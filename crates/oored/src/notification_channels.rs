@@ -20,10 +20,9 @@ use crate::crypto;
 use crate::extractors::AuthUser;
 use crate::notification_dispatch::{normalize_slack_identity, parse_slack_mentions};
 use crate::rbac::check_permission;
-use crate::store::write_audit_log;
 use crate::util::{api_err, log_api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 // ── Row helpers ─────────────────────────────────────────────────
 
@@ -416,11 +415,8 @@ pub async fn create_notification_channel(
             validate_url(url)?;
             validate_slack_bot_token(req.channel_type, req.secret.as_deref())?;
 
-            let enc_url = crypto::encrypt(url, &state.encryption_key).map_err(log_api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "encryption_error",
-                "Failed to encrypt channel URL",
-            ))?;
+            let enc_url =
+                crypto::encrypt_api(url, &state.encryption_key, "Failed to encrypt channel URL")?;
 
             let enc_secret = req
                 .secret
@@ -458,12 +454,11 @@ pub async fn create_notification_channel(
                 "serialization_error",
                 "Failed to serialize SMTP config",
             ))?;
-            let enc_config =
-                crypto::encrypt(&config_json, &state.encryption_key).map_err(log_api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "encryption_error",
-                    "Failed to encrypt SMTP config",
-                ))?;
+            let enc_config = crypto::encrypt_api(
+                &config_json,
+                &state.encryption_key,
+                "Failed to encrypt SMTP config",
+            )?;
 
             (None, None, Some(enc_config))
         }
@@ -497,7 +492,7 @@ pub async fn create_notification_channel(
     .await
     .map_err(map_store_error("Failed to create notification channel"))?;
 
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         "notification_channel_created",
@@ -733,13 +728,11 @@ pub async fn update_notification_channel(
 
             let enc_url = if let Some(ref url) = req.url {
                 validate_url(url)?;
-                Some(
-                    crypto::encrypt(url, &state.encryption_key).map_err(log_api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "encryption_error",
-                        "Failed to encrypt URL",
-                    ))?,
-                )
+                Some(crypto::encrypt_api(
+                    url,
+                    &state.encryption_key,
+                    "Failed to encrypt URL",
+                )?)
             } else {
                 existing.get::<Option<String>, _>("encrypted_url")
             };
@@ -749,13 +742,11 @@ pub async fn update_notification_channel(
                 if secret.is_empty() {
                     None
                 } else {
-                    Some(
-                        crypto::encrypt(secret, &state.encryption_key).map_err(log_api_err(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "encryption_error",
-                            "Failed to encrypt secret",
-                        ))?,
-                    )
+                    Some(crypto::encrypt_api(
+                        secret,
+                        &state.encryption_key,
+                        "Failed to encrypt secret",
+                    )?)
                 }
             } else {
                 existing.get::<Option<String>, _>("encrypted_secret")
@@ -787,11 +778,11 @@ pub async fn update_notification_channel(
                 // Merge partial update with existing config
                 let existing_config_enc: Option<String> = existing.get("encrypted_config");
                 let mut config: SmtpConfig = if let Some(ref enc) = existing_config_enc {
-                    let json = crypto::decrypt(enc, &state.encryption_key).map_err(log_api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "decryption_error",
+                    let json = crypto::decrypt_api(
+                        enc,
+                        &state.encryption_key,
                         "Failed to decrypt existing SMTP config",
-                    ))?;
+                    )?;
                     serde_json::from_str(&json).map_err(log_api_err(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         "deserialization_error",
@@ -859,13 +850,11 @@ pub async fn update_notification_channel(
                     "serialization_error",
                     "Failed to serialize SMTP config",
                 ))?;
-                Some(
-                    crypto::encrypt(&config_json, &state.encryption_key).map_err(log_api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "encryption_error",
-                        "Failed to encrypt SMTP config",
-                    ))?,
-                )
+                Some(crypto::encrypt_api(
+                    &config_json,
+                    &state.encryption_key,
+                    "Failed to encrypt SMTP config",
+                )?)
             } else {
                 existing.get::<Option<String>, _>("encrypted_config")
             };
@@ -900,7 +889,7 @@ pub async fn update_notification_channel(
     .await
     .map_err(map_store_error("Failed to update notification channel"))?;
 
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         "notification_channel_updated",
@@ -948,7 +937,7 @@ pub async fn delete_notification_channel(
         ));
     }
 
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         "notification_channel_deleted",

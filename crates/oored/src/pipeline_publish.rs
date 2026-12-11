@@ -22,11 +22,10 @@ use crate::releases::{
 };
 use crate::runners::{RunnerAuth, require_active_job_signing_grant};
 use crate::secrets::{resolve_secret_value, secret_name_visible, visible_secret_version};
-use crate::store::write_audit_log;
 use crate::util::{api_err, now_unix};
 
 type ApiFailure = (StatusCode, Json<ApiError>);
-type ApiResult<T> = Result<Json<T>, ApiFailure>;
+use crate::util::ApiResult;
 
 const GOOGLE_PLAY: &str = "google_play";
 pub(crate) const PLAY_API_BASE: &str =
@@ -271,7 +270,7 @@ pub async fn update_pipeline_google_play_publish(
         "draft": config.draft,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&auth.0.user_id),
         "pipeline_google_play_publish_updated",
@@ -387,7 +386,7 @@ pub async fn test_pipeline_google_play_credentials(
         "ok": response.ok,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&auth.0.user_id),
         "pipeline_google_play_credentials_tested",
@@ -794,7 +793,7 @@ pub async fn report_job_publish_result(
                 "error": format!("{error:#}"),
             })
             .to_string();
-            let _ = write_audit_log(
+            crate::store::audit_event(
                 &state.db,
                 None,
                 "store_upload_record_failed",
@@ -819,7 +818,7 @@ pub async fn report_job_publish_result(
         "result": &result,
     })
     .to_string();
-    if let Err(error) = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         None,
         "store_upload_completed",
@@ -827,10 +826,7 @@ pub async fn report_job_publish_result(
         Some(&job_id),
         Some(&details),
     )
-    .await
-    {
-        warn!(build_id = %job_id, %error, "failed to audit the store upload");
-    }
+    .await;
     Ok(Json(OkResponse { ok: true }))
 }
 

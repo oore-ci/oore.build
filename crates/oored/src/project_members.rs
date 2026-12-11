@@ -16,13 +16,10 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::environments::forget_approver;
 use crate::extractors::AuthUser;
-use crate::project_rbac::{
-    ProjectPermission, require_project_permission, resolve_effective_project_role,
-};
-use crate::store::write_audit_log;
+use crate::project_rbac::ProjectPermission;
 use crate::util::{api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 // ── Row conversion ──────────────────────────────────────────────
 
@@ -54,15 +51,13 @@ pub async fn list_project_members(
 ) -> ApiResult<ListProjectMembersResponse> {
     let pool = state.db.clone();
 
-    let effective = resolve_effective_project_role(
+    crate::project_rbac::require_project_access(
         &pool,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         &project_id,
-        &auth.0.auth_source,
+        ProjectPermission::Read,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::Read)?;
 
     let rows = sqlx::query(
         "SELECT pm.id, pm.project_id, pm.user_id, pm.role, pm.created_at, pm.updated_at, \
@@ -91,15 +86,13 @@ async fn require_manage_members_and_project(
     auth: &AuthUser,
     project_id: &str,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
-    let effective = resolve_effective_project_role(
+    crate::project_rbac::require_project_access(
         pool,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         project_id,
-        &auth.0.auth_source,
+        ProjectPermission::ManageMembers,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::ManageMembers)?;
 
     let project_exists: bool =
         sqlx::query_scalar("SELECT COUNT(*) > 0 FROM projects WHERE id = ?1")
@@ -233,7 +226,7 @@ pub async fn add_project_member(
         "added_by": auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "project_member_added",
@@ -273,15 +266,13 @@ pub async fn update_project_member(
 ) -> ApiResult<UpdateProjectMemberResponse> {
     let pool = state.db.clone();
 
-    let effective = resolve_effective_project_role(
+    crate::project_rbac::require_project_access(
         &pool,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         &project_id,
-        &auth.0.auth_source,
+        ProjectPermission::ManageMembers,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::ManageMembers)?;
 
     let target_instance_role: Option<String> =
         sqlx::query_scalar("SELECT role FROM users WHERE id = ?1")
@@ -368,7 +359,7 @@ pub async fn update_project_member(
         "updated_by": auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "project_member_role_updated",
@@ -414,15 +405,13 @@ pub async fn remove_project_member(
 ) -> ApiResult<RemoveProjectMemberResponse> {
     let pool = state.db.clone();
 
-    let effective = resolve_effective_project_role(
+    crate::project_rbac::require_project_access(
         &pool,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         &project_id,
-        &auth.0.auth_source,
+        ProjectPermission::ManageMembers,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::ManageMembers)?;
 
     // Prevent removing the last maintainer — would leave project unmanageable
     let target_role: Option<String> = sqlx::query_scalar(
@@ -486,7 +475,7 @@ pub async fn remove_project_member(
         "removed_by": auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "project_member_removed",

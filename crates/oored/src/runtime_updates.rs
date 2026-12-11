@@ -19,7 +19,6 @@ use tokio::sync::{Mutex, RwLock};
 
 use crate::AppState;
 use crate::extractors::AuthUser;
-use crate::store::write_audit_log;
 use crate::util::api_err;
 
 const UPDATE_SERVICE: &str = "system/build.oore.oore-updater";
@@ -537,7 +536,7 @@ pub async fn start_update(
         *status = next;
     }
 
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&auth.0.user_id),
         "runtime_update_started",

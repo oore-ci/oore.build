@@ -22,10 +22,9 @@ use crate::project_rbac::{
 use crate::retention::load_effective_policy;
 use crate::runners::RunnerAuth;
 use crate::storage::LocalUploadOutcome;
-use crate::store::write_audit_log;
 use crate::util::{api_err, log_api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 /// Upload URL TTL: 30 minutes for uploads.
 pub(crate) const UPLOAD_URL_TTL_SECS: u64 = 30 * 60;
@@ -331,14 +330,7 @@ async fn finish_artifact(
     .bind(&runner_id)
     .execute(&pool)
     .await
-    .map_err(|error| {
-        error!(error = %error, artifact_id = %artifact_id, "failed to finalize artifact");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to finalize artifact",
-        )
-    })?;
+    .map_err(crate::util::map_store_error("Failed to finalize artifact"))?;
     if result.rows_affected() == 0 {
         if available {
             remove_abandoned_upload(&state, &job_id, &artifact_id).await;
@@ -356,14 +348,7 @@ async fn finish_artifact(
         .bind(&artifact_id)
         .fetch_one(&pool)
         .await
-        .map_err(|error| {
-            error!(error = %error, artifact_id = %artifact_id, "failed to load finalized artifact");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load artifact",
-            )
-        })?;
+        .map_err(crate::util::map_store_error("Failed to load artifact"))?;
     Ok(Json(CompleteArtifactResponse {
         artifact: row_to_artifact(&row),
     }))
@@ -629,7 +614,7 @@ pub async fn generate_download_link(
         "expires_at": expires_at,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "artifact_download_link_generated",

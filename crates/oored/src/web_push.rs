@@ -29,7 +29,7 @@ use crate::crypto;
 use crate::extractors::AuthUser;
 use crate::util::{api_err, log_api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 type ApiErr = (StatusCode, Json<ApiError>);
 
 const RECORD_SIZE: u32 = 4096;

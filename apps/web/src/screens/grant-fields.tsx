@@ -4,7 +4,7 @@ import type { TokenAbility } from '@oore/client/models'
 import { listProjectsOptions } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
 import { Show } from 'solid-js'
-import { scoped, spared } from '../data/cache'
+import { optional } from '../data/cache'
 import { client } from '../data/client'
 import { GRANT_EXPIRIES, grantChoices, type GrantEdit } from '../data/grants'
 import { Field } from '../kit'
@@ -15,9 +15,7 @@ export function GrantFields(props: {
   onChange: (next: Partial<GrantEdit>) => void
 }) {
   const listed = useQuery(() =>
-    spared(
-      scoped(listProjectsOptions({ client: client(), query: { limit: 100 } })),
-    ),
+    optional(listProjectsOptions({ client: client(), query: { limit: 100 } })),
   )
   // The form shows at once; the apps join it when they are known.
   const apps = () =>

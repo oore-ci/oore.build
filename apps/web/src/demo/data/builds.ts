@@ -8,6 +8,29 @@ import {
 } from '../seed'
 import type { Build, BuildEvent } from '@oore/client/models'
 
+type StepResult = NonNullable<Build['step_results']>[number]
+
+function step(
+  name: string,
+  startedAgo: number,
+  finishedAgo: number,
+  status: StepResult['status'] = 'succeeded',
+  exitCode: number | undefined = status === 'succeeded'
+    ? 0
+    : status === 'failed'
+      ? 1
+      : undefined,
+): StepResult {
+  return {
+    name,
+    status,
+    exit_code: exitCode,
+    started_at: ago(startedAgo),
+    finished_at: ago(finishedAgo),
+    duration_ms: (startedAgo - finishedAgo) * 1000,
+  }
+}
+
 export const demoBuilds: Array<Build> = [
   // ── Running builds ────────────────────────────────────────────
   {
@@ -25,38 +48,10 @@ export const demoBuilds: Array<Build> = [
     config_snapshot: {},
     runner_id: RUNNER_IDS.macStudio,
     step_results: [
-      {
-        name: 'checkout',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(180),
-        finished_at: ago(176),
-        duration_ms: 4000,
-      },
-      {
-        name: 'vm-start',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(176),
-        finished_at: ago(150),
-        duration_ms: 26000,
-      },
-      {
-        name: 'pre_build-1',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(150),
-        finished_at: ago(120),
-        duration_ms: 30000,
-      },
-      {
-        name: 'pre_build-2',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(120),
-        finished_at: ago(60),
-        duration_ms: 60000,
-      },
+      step('checkout', 180, 176),
+      step('vm-start', 176, 150),
+      step('pre_build-1', 150, 120),
+      step('pre_build-2', 120, 60),
     ],
     queued_at: ago(300),
     started_at: ago(180),
@@ -79,16 +74,7 @@ export const demoBuilds: Array<Build> = [
     changelog: 'Adds receipt sharing and improves payment retry messaging.',
     config_snapshot: {},
     runner_id: RUNNER_IDS.macMini,
-    step_results: [
-      {
-        name: 'flutter pub get',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(90),
-        finished_at: ago(60),
-        duration_ms: 30000,
-      },
-    ],
+    step_results: [step('flutter pub get', 90, 60)],
     queued_at: ago(120),
     started_at: ago(90),
     created_at: ago(120),
@@ -157,46 +143,11 @@ export const demoBuilds: Array<Build> = [
     runner_id: RUNNER_IDS.macMini,
     exit_code: 1,
     step_results: [
-      {
-        name: 'build-android',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(1500),
-        finished_at: ago(1080),
-        duration_ms: 420_000,
-      },
-      {
-        name: 'build-ios',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(1080),
-        finished_at: ago(420),
-        duration_ms: 660_000,
-      },
-      {
-        name: 'artifacts',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(425),
-        finished_at: ago(420),
-        duration_ms: 5_000,
-      },
-      {
-        name: 'rehearse-play',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(420),
-        finished_at: ago(380),
-        duration_ms: 40_000,
-      },
-      {
-        name: 'rehearse-app-store',
-        status: 'failed',
-        exit_code: 1,
-        started_at: ago(380),
-        finished_at: ago(300),
-        duration_ms: 80_000,
-      },
+      step('build-android', 1500, 1080),
+      step('build-ios', 1080, 420),
+      step('artifacts', 425, 420),
+      step('rehearse-play', 420, 380),
+      step('rehearse-app-store', 380, 300, 'failed'),
     ],
     queued_at: ago(1560),
     started_at: ago(1500),
@@ -224,30 +175,9 @@ export const demoBuilds: Array<Build> = [
     runner_id: RUNNER_IDS.macStudio,
     exit_code: 0,
     step_results: [
-      {
-        name: 'build-android',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(3000),
-        finished_at: ago(2580),
-        duration_ms: 420_000,
-      },
-      {
-        name: 'artifacts',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(2585),
-        finished_at: ago(2580),
-        duration_ms: 5_000,
-      },
-      {
-        name: 'rehearse-play',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(2580),
-        finished_at: ago(2540),
-        duration_ms: 40_000,
-      },
+      step('build-android', 3000, 2580),
+      step('artifacts', 2585, 2580),
+      step('rehearse-play', 2580, 2540),
     ],
     queued_at: ago(3060),
     started_at: ago(3000),
@@ -318,38 +248,10 @@ export const demoBuilds: Array<Build> = [
     config_snapshot: {},
     runner_id: RUNNER_IDS.macStudio,
     step_results: [
-      {
-        name: 'flutter pub get',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(7500),
-        finished_at: ago(7440),
-        duration_ms: 60000,
-      },
-      {
-        name: 'flutter analyze',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(7440),
-        finished_at: ago(7380),
-        duration_ms: 60000,
-      },
-      {
-        name: 'flutter build apk --release',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(7380),
-        finished_at: ago(7140),
-        duration_ms: 240000,
-      },
-      {
-        name: 'flutter test --coverage',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(7140),
-        finished_at: ago(7020),
-        duration_ms: 120000,
-      },
+      step('flutter pub get', 7500, 7440),
+      step('flutter analyze', 7440, 7380),
+      step('flutter build apk --release', 7380, 7140),
+      step('flutter test --coverage', 7140, 7020),
     ],
     exit_code: 0,
     queued_at: ago(7560),
@@ -372,22 +274,8 @@ export const demoBuilds: Array<Build> = [
     config_snapshot: {},
     runner_id: RUNNER_IDS.linuxBuilder,
     step_results: [
-      {
-        name: 'flutter pub get',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(14400),
-        finished_at: ago(14340),
-        duration_ms: 60000,
-      },
-      {
-        name: 'flutter build apk --debug',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(14340),
-        finished_at: ago(14160),
-        duration_ms: 180000,
-      },
+      step('flutter pub get', 14400, 14340),
+      step('flutter build apk --debug', 14340, 14160),
     ],
     exit_code: 0,
     queued_at: ago(14460),
@@ -411,22 +299,8 @@ export const demoBuilds: Array<Build> = [
     config_snapshot: {},
     runner_id: RUNNER_IDS.macStudio,
     step_results: [
-      {
-        name: 'flutter pub get',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(28800),
-        finished_at: ago(28740),
-        duration_ms: 60000,
-      },
-      {
-        name: 'flutter build ipa --release',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(28740),
-        finished_at: ago(28260),
-        duration_ms: 480000,
-      },
+      step('flutter pub get', 28800, 28740),
+      step('flutter build ipa --release', 28740, 28260),
     ],
     exit_code: 0,
     queued_at: ago(28860),
@@ -452,38 +326,10 @@ export const demoBuilds: Array<Build> = [
     config_snapshot: {},
     runner_id: RUNNER_IDS.macStudio,
     step_results: [
-      {
-        name: 'checkout',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(3600),
-        finished_at: ago(3590),
-        duration_ms: 10000,
-      },
-      {
-        name: 'flutter build appbundle --release',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(3590),
-        finished_at: ago(3020),
-        duration_ms: 570000,
-      },
-      {
-        name: 'artifacts',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(3020),
-        finished_at: ago(3000),
-        duration_ms: 20000,
-      },
-      {
-        name: 'publish-play',
-        status: 'failed',
-        exit_code: 1,
-        started_at: ago(3000),
-        finished_at: ago(2990),
-        duration_ms: 10000,
-      },
+      step('checkout', 3600, 3590),
+      step('flutter build appbundle --release', 3590, 3020),
+      step('artifacts', 3020, 3000),
+      step('publish-play', 3000, 2990, 'failed'),
     ],
     exit_code: 1,
     queued_at: ago(3620),
@@ -507,22 +353,8 @@ export const demoBuilds: Array<Build> = [
     config_snapshot: {},
     runner_id: RUNNER_IDS.macStudio,
     step_results: [
-      {
-        name: 'flutter pub get',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(43200),
-        finished_at: ago(43140),
-        duration_ms: 60000,
-      },
-      {
-        name: 'flutter test',
-        status: 'failed',
-        exit_code: 1,
-        started_at: ago(43140),
-        finished_at: ago(43080),
-        duration_ms: 60000,
-      },
+      step('flutter pub get', 43200, 43140),
+      step('flutter test', 43140, 43080, 'failed'),
     ],
     exit_code: 1,
     queued_at: ago(43260),
@@ -545,22 +377,8 @@ export const demoBuilds: Array<Build> = [
     config_snapshot: {},
     runner_id: RUNNER_IDS.linuxBuilder,
     step_results: [
-      {
-        name: 'flutter pub get',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(57600),
-        finished_at: ago(57540),
-        duration_ms: 60000,
-      },
-      {
-        name: 'flutter build apk --debug',
-        status: 'failed',
-        exit_code: 2,
-        started_at: ago(57540),
-        finished_at: ago(57300),
-        duration_ms: 240000,
-      },
+      step('flutter pub get', 57600, 57540),
+      step('flutter build apk --debug', 57540, 57300, 'failed', 2),
     ],
     exit_code: 2,
     queued_at: ago(57660),
@@ -587,38 +405,10 @@ export const demoBuilds: Array<Build> = [
     config_snapshot: {},
     runner_id: RUNNER_IDS.macStudio,
     step_results: [
-      {
-        name: 'Get packages',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(5400),
-        finished_at: ago(5370),
-        duration_ms: 30000,
-      },
-      {
-        name: 'Unit tests',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(5370),
-        finished_at: ago(5358),
-        duration_ms: 12000,
-      },
-      {
-        name: 'UI tests (iOS)',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(5358),
-        finished_at: ago(5190),
-        duration_ms: 168000,
-      },
-      {
-        name: 'UI tests (Android)',
-        status: 'failed',
-        exit_code: 1,
-        started_at: ago(5190),
-        finished_at: ago(4980),
-        duration_ms: 210000,
-      },
+      step('Get packages', 5400, 5370),
+      step('Unit tests', 5370, 5358),
+      step('UI tests (iOS)', 5358, 5190),
+      step('UI tests (Android)', 5190, 4980, 'failed'),
     ],
     exit_code: 1,
     queued_at: ago(5430),
@@ -641,16 +431,7 @@ export const demoBuilds: Array<Build> = [
     branch: 'release/1.5.0',
     config_snapshot: {},
     runner_id: RUNNER_IDS.macStudio,
-    step_results: [
-      {
-        name: 'flutter pub get',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(72000),
-        finished_at: ago(71940),
-        duration_ms: 60000,
-      },
-    ],
+    step_results: [step('flutter pub get', 72000, 71940)],
     exit_code: undefined,
     queued_at: ago(72060),
     started_at: ago(72000),
@@ -675,30 +456,9 @@ export const demoBuilds: Array<Build> = [
     config_snapshot: {},
     runner_id: RUNNER_IDS.macMini,
     step_results: [
-      {
-        name: 'flutter pub get',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(86400),
-        finished_at: ago(86340),
-        duration_ms: 60000,
-      },
-      {
-        name: 'flutter analyze',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(86340),
-        finished_at: ago(86280),
-        duration_ms: 60000,
-      },
-      {
-        name: 'flutter build apk --release',
-        status: 'timed_out',
-        exit_code: undefined,
-        started_at: ago(86280),
-        finished_at: ago(84480),
-        duration_ms: 1800000,
-      },
+      step('flutter pub get', 86400, 86340),
+      step('flutter analyze', 86340, 86280),
+      step('flutter build apk --release', 86280, 84480, 'timed_out'),
     ],
     queued_at: ago(86460),
     started_at: ago(86400),
@@ -764,30 +524,9 @@ export const demoBuilds: Array<Build> = [
     config_snapshot: {},
     runner_id: RUNNER_IDS.macStudio,
     step_results: [
-      {
-        name: 'flutter analyze',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(172500),
-        finished_at: ago(172440),
-        duration_ms: 60000,
-      },
-      {
-        name: 'Android release',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(172440),
-        finished_at: ago(172080),
-        duration_ms: 360000,
-      },
-      {
-        name: 'iOS release',
-        status: 'succeeded',
-        exit_code: 0,
-        started_at: ago(172080),
-        finished_at: ago(171540),
-        duration_ms: 540000,
-      },
+      step('flutter analyze', 172500, 172440),
+      step('Android release', 172440, 172080),
+      step('iOS release', 172080, 171540),
     ],
     exit_code: 0,
     queued_at: ago(172560),
@@ -857,16 +596,9 @@ const SHOP_ANDROID_STEP_SECONDS = [
 
 function demoShopAndroidSteps(startAge: number, index: number) {
   let age = startAge
-  return SHOP_ANDROID_STEP_SECONDS.map(([name, seconds], step) => {
-    const duration = seconds + (((index + 1) * (step + 3) * 7) % 21) - 10
-    const result = {
-      name,
-      status: 'succeeded',
-      exit_code: 0,
-      started_at: ago(age),
-      finished_at: ago(age - duration),
-      duration_ms: duration * 1000,
-    }
+  return SHOP_ANDROID_STEP_SECONDS.map(([name, seconds], stepIndex) => {
+    const duration = seconds + (((index + 1) * (stepIndex + 3) * 7) % 21) - 10
+    const result = step(name, age, age - duration)
     age -= duration
     return result
   })
@@ -970,103 +702,76 @@ for (const build of demoBuilds) {
 }
 
 // ── Build events for detail views ───────────────────────────────
+function events(
+  buildId: string,
+  list: Array<
+    readonly [
+      id: string,
+      to_status: BuildEvent['to_status'],
+      createdAgo: number,
+      extra?: Pick<BuildEvent, 'from_status' | 'actor' | 'reason'>,
+    ]
+  >,
+): Array<BuildEvent> {
+  return list.map(([id, to_status, createdAgo, extra]) => ({
+    id,
+    build_id: buildId,
+    ...extra,
+    to_status,
+    created_at: ago(createdAgo),
+  }))
+}
+
 export const demoBuildEvents = {
-  [BUILD_IDS.awaitingApproval1]: [
-    {
-      id: 'evt-approval-001',
-      build_id: BUILD_IDS.awaitingApproval1,
-      to_status: 'queued',
-      actor: 'octocat',
-      reason: 'webhook: tag_push; waiting for approval',
-      created_at: ago(240),
-    },
-  ],
-  [BUILD_IDS.running1]: [
-    {
-      id: 'evt-001',
-      build_id: BUILD_IDS.running1,
-      to_status: 'queued',
-      created_at: ago(300),
-    },
-    {
-      id: 'evt-002',
-      build_id: BUILD_IDS.running1,
-      from_status: 'queued',
-      to_status: 'running',
-      actor: 'scheduler',
-      created_at: ago(180),
-    },
-  ],
-  [BUILD_IDS.succeeded1]: [
-    {
-      id: 'evt-010',
-      build_id: BUILD_IDS.succeeded1,
-      to_status: 'queued',
-      created_at: ago(7560),
-    },
-    {
-      id: 'evt-011',
-      build_id: BUILD_IDS.succeeded1,
-      from_status: 'queued',
-      to_status: 'running',
-      actor: 'scheduler',
-      created_at: ago(7500),
-    },
-    {
-      id: 'evt-012',
-      build_id: BUILD_IDS.succeeded1,
-      from_status: 'running',
-      to_status: 'succeeded',
-      created_at: ago(7020),
-    },
-  ],
-  [BUILD_IDS.failed1]: [
-    {
-      id: 'evt-020',
-      build_id: BUILD_IDS.failed1,
-      to_status: 'queued',
-      created_at: ago(43260),
-    },
-    {
-      id: 'evt-021',
-      build_id: BUILD_IDS.failed1,
-      from_status: 'queued',
-      to_status: 'running',
-      actor: 'scheduler',
-      created_at: ago(43200),
-    },
-    {
-      id: 'evt-022',
-      build_id: BUILD_IDS.failed1,
-      from_status: 'running',
-      to_status: 'failed',
-      reason: 'flutter test exited with code 1',
-      created_at: ago(43080),
-    },
-  ],
-  [BUILD_IDS.canceled1]: [
-    {
-      id: 'evt-030',
-      build_id: BUILD_IDS.canceled1,
-      to_status: 'queued',
-      created_at: ago(72060),
-    },
-    {
-      id: 'evt-031',
-      build_id: BUILD_IDS.canceled1,
-      from_status: 'queued',
-      to_status: 'running',
-      actor: 'scheduler',
-      created_at: ago(72000),
-    },
-    {
-      id: 'evt-032',
-      build_id: BUILD_IDS.canceled1,
-      from_status: 'running',
-      to_status: 'canceled',
-      actor: USER_IDS.admin,
-      reason: 'Canceled by user',
-      created_at: ago(71880),
-    },
-  ],
+  [BUILD_IDS.awaitingApproval1]: events(BUILD_IDS.awaitingApproval1, [
+    [
+      'evt-approval-001',
+      'queued',
+      240,
+      { actor: 'octocat', reason: 'webhook: tag_push; waiting for approval' },
+    ],
+  ]),
+  [BUILD_IDS.running1]: events(BUILD_IDS.running1, [
+    ['evt-001', 'queued', 300],
+    ['evt-002', 'running', 180, { from_status: 'queued', actor: 'scheduler' }],
+  ]),
+  [BUILD_IDS.succeeded1]: events(BUILD_IDS.succeeded1, [
+    ['evt-010', 'queued', 7560],
+    ['evt-011', 'running', 7500, { from_status: 'queued', actor: 'scheduler' }],
+    ['evt-012', 'succeeded', 7020, { from_status: 'running' }],
+  ]),
+  [BUILD_IDS.failed1]: events(BUILD_IDS.failed1, [
+    ['evt-020', 'queued', 43260],
+    [
+      'evt-021',
+      'running',
+      43200,
+      { from_status: 'queued', actor: 'scheduler' },
+    ],
+    [
+      'evt-022',
+      'failed',
+      43080,
+      { from_status: 'running', reason: 'flutter test exited with code 1' },
+    ],
+  ]),
+  [BUILD_IDS.canceled1]: events(BUILD_IDS.canceled1, [
+    ['evt-030', 'queued', 72060],
+    [
+      'evt-031',
+      'running',
+      72000,
+      { from_status: 'queued', actor: 'scheduler' },
+    ],
+    [
+      'evt-032',
+      'canceled',
+      71880,
+      {
+        from_status: 'running',
+        actor: USER_IDS.admin,
+        reason: 'Canceled by user',
+      },
+    ],
+  ]),
 } satisfies Record<string, Array<BuildEvent>>

@@ -325,12 +325,50 @@ const onPipeline =
   (c) => ({ say: [plain(`${words} `), pipeline(c)], meta: meta?.(c.d) })
 
 const onResource =
-  (words: string, fallback: string, key?: string): Template =>
-  (c) => ({ say: [plain(`${words} `), resource(c, fallback, key)] })
+  (
+    words: string,
+    fallback: string,
+    key?: string,
+    meta?: (d: Details) => string | null,
+  ): Template =>
+  (c) => ({
+    say: [plain(`${words} `), resource(c, fallback, key)],
+    meta: meta?.(c.d),
+  })
 
 const onApp =
-  (words: string): Template =>
-  (c) => ({ say: [plain(`${words} `), app(c)] })
+  (words: string, meta?: (d: Details) => string | null): Template =>
+  (c) => ({ say: [plain(`${words} `), app(c)], meta: meta?.(c.d) })
+
+const onBuild =
+  (
+    before: string,
+    after?: string,
+    meta?: (c: Context) => string | null,
+  ): Template =>
+  (c) => ({
+    say: after
+      ? [plain(`${before} `), build(c), plain(` ${after}`)]
+      : [plain(`${before} `), build(c)],
+    meta: meta?.(c),
+  })
+
+const onUser =
+  (
+    before: string,
+    after?: string,
+    meta?: (d: Details) => string | null,
+  ): Template =>
+  (c) => ({
+    say: after
+      ? [
+          plain(`${before} `),
+          person(c, c.entry.resource_id),
+          plain(` ${after}`),
+        ]
+      : [plain(`${before} `), person(c, c.entry.resource_id)],
+    meta: meta?.(c.d),
+  })
 
 const onTrack =
   (verb: string, preposition: string): Template =>
@@ -454,26 +492,21 @@ const TEMPLATES = new Map<string, Template>(
         ],
       }
     },
-    user_disabled: (c) => ({
-      say: [plain('disabled '), person(c, c.entry.resource_id)],
-      meta: joined([
-        amountWith(c.d, 'revoked_sessions', 'session', 'ended'),
-        amountWith(c.d, 'revoked_api_tokens', 'API token', 'revoked'),
+    user_disabled: onUser('disabled', undefined, (d) =>
+      joined([
+        amountWith(d, 'revoked_sessions', 'session', 'ended'),
+        amountWith(d, 'revoked_api_tokens', 'API token', 'revoked'),
       ]),
-    }),
-    service_account_created: (c) => {
-      const assigned = role(c.d, 'role')
-      return {
-        say: [
-          plain('created the service account '),
-          person(c, c.entry.resource_id),
-        ],
-        meta: assigned && `${assigned} role`,
-      }
-    },
-    user_enabled: (c) => ({
-      say: [plain('enabled '), person(c, c.entry.resource_id), plain(' again')],
-    }),
+    ),
+    service_account_created: onUser(
+      'created the service account',
+      undefined,
+      (d) => {
+        const assigned = role(d, 'role')
+        return assigned ? `${assigned} role` : null
+      },
+    ),
+    user_enabled: onUser('enabled', 'again'),
     api_token_created: (c) => {
       const assigned = role(c.d, 'role')
       const prefix = text(c.d, 'prefix')
@@ -533,70 +566,52 @@ const TEMPLATES = new Map<string, Template>(
     },
 
     // Builds and releases
-    build_created: (c) => ({ say: [plain('started '), build(c)] }),
-    build_rerun: (c) => ({ say: [plain('reran a build as '), build(c)] }),
-    build_step_retry: (c) => ({
-      say: [plain('retried failed steps as '), build(c)],
-      meta: items(c.d, 'retry_steps')?.join(', ') ?? null,
+    build_created: onBuild('started'),
+    build_rerun: onBuild('reran a build as'),
+    build_step_retry: onBuild(
+      'retried failed steps as',
+      undefined,
+      ({ d }) => items(d, 'retry_steps')?.join(', ') ?? null,
+    ),
+    build_canceled: onBuild('canceled', undefined, ({ d }) => {
+      const status = text(d, 'from_status')
+      return status ? `Was ${status}` : null
     }),
-    build_canceled: (c) => {
-      const status = text(c.d, 'from_status')
-      return {
-        say: [plain('canceled '), build(c)],
-        meta: status ? `Was ${status}` : null,
-      }
-    },
-    build_approval_requested: (c) => ({
-      say: [plain('asked for approval to run '), build(c)],
-    }),
-    build_approved: (c) => ({
-      say: [plain('approved '), build(c)],
-      meta: joined([text(c.d, 'reason')]),
-    }),
-    build_rejected: (c) => ({
-      say: [plain('rejected '), build(c)],
-      meta: joined([text(c.d, 'reason')]),
-    }),
-    build_sent_to_testers: (c) => ({
-      say: [plain('sent '), build(c), plain(' to testers')],
-      meta: joined([
-        c.name(text(c.d, 'group_id')),
-        amount(c.d, 'recipients', 'person'),
-      ]),
-    }),
-    build_kept: (c) => ({
-      say: [plain('kept '), build(c), plain(' from cleanup')],
-    }),
-    build_unkept: (c) => ({ say: [plain('stopped keeping '), build(c)] }),
-    store_upload_completed: (c) => ({
-      say: [plain('uploaded '), build(c), plain(' to the store')],
-    }),
-    store_upload_record_failed: (c) => ({
-      say: [
-        plain('uploaded '),
-        build(c),
-        plain(' but could not record the release'),
-      ],
-      meta: joined([text(c.d, 'error')]),
-    }),
-    artifact_install_link_generated: (c) => ({
-      say: [plain('created an install link for '), build(c)],
-      meta: joined([labelled(c.d, 'platform'), expires(c.d)]),
-    }),
-    scoped_download_token_created: (c) => ({
-      say: [plain('created a download link for '), build(c)],
-      meta: joined([
-        flag(c.d, 'single_use') === true && 'Works once',
-        expires(c.d),
-      ]),
-    }),
-    scoped_download_token_revoked: (c) => ({
-      say: [plain('revoked a download link for '), build(c)],
-    }),
-    artifact_download_link_generated: (c) => ({
-      say: [plain('created a download link for '), build(c)],
-      meta: joined([c.name(text(c.d, 'artifact_id'))]),
-    }),
+    build_approval_requested: onBuild('asked for approval to run'),
+    build_approved: onBuild('approved', undefined, ({ d }) =>
+      joined([text(d, 'reason')]),
+    ),
+    build_rejected: onBuild('rejected', undefined, ({ d }) =>
+      joined([text(d, 'reason')]),
+    ),
+    build_sent_to_testers: onBuild('sent', 'to testers', ({ d, name }) =>
+      joined([name(text(d, 'group_id')), amount(d, 'recipients', 'person')]),
+    ),
+    build_kept: onBuild('kept', 'from cleanup'),
+    build_unkept: onBuild('stopped keeping'),
+    store_upload_completed: onBuild('uploaded', 'to the store'),
+    store_upload_record_failed: onBuild(
+      'uploaded',
+      'but could not record the release',
+      ({ d }) => joined([text(d, 'error')]),
+    ),
+    artifact_install_link_generated: onBuild(
+      'created an install link for',
+      undefined,
+      ({ d }) => joined([labelled(d, 'platform'), expires(d)]),
+    ),
+    scoped_download_token_created: onBuild(
+      'created a download link for',
+      undefined,
+      ({ d }) =>
+        joined([flag(d, 'single_use') === true && 'Works once', expires(d)]),
+    ),
+    scoped_download_token_revoked: onBuild('revoked a download link for'),
+    artifact_download_link_generated: onBuild(
+      'created a download link for',
+      undefined,
+      ({ d, name }) => joined([name(text(d, 'artifact_id'))]),
+    ),
     latest_install_link_created: onPipeline(
       'created a latest-build install link for',
       (d) => joined([labelled(d, 'platform'), text(d, 'branch')]),
@@ -654,13 +669,10 @@ const TEMPLATES = new Map<string, Template>(
           ? [plain('lifted the release freeze for '), app(c)]
           : [plain('lifted the release freeze for every app')],
     }),
-    release_notes_updated: (c) => {
-      const version = text(c.d, 'version_name')
-      return {
-        say: [plain('updated the release notes of '), app(c)],
-        meta: version ? `Version ${version}` : null,
-      }
-    },
+    release_notes_updated: onApp('updated the release notes of', (d) => {
+      const version = text(d, 'version_name')
+      return version ? `Version ${version}` : null
+    }),
     promotion_requested: promotion('asked to promote'),
     promotion_approved: promotion('approved promoting'),
     promotion_rejected: promotion('rejected promoting'),
@@ -671,13 +683,10 @@ const TEMPLATES = new Map<string, Template>(
     project_created: onApp('created the app'),
     project_updated: onApp('updated the app'),
     project_deleted: simple('deleted an app'),
-    pipeline_created: (c) => {
-      const configPath = text(c.d, 'config_path')
-      return {
-        say: [plain('created the pipeline '), pipeline(c)],
-        meta: configPath ? `From ${configPath}` : null,
-      }
-    },
+    pipeline_created: onPipeline('created the pipeline', (d) => {
+      const configPath = text(d, 'config_path')
+      return configPath ? `From ${configPath}` : null
+    }),
     pipeline_updated: onPipeline('updated the pipeline'),
     pipeline_deleted: (c) => ({
       say: [plain('deleted a pipeline')],
@@ -729,13 +738,12 @@ const TEMPLATES = new Map<string, Template>(
       'deleted the App Store Connect key',
       'a key',
     ),
-    integration_created: (c) => ({
-      say: [
-        plain('connected the source '),
-        resource(c, 'a source', 'display_name'),
-      ],
-      meta: joined([labelled(c.d, 'provider')]),
-    }),
+    integration_created: onResource(
+      'connected the source',
+      'a source',
+      'display_name',
+      (d) => joined([labelled(d, 'provider')]),
+    ),
     integration_deleted: onResource(
       'removed the source',
       'a source',
@@ -767,16 +775,15 @@ const TEMPLATES = new Map<string, Template>(
         ),
       ],
     }),
-    runner_labels_updated: (c) => {
-      const labels = items(c.d, 'new_labels')
-      return {
-        say: [
-          plain('changed the labels of the runner '),
-          resource(c, 'a runner'),
-        ],
-        meta: joined([labels && (labels.join(', ') || 'No labels')]),
-      }
-    },
+    runner_labels_updated: onResource(
+      'changed the labels of the runner',
+      'a runner',
+      'name',
+      (d) => {
+        const labels = items(d, 'new_labels')
+        return joined([labels && (labels.join(', ') || 'No labels')])
+      },
+    ),
     runner_concurrency_updated: (c) => ({
       say: [
         plain('changed how many builds the runner '),

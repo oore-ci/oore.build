@@ -4,7 +4,6 @@ import * as z from 'zod'
 import type {
   ConfigureExternalAccessOidcRequest,
   ExternalAccessPreflightCheck,
-  TestOidcConnectionRequest,
   UpdateArtifactStorageSettingsRequest,
   UpdateExternalAccessNetworkSettingsRequest,
   UpdateInstancePreferencesRequest,
@@ -12,9 +11,7 @@ import type {
 } from '@oore/client/models'
 import { requireDemoInstancePermission } from '../authorization'
 import { demoState } from '../state'
-import { demoDelay } from './helpers'
-
-const DEMO_OIDC_ISSUER = 'https://accounts.google.com'
+import { demoDelay, demoError, nowEpoch, parseBody } from './helpers'
 
 const artifactStorageRequestSchema =
   z.toZod<UpdateArtifactStorageSettingsRequest>()(
@@ -65,21 +62,13 @@ const oidcRequestSchema = z.toZod<ConfigureExternalAccessOidcRequest>()(
   }),
 )
 
-const testOidcRequestSchema = z.toZod<TestOidcConnectionRequest>()(
-  z.object({ issuer_url: z.string() }),
-)
-
-function now(): number {
-  return Math.floor(Date.now() / 1000)
-}
-
 function ensureExternalAccessDefaults(origin: string) {
   if (demoState.externalAccessNetwork.allowed_origins.length === 0) {
     demoState.externalAccessNetwork = {
       public_url: origin,
       allowed_origins: [origin],
       source: 'database',
-      updated_at: now(),
+      updated_at: nowEpoch(),
     }
   }
 }
@@ -163,7 +152,7 @@ export const settingsHandlers = [
       'instance_settings:write',
     )
     if (forbidden) return forbidden
-    const body = artifactStorageRequestSchema.parse(await request.json())
+    const body = await parseBody(request, artifactStorageRequestSchema)
 
     const accessKeyId = body.access_key_id?.trim()
     const secretAccessKey = body.secret_access_key?.trim()
@@ -180,7 +169,7 @@ export const settingsHandlers = [
         demoState.artifactStorage.has_access_key_id || !!accessKeyId,
       has_secret_access_key:
         demoState.artifactStorage.has_secret_access_key || !!secretAccessKey,
-      updated_at: now(),
+      updated_at: nowEpoch(),
     }
     return HttpResponse.json({
       settings: {
@@ -206,7 +195,7 @@ export const settingsHandlers = [
       'instance_settings:write',
     )
     if (forbidden) return forbidden
-    const body = preferencesRequestSchema.parse(await request.json())
+    const body = await parseBody(request, preferencesRequestSchema)
 
     demoState.preferences = {
       ...demoState.preferences,
@@ -218,7 +207,7 @@ export const settingsHandlers = [
         body.direct_macos_runner_paused ??
         demoState.preferences.direct_macos_runner_paused,
       mcp_enabled: body.mcp_enabled ?? demoState.preferences.mcp_enabled,
-      updated_at: now(),
+      updated_at: nowEpoch(),
     }
 
     return HttpResponse.json({
@@ -247,14 +236,14 @@ export const settingsHandlers = [
       'instance_settings:write',
     )
     if (forbidden) return forbidden
-    const body = networkRequestSchema.parse(await request.json())
+    const body = await parseBody(request, networkRequestSchema)
     demoState.externalAccessNetwork = {
       ...demoState.externalAccessNetwork,
       public_url: body.public_url,
       artifact_delivery_url: body.artifact_delivery_url,
       allowed_origins: body.allowed_origins,
       source: 'database',
-      updated_at: now(),
+      updated_at: nowEpoch(),
     }
     return HttpResponse.json({ settings: demoState.externalAccessNetwork })
   }),
@@ -271,7 +260,7 @@ export const settingsHandlers = [
       'instance_settings:write',
     )
     if (forbidden) return forbidden
-    const body = trustedProxyRequestSchema.parse(await request.json())
+    const body = await parseBody(request, trustedProxyRequestSchema)
     demoState.trustedProxy = {
       ...demoState.trustedProxy,
       user_email_header:
@@ -291,7 +280,7 @@ export const settingsHandlers = [
           : body.warpgate_ticket
             ? 'database'
             : demoState.trustedProxy.warpgate_ticket_source,
-      updated_at: now(),
+      updated_at: nowEpoch(),
     }
     return HttpResponse.json({ settings: demoState.trustedProxy })
   }),
@@ -299,12 +288,10 @@ export const settingsHandlers = [
   demoApi.getExternalAccessOidc(async () => {
     await demoDelay(150)
     if (!demoState.oidc.configured) {
-      return HttpResponse.json(
-        {
-          error: 'No OIDC provider is configured',
-          code: 'oidc_not_configured',
-        },
-        { status: 404 },
+      return demoError(
+        'No OIDC provider is configured',
+        'oidc_not_configured',
+        404,
       )
     }
     const base = demoState.oidc.issuer.replace(/\/$/, '')
@@ -327,39 +314,19 @@ export const settingsHandlers = [
       'instance_settings:write',
     )
     if (forbidden) return forbidden
-    const body = oidcRequestSchema.parse(await request.json())
+    const body = await parseBody(request, oidcRequestSchema)
 
     demoState.oidc.configured = true
     demoState.oidc.issuer = body.issuer_url ?? demoState.oidc.issuer
     demoState.oidc.clientId = body.client_id ?? demoState.oidc.clientId
     demoState.oidc.hasClientSecret =
       demoState.oidc.hasClientSecret || !!body.client_secret
-    demoState.oidc.configuredAt = now()
+    demoState.oidc.configuredAt = nowEpoch()
 
     return HttpResponse.json({
       discovered_issuer: demoState.oidc.issuer,
       has_client_secret: demoState.oidc.hasClientSecret,
       configured_at: demoState.oidc.configuredAt,
-    })
-  }),
-
-  demoApi.testOidcConnection(async ({ request }) => {
-    await demoDelay(500)
-    const forbidden = requireDemoInstancePermission(
-      request,
-      'instance_settings:write',
-    )
-    if (forbidden) return forbidden
-    const body = testOidcRequestSchema.parse(await request.json())
-    const issuer = (body.issuer_url ?? DEMO_OIDC_ISSUER).replace(/\/$/, '')
-    return HttpResponse.json({
-      success: true,
-      discovered_issuer: issuer,
-      authorization_endpoint: `${issuer}/o/oauth2/v2/auth`,
-      token_endpoint: `${issuer}/token`,
-      userinfo_endpoint: `${issuer}/userinfo`,
-      jwks_uri: `${issuer}/jwks`,
-      scopes_supported: ['openid', 'email', 'profile'],
     })
   }),
 ]

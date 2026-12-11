@@ -19,7 +19,7 @@ import {
   personChoices,
   type BuildsAsked,
 } from '../data/build-filter'
-import { scoped, spared, when } from '../data/cache'
+import { optional, when } from '../data/cache'
 import { client } from '../data/client'
 import { Field, Sheet, type Act, type MenuItem } from '../kit'
 import { useSheetDraft } from './screen-helpers'
@@ -32,23 +32,19 @@ export function useBuildsFilter() {
   const sheet = useSheetDraft<BuildsAsked>()
   const edit = sheet.draft
   const listed = useQuery(() =>
-    spared(
-      scoped(
-        listProjectsOptions({ client: client(), query: { limit: MOST_APPS } }),
-      ),
+    optional(
+      listProjectsOptions({ client: client(), query: { limit: MOST_APPS } }),
     ),
   )
   const apps = () =>
     (listed.isSuccess ? listed.data : undefined)?.projects ?? []
   const started = useQuery(() =>
     when(
-      spared(
-        scoped(
-          listBuildActorsOptions({
-            client: client(),
-            query: { limit: MOST_PEOPLE },
-          }),
-        ),
+      optional(
+        listBuildActorsOptions({
+          client: client(),
+          query: { limit: MOST_PEOPLE },
+        }),
       ),
       sheet.isOpen(),
     ),

@@ -1,5 +1,5 @@
 import { demoApi } from './api'
-import { HttpResponse, delay } from 'msw'
+import { HttpResponse } from 'msw'
 import * as z from 'zod'
 import { ago } from '../seed'
 import { getDemoPersonaFromRequest, getDemoProjectRole } from '../personas'
@@ -9,14 +9,18 @@ import { demoRetention } from './testers'
 import { demoNotesForBuild } from './release-notes'
 import { demoBuildWorkflow, demoSigningError } from '../pipeline-workflows'
 import { demoBuildInsights } from '../data/build-insights'
-import { demoBuildAnalyses } from '../data/build-analyses'
-import { demoSizeBaselines } from '../data/build-sizes'
+import {
+  demoDelay,
+  demoError,
+  demoNotFound,
+  findVisibleBuild,
+  nextBuildNumber,
+  paginate,
+  parseBody,
+  requireBuildPermission,
+} from './helpers'
 import type {
-  ArtifactSizeComparison,
-  BuildFeedback,
   BuildReleaseOutcome,
-  BuildSizeReport,
-  CreateBuildFeedbackRequest,
   CreateBuildRequest,
   ReleaseState,
 } from '@oore/client/models'
@@ -39,51 +43,6 @@ const createBuildRequestSchema = z.toZod<CreateBuildRequest>()(
 const DEMO_TRIGGER_TYPES = new Set(['manual', 'api', 'schedule'])
 const DEMO_TRIGGER_EVENTS = new Set(['push', 'pull_request', 'tag_push'])
 const artifactQuerySchema = z.object({ build_ids: z.array(z.string()) })
-const createBuildFeedbackSchema = z.toZod<CreateBuildFeedbackRequest>()(
-  z.object({
-    message: z.string(),
-    device: z.string().nullish(),
-    os_version: z.string().nullish(),
-    app_version: z.string().nullish(),
-    artifact_id: z.string().nullish(),
-    screenshot_base64: z.string().nullish(),
-  }),
-)
-
-function base64Bytes(value: string) {
-  return Uint8Array.from(atob(value), (character) => character.charCodeAt(0))
-}
-
-function sniffImage(bytes: Uint8Array) {
-  if (bytes[0] === 0x89 && bytes[1] === 0x50) return 'image/png'
-  if (bytes[0] === 0xff && bytes[1] === 0xd8) return 'image/jpeg'
-  if (bytes[8] === 0x57 && bytes[9] === 0x45) return 'image/webp'
-  return null
-}
-
-/** A phone-shaped placeholder for seeded feedback screenshots. */
-async function drawDemoScreenshot() {
-  if (!('OffscreenCanvas' in globalThis)) return null
-  const canvas = new OffscreenCanvas(360, 720)
-  const context = canvas.getContext('2d')
-  if (!context) return null
-  context.fillStyle = '#f5f5f4'
-  context.fillRect(0, 0, 360, 720)
-  context.fillStyle = '#ffffff'
-  context.fillRect(16, 72, 328, 420)
-  context.fillStyle = '#d6d3d1'
-  for (const y of [104, 168, 232, 296]) context.fillRect(32, y, 296, 40)
-  context.fillStyle = '#1c1917'
-  context.font = '600 22px sans-serif'
-  context.fillText('Cart', 24, 48)
-  context.font = '500 18px sans-serif'
-  context.fillText('Total  $42.30', 32, 600)
-  context.fillStyle = '#f59e0b'
-  context.fillRect(150, 584, 190, 56)
-  context.fillStyle = '#1c1917'
-  context.fillText('Pay now', 210, 618)
-  return canvas.convertToBlob({ type: 'image/png' })
-}
 
 /** What the daemon reports: the build's release that most needs a person. */
 const RELEASE_OUTCOME_BY_STATE = {
@@ -228,51 +187,8 @@ function demoQueue(build: (typeof demoState.builds)[number]) {
 }
 
 export const buildHandlers = [
-  demoApi.previewBuildChangelog(async ({ request, params }) => {
-    await delay(200)
-    const persona = getDemoPersonaFromRequest(request)
-    if (!getDemoProjectRole(persona, String(params.project_id))) {
-      return HttpResponse.json(
-        { error: 'Project not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
-    const url = new URL(request.url)
-    const commitSha = url.searchParams.get('commit_sha')
-    return HttpResponse.json({
-      base_commit: 'b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1',
-      target_commit: commitSha ?? 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0',
-      // Sources list commits oldest first, so the head is the last line.
-      // A named commit has no title, as on the daemon.
-      target_commit_title: commitSha
-        ? undefined
-        : 'Speed up build list loading',
-      markdown: [
-        '- Faster checkout validation — Alex Morgan',
-        '- Clearer payment retry messaging — Priya Shah',
-        '- Fixed saved delivery addresses — Sam Lee',
-        '- Added retry guidance for failed jobs — Mina Patel',
-        '- Reduced Android checkout time — Chen Wei',
-        '- Updated iOS signing diagnostics — Jordan Kim',
-        '- Preserved build filters after refresh — Alex Morgan',
-        '- Fixed long artifact names — Priya Shah',
-        '- Added runner capacity details — Sam Lee',
-        '- Improved source connection errors — Mina Patel',
-        '- Clarified manual build permissions — Chen Wei',
-        '- Fixed pipeline branch selection — Jordan Kim',
-        '- Added deployment status details — Alex Morgan',
-        '- Reduced duplicate webhook work — Priya Shah',
-        '- Improved failed-step log links — Sam Lee',
-        '- Fixed project role updates — Mina Patel',
-        '- Added clearer empty states — Chen Wei',
-        '- Improved keyboard navigation — Jordan Kim',
-        '- Speed up build list loading — Jordan Kim',
-      ].join('\n'),
-    })
-  }),
-
   demoApi.listBuilds(async ({ request }) => {
-    await delay(150)
+    await demoDelay(150)
     const url = new URL(request.url)
     const persona = getDemoPersonaFromRequest(request)
     let builds = demoState.builds.filter((build) =>
@@ -297,12 +213,9 @@ export const buildHandlers = [
         ),
       ]
       if (statuses.length > 9) {
-        return HttpResponse.json(
-          {
-            error: 'status accepts at most 9 comma-separated values',
-            code: 'invalid_input',
-          },
-          { status: 400 },
+        return demoError(
+          'status accepts at most 9 comma-separated values',
+          'invalid_input',
         )
       }
       builds = builds.filter((build) => statuses.includes(build.status))
@@ -329,10 +242,7 @@ export const buildHandlers = [
           !DEMO_TRIGGER_TYPES.has(trigger) && !DEMO_TRIGGER_EVENTS.has(trigger),
       )
       if (unknown) {
-        return HttpResponse.json(
-          { error: `unknown trigger '${unknown}'`, code: 'invalid_input' },
-          { status: 400 },
-        )
+        return demoError(`unknown trigger '${unknown}'`, 'invalid_input')
       }
       builds = builds.filter((build) =>
         triggers.some((trigger) =>
@@ -380,7 +290,7 @@ export const buildHandlers = [
     const sort = url.searchParams.get('sort')
     const direction = url.searchParams.get('direction') === 'asc' ? 1 : -1
     builds.sort((left, right) => {
-      const value = (build: (typeof demoState.builds)[number]) => {
+      const key = (build: (typeof demoState.builds)[number]): string | null => {
         if (sort === 'status') return build.status.toLowerCase()
         if (sort === 'branch') return build.branch?.toLowerCase() ?? ''
         if (sort === 'project_name') {
@@ -397,28 +307,26 @@ export const buildHandlers = [
               ?.name.toLowerCase() ?? ''
           )
         }
-        return build.created_at
+        return null
       }
-      const leftValue = value(left)
-      const rightValue = value(right)
-      const leftString = z.string().safeParse(leftValue)
-      const compared = leftString.success
-        ? leftString.data.localeCompare(String(rightValue))
-        : Number(leftValue) - Number(rightValue)
+      const leftKey = key(left)
+      const rightKey = key(right)
+      const compared =
+        leftKey !== null && rightKey !== null
+          ? leftKey.localeCompare(rightKey)
+          : left.created_at - right.created_at
       return (compared || left.id.localeCompare(right.id)) * direction
     })
 
-    const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200)
-    const offset = Number(url.searchParams.get('offset')) || 0
-
+    const page = paginate(builds, url.searchParams)
     return HttpResponse.json({
-      builds: builds.slice(offset, offset + limit).map(withBuildContext),
-      total: builds.length,
+      builds: page.items.map(withBuildContext),
+      total: page.total,
     })
   }),
 
   demoApi.listBuildActors(async ({ request }) => {
-    await delay(100)
+    await demoDelay(100)
     const url = new URL(request.url)
     const persona = getDemoPersonaFromRequest(request)
     const projectId = url.searchParams.get('project_id')
@@ -448,7 +356,7 @@ export const buildHandlers = [
   }),
 
   demoApi.getBuildInsights(async ({ request }) => {
-    await delay(200)
+    await demoDelay(200)
     const url = new URL(request.url)
     const persona = getDemoPersonaFromRequest(request)
     const projectId = url.searchParams.get('project_id')
@@ -470,15 +378,9 @@ export const buildHandlers = [
   }),
 
   demoApi.getBuild(async ({ params, request }) => {
-    await delay(150)
-    const persona = getDemoPersonaFromRequest(request)
-    const build = demoState.builds.find((b) => b.id === params.build_id)
-    if (!build || !getDemoProjectRole(persona, build.project_id)) {
-      return HttpResponse.json(
-        { error: 'Build not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    await demoDelay(150)
+    const build = findVisibleBuild(request, String(params.build_id))
+    if (!build) return demoNotFound('Build')
     return HttpResponse.json({
       build: withBuildContext(build),
       retryable_steps: demoRetryableSteps(build),
@@ -505,60 +407,39 @@ export const buildHandlers = [
   }),
 
   demoApi.createBuild(async ({ params, request }) => {
-    await delay(400)
+    await demoDelay(400)
+    const projectId = String(params.project_id)
     const forbidden = requireDemoProjectPermission(
       request,
-      String(params.project_id),
+      projectId,
       'builds:write',
     )
     if (forbidden) return forbidden
     const persona = getDemoPersonaFromRequest(request)
-    const body = createBuildRequestSchema.parse(await request.json())
-    const projectId = String(params.project_id)
+    const body = await parseBody(request, createBuildRequestSchema)
     const pipeline = demoState.pipelines.find(
       (candidate) =>
         candidate.id === body.pipeline_id && candidate.project_id === projectId,
     )
-    if (!pipeline) {
-      return HttpResponse.json(
-        { error: 'Pipeline not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    if (!pipeline) return demoNotFound('Pipeline')
     const branch = body.branch ?? 'main'
     const planned = demoBuildWorkflow(
       pipeline,
       body.commit_sha ?? branch,
       body.workflow,
     )
-    if (planned.error) {
-      return HttpResponse.json(
-        { error: planned.error, code: 'invalid_workflow' },
-        { status: 400 },
-      )
-    }
+    if (planned.error) return demoError(planned.error, 'invalid_workflow')
     const signingError = demoSigningError(
       pipeline,
       body.commit_sha ?? branch,
       planned.workflow,
     )
-    if (signingError) {
-      return HttpResponse.json(
-        { error: signingError, code: 'invalid_signing' },
-        { status: 400 },
-      )
-    }
+    if (signingError) return demoError(signingError, 'invalid_signing')
     const build: (typeof demoState.builds)[number] = {
       id: `build-demo-new-${crypto.randomUUID().slice(0, 8)}`,
       project_id: projectId,
       pipeline_id: body.pipeline_id,
-      build_number:
-        Math.max(
-          0,
-          ...demoState.builds
-            .filter((candidate) => candidate.project_id === projectId)
-            .map((candidate) => candidate.build_number),
-        ) + 1,
+      build_number: nextBuildNumber(projectId),
       status: 'queued',
       trigger_type: 'manual',
       trigger_actor: persona.email,
@@ -590,20 +471,14 @@ export const buildHandlers = [
   }),
 
   demoApi.cancelBuild(async ({ params, request }) => {
-    await delay(300)
-    const build = demoState.builds.find((b) => b.id === params.build_id)
-    if (!build) {
-      return HttpResponse.json(
-        { error: 'Build not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
-    const forbidden = requireDemoProjectPermission(
+    await demoDelay(300)
+    const access = requireBuildPermission(
       request,
-      build.project_id,
+      String(params.build_id),
       'builds:cancel',
     )
-    if (forbidden) return forbidden
+    if ('denied' in access) return access.denied
+    const { build } = access
     const persona = getDemoPersonaFromRequest(request)
     const fromStatus = build.status
     build.status = 'canceled'
@@ -624,27 +499,19 @@ export const buildHandlers = [
   ...(['approve', 'reject'] as const).map((decision) =>
     demoApi[decision === 'approve' ? 'approveBuild' : 'rejectBuild'](
       async ({ params, request }) => {
-        await delay(300)
-        const build = demoState.builds.find((b) => b.id === params.build_id)
-        if (!build) {
-          return HttpResponse.json(
-            { error: 'Build not found', code: 'not_found' },
-            { status: 404 },
-          )
-        }
-        const forbidden = requireDemoProjectPermission(
+        await demoDelay(300)
+        const access = requireBuildPermission(
           request,
-          build.project_id,
+          String(params.build_id),
           'builds:approve',
         )
-        if (forbidden) return forbidden
+        if ('denied' in access) return access.denied
+        const { build } = access
         if (build.status !== 'queued' || build.approval?.state !== 'pending') {
-          return HttpResponse.json(
-            {
-              error: 'This build is not waiting for approval',
-              code: 'not_awaiting_approval',
-            },
-            { status: 409 },
+          return demoError(
+            'This build is not waiting for approval',
+            'not_awaiting_approval',
+            409,
           )
         }
         const persona = getDemoPersonaFromRequest(request)
@@ -682,32 +549,18 @@ export const buildHandlers = [
   ),
 
   demoApi.rerunBuild(async ({ params, request }) => {
-    await delay(300)
-    const build = demoState.builds.find(
-      (candidate) => candidate.id === params.build_id,
-    )
-    if (!build) {
-      return HttpResponse.json(
-        { error: 'Build not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
-    const forbidden = requireDemoProjectPermission(
+    await demoDelay(300)
+    const access = requireBuildPermission(
       request,
-      build.project_id,
+      String(params.build_id),
       'builds:write',
     )
-    if (forbidden) return forbidden
+    if ('denied' in access) return access.denied
+    const { build } = access
     const rerun: (typeof demoState.builds)[number] = {
       ...build,
       id: `build-demo-rerun-${crypto.randomUUID().slice(0, 8)}`,
-      build_number:
-        Math.max(
-          build.build_number,
-          ...demoState.builds
-            .filter((candidate) => candidate.project_id === build.project_id)
-            .map((candidate) => candidate.build_number),
-        ) + 1,
+      build_number: nextBuildNumber(build.project_id, build.build_number),
       status: 'queued',
       trigger_type: 'manual',
       trigger_event: 'rerun',
@@ -737,43 +590,28 @@ export const buildHandlers = [
   }),
 
   demoApi.retryBuildStep(async ({ params, request }) => {
-    await delay(300)
-    const build = demoState.builds.find(
-      (candidate) => candidate.id === params.build_id,
-    )
-    if (!build) {
-      return HttpResponse.json(
-        { error: 'Build not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
-    const forbidden = requireDemoProjectPermission(
+    await demoDelay(300)
+    const access = requireBuildPermission(
       request,
-      build.project_id,
+      String(params.build_id),
       'builds:write',
     )
-    if (forbidden) return forbidden
-    const { step } = z.object({ step: z.string() }).parse(await request.json())
+    if ('denied' in access) return access.denied
+    const { build } = access
+    const { step } = await parseBody(request, z.object({ step: z.string() }))
     const retryable = demoRetryableSteps(build)
     const position = retryable.indexOf(step)
     if (position < 0) {
-      return HttpResponse.json(
-        {
-          error: `${step} cannot be retried for this build`,
-          code: 'step_not_retryable',
-        },
-        { status: 409 },
+      return demoError(
+        `${step} cannot be retried for this build`,
+        'step_not_retryable',
+        409,
       )
     }
     const retry: (typeof demoState.builds)[number] = {
       ...build,
       id: `build-demo-retry-${crypto.randomUUID().slice(0, 8)}`,
-      build_number:
-        Math.max(
-          ...demoState.builds
-            .filter((candidate) => candidate.project_id === build.project_id)
-            .map((candidate) => candidate.build_number),
-        ) + 1,
+      build_number: nextBuildNumber(build.project_id),
       status: 'queued',
       trigger_type: 'manual',
       trigger_event: 'retry',
@@ -809,31 +647,18 @@ export const buildHandlers = [
 
   // The demo has no live log stream; 503 sends useLogStream to polling.
   demoApi.streamBuildLogs(() =>
-    HttpResponse.json(
-      { error: 'Demo mode: live streaming unavailable', code: 'demo_mode' },
-      { status: 503 },
-    ),
+    demoError('Demo mode: live streaming unavailable', 'demo_mode', 503),
   ),
 
   demoApi.createStreamToken(async () => {
-    await delay(100)
-    return HttpResponse.json(
-      { error: 'Demo mode: live streaming unavailable', code: 'demo_mode' },
-      { status: 503 },
-    )
+    await demoDelay(100)
+    return demoError('Demo mode: live streaming unavailable', 'demo_mode', 503)
   }),
 
   demoApi.getBuildLogs(async ({ params, request }) => {
-    await delay(200)
+    await demoDelay(200)
     const buildId = String(params.build_id)
-    const persona = getDemoPersonaFromRequest(request)
-    const build = demoState.builds.find((candidate) => candidate.id === buildId)
-    if (!build || !getDemoProjectRole(persona, build.project_id)) {
-      return HttpResponse.json(
-        { error: 'Build not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    if (!findVisibleBuild(request, buildId)) return demoNotFound('Build')
     const allLogs = demoState.buildLogs[buildId] ?? []
 
     const url = new URL(request.url)
@@ -848,223 +673,27 @@ export const buildHandlers = [
   }),
 
   demoApi.getBuildTestResults(async ({ params, request }) => {
-    await delay(150)
+    await demoDelay(150)
     const buildId = String(params.build_id)
-    const persona = getDemoPersonaFromRequest(request)
-    const build = demoState.builds.find((candidate) => candidate.id === buildId)
-    if (!build || !getDemoProjectRole(persona, build.project_id)) {
-      return HttpResponse.json(
-        { error: 'Build not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    if (!findVisibleBuild(request, buildId)) return demoNotFound('Build')
     return HttpResponse.json(
       demoState.buildTests[buildId] ?? { failures: [], history_window: 20 },
     )
   }),
 
-  demoApi.getBuildAnalysis(async ({ params, request }) => {
-    await delay(150)
-    const buildId = String(params.build_id)
-    const persona = getDemoPersonaFromRequest(request)
-    const build = demoState.builds.find((candidate) => candidate.id === buildId)
-    if (!build || !getDemoProjectRole(persona, build.project_id)) {
-      return HttpResponse.json(
-        { error: 'Build not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
-    return HttpResponse.json(
-      demoBuildAnalyses.get(buildId) ?? {
-        analysis: null,
-        base_branch: 'main',
-        baseline: null,
-      },
-    )
-  }),
-
-  demoApi.listBuildFeedback(async ({ params, request }) => {
-    await delay(150)
-    const buildId = String(params.build_id)
-    const persona = getDemoPersonaFromRequest(request)
-    const build = demoState.builds.find((candidate) => candidate.id === buildId)
-    if (!build || !getDemoProjectRole(persona, build.project_id)) {
-      return HttpResponse.json(
-        { error: 'Build not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
-    return HttpResponse.json({
-      feedback: demoState.buildFeedback[buildId] ?? [],
-    })
-  }),
-
-  demoApi.createBuildFeedback(async ({ params, request }) => {
-    await delay(400)
-    const buildId = String(params.build_id)
-    const persona = getDemoPersonaFromRequest(request)
-    const build = demoState.builds.find((candidate) => candidate.id === buildId)
-    if (!build || !getDemoProjectRole(persona, build.project_id)) {
-      return HttpResponse.json(
-        { error: 'Build not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
-    const body = createBuildFeedbackSchema.parse(await request.json())
-    const message = body.message.trim()
-    if (!message) {
-      return HttpResponse.json(
-        { error: 'message is required', code: 'invalid_input' },
-        { status: 400 },
-      )
-    }
-    const screenshot = body.screenshot_base64
-      ? base64Bytes(body.screenshot_base64)
-      : null
-    if (screenshot && !sniffImage(screenshot)) {
-      return HttpResponse.json(
-        {
-          error: 'The screenshot must be a PNG, JPEG or WebP image',
-          code: 'unsupported_screenshot',
-        },
-        { status: 415 },
-      )
-    }
-    const feedback: BuildFeedback = {
-      id: `feedback-demo-${crypto.randomUUID().slice(0, 8)}`,
-      build_id: buildId,
-      author_email: persona.email,
-      author_name: persona.displayName,
-      message,
-      device: body.device?.trim() || null,
-      os_version: body.os_version?.trim() || null,
-      app_version: body.app_version?.trim() || null,
-      artifact_id: body.artifact_id ?? null,
-      has_screenshot: !!screenshot,
-      created_at: ago(0),
-    }
-    if (screenshot) demoState.feedbackScreenshots[feedback.id] = screenshot
-    demoState.buildFeedback[buildId] = [
-      ...(demoState.buildFeedback[buildId] ?? []),
-      feedback,
-    ]
-    return HttpResponse.json(feedback, { status: 201 })
-  }),
-
-  demoApi.getBuildFeedbackScreenshot(async ({ params, request }) => {
-    await delay(150)
-    const buildId = String(params.build_id)
-    const persona = getDemoPersonaFromRequest(request)
-    const build = demoState.builds.find((candidate) => candidate.id === buildId)
-    const feedback = demoState.buildFeedback[buildId]?.find(
-      (candidate) => candidate.id === params.feedback_id,
-    )
-    if (
-      !build ||
-      !getDemoProjectRole(persona, build.project_id) ||
-      !feedback?.has_screenshot
-    ) {
-      return HttpResponse.json(
-        { error: 'Screenshot not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
-    const uploaded = demoState.feedbackScreenshots[feedback.id]
-    const image = uploaded
-      ? new Blob([uploaded], { type: sniffImage(uploaded) ?? 'image/png' })
-      : await drawDemoScreenshot()
-    if (!image) {
-      return HttpResponse.json(
-        { error: 'Screenshot not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
-    return new HttpResponse(image, {
-      headers: { 'Content-Type': image.type },
-    })
-  }),
-
-  demoApi.getBuildSizeReport(async ({ params, request }) => {
-    await delay(150)
-    const buildId = String(params.build_id)
-    const persona = getDemoPersonaFromRequest(request)
-    const build = demoState.builds.find((candidate) => candidate.id === buildId)
-    if (!build || !getDemoProjectRole(persona, build.project_id)) {
-      return HttpResponse.json(
-        { error: 'Build not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
-    const known = demoSizeBaselines.get(buildId)
-    const artifacts: Array<ArtifactSizeComparison> = []
-    for (const artifact of demoState.artifacts[buildId] ?? []) {
-      if (artifact.file_size == null) continue
-      const comparison: ArtifactSizeComparison = {
-        artifact_id: artifact.id,
-        name: artifact.name,
-        artifact_type: artifact.artifact_type,
-        size_bytes: artifact.file_size,
-      }
-      const baselineSize = known?.sizes.get(artifact.name)
-      if (baselineSize != null) {
-        comparison.baseline_name = artifact.name
-        comparison.baseline_size_bytes = baselineSize
-        comparison.delta_bytes = artifact.file_size - baselineSize
-      }
-      artifacts.push(comparison)
-    }
-    const report: BuildSizeReport = { base_branch: 'main', artifacts }
-    if (known) report.baseline = known.baseline
-    return HttpResponse.json(report)
-  }),
-
   demoApi.listArtifacts(async ({ params, request }) => {
-    await delay(150)
+    await demoDelay(150)
     const buildId = String(params.build_id)
-    const persona = getDemoPersonaFromRequest(request)
-    const build = demoState.builds.find((candidate) => candidate.id === buildId)
-    if (!build || !getDemoProjectRole(persona, build.project_id)) {
-      return HttpResponse.json(
-        { error: 'Build not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    if (!findVisibleBuild(request, buildId)) return demoNotFound('Build')
     return HttpResponse.json({
       artifacts: demoState.artifacts[buildId] ?? [],
     })
   }),
 
-  demoApi.listProjectArtifacts(async ({ params, request }) => {
-    await delay(150)
-    const persona = getDemoPersonaFromRequest(request)
-    if (!getDemoProjectRole(persona, String(params.project_id))) {
-      return HttpResponse.json(
-        { error: 'Project not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
-    const projectBuildIds = demoState.builds
-      .filter((build) => build.project_id === params.project_id)
-      .map((build) => build.id)
-    const url = new URL(request.url)
-    const limit = Math.min(
-      Number(url.searchParams.get('limit')) || Number.POSITIVE_INFINITY,
-      200,
-    )
-    const artifacts = projectBuildIds
-      .flatMap((buildId) => demoState.artifacts[buildId] ?? [])
-      .sort(
-        (left, right) =>
-          right.created_at - left.created_at || right.id.localeCompare(left.id),
-      )
-      .slice(0, limit)
-    return HttpResponse.json({ artifacts })
-  }),
-
   demoApi.listBuildArtifacts(async ({ request }) => {
-    await delay(150)
+    await demoDelay(150)
     const persona = getDemoPersonaFromRequest(request)
-    const body = artifactQuerySchema.parse(await request.json())
+    const body = await parseBody(request, artifactQuerySchema)
     const visibleBuildIds = new Set(
       demoState.builds
         .filter(

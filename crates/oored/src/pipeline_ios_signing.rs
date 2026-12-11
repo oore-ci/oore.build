@@ -32,12 +32,11 @@ use crate::crypto;
 use crate::extractors::AuthUser;
 use crate::project_rbac::{ProjectPermission, require_pipeline_project_permission};
 use crate::runners::{RunnerAuth, require_active_job_signing_grant};
-use crate::store::write_audit_log;
 use crate::util::{
     api_err, is_foreign_key_violation, log_api_err, map_store_error, now_unix, trim_opt,
 };
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 pub const MAX_IOS_SIGNING_REQUEST_BYTES: usize = 10 * 1024 * 1024;
 const MAX_P12_BYTES: usize = 2 * 1024 * 1024;
@@ -269,19 +268,7 @@ fn decode_b64(value: &str) -> anyhow::Result<Vec<u8>> {
         .map_err(|e| anyhow::anyhow!("invalid base64 payload: {e}"))
 }
 
-fn encrypt_opt(value: Option<&str>, key: &[u8]) -> anyhow::Result<Option<String>> {
-    match value {
-        Some(value) => Ok(Some(crypto::encrypt(value, key)?)),
-        None => Ok(None),
-    }
-}
-
-fn decrypt_opt(value: Option<&str>, key: &[u8]) -> anyhow::Result<Option<String>> {
-    match value {
-        Some(value) => Ok(Some(crypto::decrypt(value, key)?)),
-        None => Ok(None),
-    }
-}
+use crate::crypto::{decrypt_opt, encrypt_opt};
 
 fn is_valid_team_id(value: &str) -> bool {
     if value.is_empty() || value.len() > MAX_TEAM_ID_LEN {
@@ -1456,43 +1443,33 @@ async fn upsert_cached_apple_devices(
 
     for remote in devices {
         let udid = remote.udid.to_uppercase();
-        if let Some(existing) = existing_by_udid.remove(&udid) {
-            sqlx::query(
-                "UPDATE pipeline_ios_signing_devices
-                 SET device_id = ?1, name = ?2, platform = ?3, status = ?4,
-                     last_synced_at = ?5, updated_by = ?6, updated_at = ?5
-                 WHERE id = ?7",
-            )
-            .bind(&remote.device_id)
-            .bind(&remote.name)
-            .bind(&remote.platform)
-            .bind(&remote.status)
-            .bind(now)
-            .bind(actor_id)
-            .bind(existing.id)
-            .execute(&mut *transaction)
-            .await
-            .map_err(|error| device_cache_store_error(error, "update"))?;
-        } else {
-            sqlx::query(
-                "INSERT INTO pipeline_ios_signing_devices (
-                    id, pipeline_id, device_id, udid, name, platform, status,
-                    added_at, last_synced_at, created_by, updated_by, created_at, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?9, ?8, ?8)",
-            )
-            .bind(Uuid::new_v4().to_string())
-            .bind(pipeline_id)
-            .bind(&remote.device_id)
-            .bind(&udid)
-            .bind(&remote.name)
-            .bind(&remote.platform)
-            .bind(&remote.status)
-            .bind(now)
-            .bind(actor_id)
-            .execute(&mut *transaction)
-            .await
-            .map_err(|error| device_cache_store_error(error, "insert"))?;
-        }
+        let existing_id = existing_by_udid.remove(&udid).map(|e| e.id);
+        sqlx::query(
+            "INSERT INTO pipeline_ios_signing_devices (
+                id, pipeline_id, device_id, udid, name, platform, status,
+                added_at, last_synced_at, created_by, updated_by, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?9, ?8, ?8)
+             ON CONFLICT(pipeline_id, udid) DO UPDATE SET
+                device_id = excluded.device_id,
+                name = excluded.name,
+                platform = excluded.platform,
+                status = excluded.status,
+                last_synced_at = excluded.last_synced_at,
+                updated_by = excluded.updated_by,
+                updated_at = excluded.updated_at",
+        )
+        .bind(existing_id.unwrap_or_else(|| Uuid::new_v4().to_string()))
+        .bind(pipeline_id)
+        .bind(&remote.device_id)
+        .bind(&udid)
+        .bind(&remote.name)
+        .bind(&remote.platform)
+        .bind(&remote.status)
+        .bind(now)
+        .bind(actor_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| device_cache_store_error(error, "upsert"))?;
     }
 
     transaction
@@ -2396,7 +2373,7 @@ pub async fn update_pipeline_ios_signing(
         "shared_api_key_id": saved.shared_api_key_id,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "pipeline_ios_signing_updated",
@@ -2759,84 +2736,58 @@ async fn save_ios_signing(
         .await
         .map_err(|e| ios_signing_store_error(e, "failed to begin iOS signing transaction"))?;
 
-    let saved = if settings_existing.is_some() {
-        sqlx::query(
-            "UPDATE pipeline_ios_signing_settings
-             SET enabled = ?1,
-                 mode = ?2,
-                 team_id = ?3,
-                 export_method = ?16,
-                 bundle_ids_json = ?4,
-                 p12_filename = ?5,
-                 p12_encrypted = ?6,
-                 p12_password_encrypted = ?7,
-                 p12_fingerprint = ?8,
-                 p12_expires_at = ?9,
-                 api_key_id = ?10,
-                 api_issuer_id = ?11,
-                 api_private_key_encrypted = ?12,
-                 shared_api_key_id = ?17,
-                 identity_id = ?18,
-                 updated_by = ?13,
-                 updated_at = ?14
-             WHERE id = ?15",
-        )
-        .bind(if req.enabled { 1 } else { 0 })
-        .bind(mode_str(req.mode))
-        .bind(team_id.clone())
-        .bind(encode_bundle_ids(&bundle_ids))
-        .bind(p12_filename.clone())
-        .bind(p12_encrypted.clone())
-        .bind(p12_password_encrypted.clone())
-        .bind(p12_fingerprint.clone())
-        .bind(p12_expires_at)
-        .bind(api_key_id.clone())
-        .bind(api_issuer_id.clone())
-        .bind(api_private_key_encrypted.clone())
-        .bind(actor_id)
-        .bind(now)
-        .bind(&settings_id)
-        .bind(export_method.as_str())
-        .bind(shared_api_key_id.clone())
-        .bind(identity_id.clone())
-        .execute(&mut *transaction)
-        .await
-    } else {
-        sqlx::query(
-            "INSERT INTO pipeline_ios_signing_settings (
-                id, pipeline_id, enabled, mode, team_id, export_method, bundle_ids_json,
-                p12_filename, p12_encrypted, p12_password_encrypted, p12_fingerprint, p12_expires_at,
-                api_key_id, api_issuer_id, api_private_key_encrypted, shared_api_key_id,
-                created_by, updated_by, created_at, updated_at, identity_id
-             ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?17, ?6,
-                ?7, ?8, ?9, ?10, ?11,
-                ?12, ?13, ?14, ?18,
-                ?15, ?15, ?16, ?16, ?19
-             )",
-        )
-        .bind(&settings_id)
-        .bind(pipeline_id)
-        .bind(if req.enabled { 1 } else { 0 })
-        .bind(mode_str(req.mode))
-        .bind(team_id.clone())
-        .bind(encode_bundle_ids(&bundle_ids))
-        .bind(p12_filename.clone())
-        .bind(p12_encrypted.clone())
-        .bind(p12_password_encrypted.clone())
-        .bind(p12_fingerprint.clone())
-        .bind(p12_expires_at)
-        .bind(api_key_id.clone())
-        .bind(api_issuer_id.clone())
-        .bind(api_private_key_encrypted.clone())
-        .bind(actor_id)
-        .bind(now)
-        .bind(export_method.as_str())
-        .bind(shared_api_key_id.clone())
-        .bind(identity_id.clone())
-        .execute(&mut *transaction)
-        .await
-    };
+    let saved = sqlx::query(
+        "INSERT INTO pipeline_ios_signing_settings (
+            id, pipeline_id, enabled, mode, team_id, export_method, bundle_ids_json,
+            p12_filename, p12_encrypted, p12_password_encrypted, p12_fingerprint, p12_expires_at,
+            api_key_id, api_issuer_id, api_private_key_encrypted, shared_api_key_id,
+            created_by, updated_by, created_at, updated_at, identity_id
+         ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?17, ?6,
+            ?7, ?8, ?9, ?10, ?11,
+            ?12, ?13, ?14, ?18,
+            ?15, ?15, ?16, ?16, ?19
+         )
+         ON CONFLICT(pipeline_id) DO UPDATE SET
+            enabled = excluded.enabled,
+            mode = excluded.mode,
+            team_id = excluded.team_id,
+            export_method = excluded.export_method,
+            bundle_ids_json = excluded.bundle_ids_json,
+            p12_filename = excluded.p12_filename,
+            p12_encrypted = excluded.p12_encrypted,
+            p12_password_encrypted = excluded.p12_password_encrypted,
+            p12_fingerprint = excluded.p12_fingerprint,
+            p12_expires_at = excluded.p12_expires_at,
+            api_key_id = excluded.api_key_id,
+            api_issuer_id = excluded.api_issuer_id,
+            api_private_key_encrypted = excluded.api_private_key_encrypted,
+            shared_api_key_id = excluded.shared_api_key_id,
+            identity_id = excluded.identity_id,
+            updated_by = excluded.updated_by,
+            updated_at = excluded.updated_at",
+    )
+    .bind(&settings_id)
+    .bind(pipeline_id)
+    .bind(if req.enabled { 1 } else { 0 })
+    .bind(mode_str(req.mode))
+    .bind(team_id.clone())
+    .bind(encode_bundle_ids(&bundle_ids))
+    .bind(p12_filename.clone())
+    .bind(p12_encrypted.clone())
+    .bind(p12_password_encrypted.clone())
+    .bind(p12_fingerprint.clone())
+    .bind(p12_expires_at)
+    .bind(api_key_id.clone())
+    .bind(api_issuer_id.clone())
+    .bind(api_private_key_encrypted.clone())
+    .bind(actor_id)
+    .bind(now)
+    .bind(export_method.as_str())
+    .bind(shared_api_key_id.clone())
+    .bind(identity_id.clone())
+    .execute(&mut *transaction)
+    .await;
     if let Err(error) = saved {
         // The shared key was deleted after the check above.
         if is_foreign_key_violation(&error) && shared_api_key_id.is_some() {
@@ -3219,43 +3170,32 @@ pub(crate) async fn register_device_for_pipeline(
         .as_ref()
         .map(|r| r.id.clone())
         .unwrap_or_else(|| Uuid::new_v4().to_string());
-    if existing.is_some() {
-        sqlx::query(
-            "UPDATE pipeline_ios_signing_devices
-             SET device_id = ?1, name = ?2, platform = ?3, status = ?4,
-                 last_synced_at = ?5, updated_by = ?6, updated_at = ?5
-             WHERE id = ?7",
-        )
-        .bind(&remote.device_id)
-        .bind(&remote.name)
-        .bind(&remote.platform)
-        .bind(&remote.status)
-        .bind(now)
-        .bind(actor_user_id)
-        .bind(&row_id)
-        .execute(&pool)
-        .await
-        .map_err(map_store_error("Failed to register iOS device"))?;
-    } else {
-        sqlx::query(
-            "INSERT INTO pipeline_ios_signing_devices (
-                id, pipeline_id, device_id, udid, name, platform, status,
-                added_at, last_synced_at, created_by, updated_by, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?9, ?8, ?8)",
-        )
-        .bind(&row_id)
-        .bind(&pipeline_id)
-        .bind(&remote.device_id)
-        .bind(&udid)
-        .bind(&remote.name)
-        .bind(&remote.platform)
-        .bind(&remote.status)
-        .bind(now)
-        .bind(actor_user_id)
-        .execute(&pool)
-        .await
-        .map_err(map_store_error("Failed to register iOS device"))?;
-    }
+    sqlx::query(
+        "INSERT INTO pipeline_ios_signing_devices (
+            id, pipeline_id, device_id, udid, name, platform, status,
+            added_at, last_synced_at, created_by, updated_by, created_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?9, ?8, ?8)
+         ON CONFLICT(pipeline_id, udid) DO UPDATE SET
+            device_id = excluded.device_id,
+            name = excluded.name,
+            platform = excluded.platform,
+            status = excluded.status,
+            last_synced_at = excluded.last_synced_at,
+            updated_by = excluded.updated_by,
+            updated_at = excluded.updated_at",
+    )
+    .bind(&row_id)
+    .bind(&pipeline_id)
+    .bind(&remote.device_id)
+    .bind(&udid)
+    .bind(&remote.name)
+    .bind(&remote.platform)
+    .bind(&remote.status)
+    .bind(now)
+    .bind(actor_user_id)
+    .execute(&pool)
+    .await
+    .map_err(map_store_error("Failed to register iOS device"))?;
 
     let details = serde_json::json!({
         "pipeline_id": &pipeline_id,
@@ -3265,7 +3205,7 @@ pub(crate) async fn register_device_for_pipeline(
         "actor": actor_email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(actor_user_id),
         "pipeline_ios_device_registered",
@@ -3300,7 +3240,7 @@ pub(crate) async fn register_device_for_pipeline(
                     "warnings_count": sync_warnings.len(),
                 })
                 .to_string();
-                let _ = write_audit_log(
+                crate::store::audit_event(
                     &pool,
                     Some(actor_user_id),
                     "pipeline_ios_signing_sync",
@@ -3408,7 +3348,7 @@ pub async fn sync_pipeline_ios_signing(
         "updated_profiles": updated_profiles,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "pipeline_ios_signing_sync",

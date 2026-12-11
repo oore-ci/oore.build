@@ -1,4 +1,4 @@
-import { HttpResponse, delay } from 'msw'
+import { HttpResponse } from 'msw'
 import * as z from 'zod'
 import type {
   BuildExplanation,
@@ -6,13 +6,17 @@ import type {
 } from '@oore/client/models'
 
 import { demoApi } from './api'
-import {
-  requireDemoInstancePermission,
-  requireDemoProjectPermission,
-} from '../authorization'
+import { requireDemoInstancePermission } from '../authorization'
 import { getDemoPersonaFromRequest } from '../personas'
 import { demoState } from '../state'
 import { demoExplanationAnswers } from '../data/ai-explanations'
+import {
+  demoDelay,
+  demoError,
+  nowEpoch,
+  parseBody,
+  requireBuildPermission,
+} from './helpers'
 
 /** How long the demo model takes to answer. */
 const ANSWER_MS = 3500
@@ -30,13 +34,6 @@ const updateSchema = z.toZod<UpdateAiSettingsRequest>()(
 
 const explainSchema = z.object({ refresh: z.boolean().optional() })
 
-function notFound() {
-  return HttpResponse.json(
-    { error: 'Build not found', code: 'not_found' },
-    { status: 404 },
-  )
-}
-
 /** A pending explanation becomes ready once the demo model has answered. */
 function settle(explanation: BuildExplanation): BuildExplanation {
   if (
@@ -51,12 +48,12 @@ function settle(explanation: BuildExplanation): BuildExplanation {
         ...explanation,
         ...answer,
         status: 'ready',
-        finished_at: Math.floor(Date.now() / 1000),
+        finished_at: nowEpoch(),
       }
     : {
         ...explanation,
         status: 'failed',
-        finished_at: Math.floor(Date.now() / 1000),
+        finished_at: nowEpoch(),
         error: {
           code: 'ai_provider_error',
           message: 'The demo has no explanation for this build.',
@@ -68,7 +65,7 @@ function settle(explanation: BuildExplanation): BuildExplanation {
 
 export const aiHandlers = [
   demoApi.getInstanceMeta(async () => {
-    await delay(80)
+    await demoDelay(80)
     const features = ['diagnosis', 'log_filters', 'error_hints']
     if (demoState.preferences.mcp_enabled) features.push('mcp')
     if (demoState.aiSettings.enabled) features.push('ai_explain')
@@ -85,7 +82,7 @@ export const aiHandlers = [
       'instance_settings:read',
     )
     if (forbidden) return forbidden
-    await delay(120)
+    await demoDelay(120)
     return HttpResponse.json(demoState.aiSettings)
   }),
 
@@ -96,16 +93,14 @@ export const aiHandlers = [
     )
     if (forbidden) return forbidden
     if (getDemoPersonaFromRequest(request).role !== 'owner') {
-      return HttpResponse.json(
-        {
-          error: 'Only the owner can change AI settings',
-          code: 'ai_owner_required',
-        },
-        { status: 403 },
+      return demoError(
+        'Only the owner can change AI settings',
+        'ai_owner_required',
+        403,
       )
     }
-    const body = updateSchema.parse(await request.json())
-    await delay(200)
+    const body = await parseBody(request, updateSchema)
+    await demoDelay(200)
     const current = demoState.aiSettings
     const provider = body.provider ?? current.provider
     const moved =
@@ -135,49 +130,28 @@ export const aiHandlers = [
         : hasKey
           ? current.api_key_last4
           : null,
-      updated_at: Math.floor(Date.now() / 1000),
+      updated_at: nowEpoch(),
     }
     // The daemon refuses to turn on a provider it cannot call.
     if (next.enabled && next.provider === 'anthropic' && !next.has_api_key) {
-      return HttpResponse.json(
-        {
-          error: 'Add an Anthropic API key first',
-          code: 'ai_api_key_required',
-        },
-        { status: 400 },
-      )
+      return demoError('Add an Anthropic API key first', 'ai_api_key_required')
     }
     if (next.enabled && next.provider !== 'anthropic' && !next.base_url) {
-      return HttpResponse.json(
-        { error: 'Enter the API address first', code: 'ai_base_url_required' },
-        { status: 400 },
-      )
+      return demoError('Enter the API address first', 'ai_base_url_required')
     }
     demoState.aiSettings = next
     return HttpResponse.json(next)
   }),
 
-  demoApi.testAiSettings(async ({ request }) => {
-    const forbidden = requireDemoInstancePermission(
-      request,
-      'instance_settings:write',
-    )
-    if (forbidden) return forbidden
-    await delay(900)
-    return HttpResponse.json({ ok: true, model: demoState.aiSettings.model })
-  }),
-
   demoApi.getBuildExplanation(async ({ params }) => {
-    await delay(100)
+    await demoDelay(100)
     const buildId = String(params.build_id)
     const explanation = demoState.buildExplanations[buildId]
     if (!explanation) {
-      return HttpResponse.json(
-        {
-          error: 'This build has not been explained',
-          code: 'explanation_not_found',
-        },
-        { status: 404 },
+      return demoError(
+        'This build has not been explained',
+        'explanation_not_found',
+        404,
       )
     }
     return HttpResponse.json(settle(explanation))
@@ -185,36 +159,26 @@ export const aiHandlers = [
 
   demoApi.explainBuild(async ({ params, request }) => {
     const buildId = String(params.build_id)
-    const build = demoState.builds.find((b) => b.id === buildId)
-    if (!build) return notFound()
-    const forbidden = requireDemoProjectPermission(
-      request,
-      build.project_id,
-      'builds:write',
-    )
-    if (forbidden) return forbidden
+    const access = requireBuildPermission(request, buildId, 'builds:write')
+    if ('denied' in access) return access.denied
+    const { build } = access
     const text = await request.text()
     const { refresh = false } = text
       ? explainSchema.parse(JSON.parse(text))
       : {}
-    await delay(150)
+    await demoDelay(150)
     if (!demoState.aiSettings.enabled) {
-      return HttpResponse.json(
-        {
-          error:
-            'AI explanations are off. The owner can turn them on in Settings > General.',
-          code: 'ai_not_enabled',
-        },
-        { status: 409 },
+      return demoError(
+        'AI explanations are off. The owner can turn them on in Settings > General.',
+        'ai_not_enabled',
+        409,
       )
     }
     if (build.status !== 'failed' && build.status !== 'timed_out') {
-      return HttpResponse.json(
-        {
-          error: 'Only failed or timed out builds can be explained',
-          code: 'build_not_failed',
-        },
-        { status: 409 },
+      return demoError(
+        'Only failed or timed out builds can be explained',
+        'build_not_failed',
+        409,
       )
     }
     const existing = demoState.buildExplanations[buildId]
@@ -230,7 +194,7 @@ export const aiHandlers = [
       provider: demoState.aiSettings.provider,
       model: demoState.aiSettings.model,
       requested_by: getDemoPersonaFromRequest(request).userId,
-      requested_at: Math.floor(Date.now() / 1000),
+      requested_at: nowEpoch(),
     }
     demoState.buildExplanations[buildId] = pending
     demoState.aiSettings = {

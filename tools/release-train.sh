@@ -38,46 +38,11 @@ summary() {
   log "$*"
 }
 
-semver_gt() {
-  # Return 0 when $1 > $2, else 1.
-  local a b c x y z
-  IFS=. read -r a b c <<<"$1"
-  IFS=. read -r x y z <<<"$2"
-  if (( a != x )); then (( a > x )); return; fi
-  if (( b != y )); then (( b > y )); return; fi
-  (( c > z ))
-}
+# shellcheck source=tools/release-lib.sh
+source "$ROOT_DIR/tools/release-lib.sh"
 
 workspace_version_at() {
-  git show "$1:Cargo.toml" | awk '
-    $0 == "[workspace.package]" { inside = 1; next }
-    inside && /^\[/ { exit }
-    inside && /^[[:space:]]*version[[:space:]]*=/ {
-      value = $0
-      sub(/^[^=]*=[[:space:]]*"/, "", value)
-      sub(/"[[:space:]]*$/, "", value)
-      print value
-      exit
-    }
-  '
-}
-
-latest_stable_version() {
-  local tag
-  tag="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -Ev -- '-' | head -n1 || true)"
-  if [[ -z "$tag" ]]; then
-    printf '0.0.0\n'
-  else
-    printf '%s\n' "${tag#v}"
-  fi
-}
-
-next_prerelease_tag() {
-  local version="$1" channel="$2" previous number
-  previous="$(git tag -l "v$version-$channel.*" --sort=-v:refname | head -n1 || true)"
-  number="${previous##*.}"
-  [[ "$number" =~ ^[0-9]+$ ]] || number=0
-  printf 'v%s-%s.%s\n' "$version" "$channel" "$((number + 1))"
+  git show "$1:Cargo.toml" | workspace_version -
 }
 
 fetch_refs() {

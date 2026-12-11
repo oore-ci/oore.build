@@ -10,7 +10,7 @@ import { useNavigate } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
 import { createMemo, For, Show } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped, spared } from '../data/cache'
+import { optional, scoped } from '../data/cache'
 import { useChannelActions } from '../data/channel-actions'
 import {
   deliveryLine,
@@ -39,18 +39,14 @@ function useChannelData(channelId: string) {
     ),
   )
   const apps = useQuery(() =>
-    spared(
-      scoped(listProjectsOptions({ client: client(), query: { limit: 100 } })),
-    ),
+    optional(listProjectsOptions({ client: client(), query: { limit: 100 } })),
   )
   const sent = useQuery(() =>
-    spared(
-      scoped(
-        listNotificationDeliveriesOptions({
-          client: client(),
-          path: { id: channelId },
-        }),
-      ),
+    optional(
+      listNotificationDeliveriesOptions({
+        client: client(),
+        path: { id: channelId },
+      }),
     ),
   )
   const data = createMemo(() => {

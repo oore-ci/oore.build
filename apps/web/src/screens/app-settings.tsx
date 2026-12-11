@@ -25,7 +25,7 @@ import {
   rolesFor,
   useAppActions,
 } from '../data/app-actions'
-import { scoped, spared, when } from '../data/cache'
+import { optional, scoped, when } from '../data/cache'
 import { client } from '../data/client'
 import { seesEveryApp } from '../data/permissions'
 import { session } from '../data/session'
@@ -103,24 +103,20 @@ function Stores(props: { project: Project; actions: Actions }) {
   const runner = useActionRunner()
   const path = () => ({ project_id: props.project.id })
   const asked = useQuery(() =>
-    spared(scoped(getProjectStoresOptions({ client: client(), path: path() }))),
+    optional(getProjectStoresOptions({ client: client(), path: path() })),
   )
   // App Store keys belong to the instance; only its admins can list them.
   const keys = useQuery(() =>
     when(
-      spared(scoped(listAppStoreConnectKeysOptions({ client: client() }))),
+      optional(listAppStoreConnectKeysOptions({ client: client() })),
       seesEveryApp(session().role),
     ),
   )
   const secrets = useQuery(() =>
-    spared(
-      scoped(listProjectSecretsOptions({ client: client(), path: path() })),
-    ),
+    optional(listProjectSecretsOptions({ client: client(), path: path() })),
   )
   const library = useQuery(() =>
-    spared(
-      scoped(listSigningIdentitiesOptions({ client: client(), path: path() })),
-    ),
+    optional(listSigningIdentitiesOptions({ client: client(), path: path() })),
   )
   const identities = () => answer(library)?.identities ?? []
   const signing = useSigningActions(() => props.project.id)
@@ -208,22 +204,21 @@ function Stores(props: { project: Project; actions: Actions }) {
             service_account_secret: draft.secret,
             package_name: draft.appId.trim() || null,
           }
-    try {
-      if ('app_store_connect_key_id' in sent) {
-        await props.actions.setAppStore.mutate(sent)
-      } else {
-        await props.actions.setPlay.mutate(sent)
-      }
-    } catch {
-      // The sheet stays open and says so.
-      return
-    }
-    const took = await ask(sent).catch(() => undefined)
-    storeSheet.close()
-    overlays.notify(
-      took === false
-        ? `Saved. The ${STORES[draft.store]} check failed`
-        : 'Saved',
+    await storeSheet.submit(
+      async () => {
+        if ('app_store_connect_key_id' in sent) {
+          await props.actions.setAppStore.mutate(sent)
+        } else {
+          await props.actions.setPlay.mutate(sent)
+        }
+        return ask(sent).catch(() => undefined)
+      },
+      (took) =>
+        overlays.notify(
+          took === false
+            ? `Saved. The ${STORES[draft.store]} check failed`
+            : 'Saved',
+        ),
     )
   }
   const again = (store: 'appStore' | 'play') => {
@@ -431,15 +426,12 @@ function Access(props: { project: Project; actions: Actions }) {
 
   const add = async () => {
     if (!picked()) return
-    try {
-      await props.actions.addMember.mutate({
+    await memberSheet.submit(() =>
+      props.actions.addMember.mutate({
         user_id: picked(),
         role: pickedRole(),
-      })
-      memberSheet.close()
-    } catch {
-      // The sheet stays open and says so.
-    }
+      }),
+    )
   }
   const change = (member: ProjectMember, next: ProjectRole) =>
     runner.run(

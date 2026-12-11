@@ -1,5 +1,5 @@
 import { demoApi } from './api'
-import { HttpResponse, delay, http } from 'msw'
+import { HttpResponse, http } from 'msw'
 import * as z from 'zod'
 import { ago } from '../seed'
 import {
@@ -8,6 +8,7 @@ import {
   getDemoSession,
 } from '../personas'
 import { READ_ONLY_REASON, isDemoMutationAllowed } from '../demo-mode'
+import { demoDelay, demoError } from './helpers'
 
 const UNAUTHENTICATED_PATHS = new Set([
   '/v1/auth/oidc/start',
@@ -29,10 +30,7 @@ export const authGuardHandlers = [
     const authorization = request.headers.get('Authorization')
     const token = authorization?.replace(/^Bearer\s+/i, '')
     if (DEMO_PERSONAS.some((persona) => persona.token === token)) return
-    return HttpResponse.json(
-      { error: 'Authentication required.', code: 'unauthorized' },
-      { status: 401 },
-    )
+    return demoError('Authentication required.', 'unauthorized', 401)
   }),
 ]
 
@@ -48,19 +46,14 @@ export const demoReadOnlyGuardHandlers = [
     ) {
       return
     }
-    return HttpResponse.json(
-      { error: READ_ONLY_REASON, code: 'demo_read_only' },
-      { status: 403 },
-    )
+    return demoError(READ_ONLY_REASON, 'demo_read_only', 403)
   }),
 ]
 
 function safeDemoRedirectUri(requestUrl: string): string {
   const request = new URL(requestUrl)
   const fallback = new URL('/auth/callback', request.origin)
-  const requestedValue = safeRedirectParam(
-    request.searchParams.get('redirect_uri'),
-  )
+  const requestedValue = request.searchParams.get('redirect_uri')?.trim()
   if (!requestedValue) return fallback.toString()
 
   try {
@@ -74,13 +67,9 @@ function safeDemoRedirectUri(requestUrl: string): string {
   }
 }
 
-function safeRedirectParam(value: string | null): string | null {
-  return value?.trim() || null
-}
-
 export const authHandlers = [
   demoApi.getMe(async ({ request }) => {
-    await delay(100)
+    await demoDelay(100)
     const persona = getDemoPersonaFromRequest(request)
     return HttpResponse.json({
       user: {
@@ -96,13 +85,13 @@ export const authHandlers = [
   }),
 
   demoApi.logout(async () => {
-    await delay(100)
+    await demoDelay(100)
     return HttpResponse.json({ ok: true })
   }),
 
   // OIDC login flow — returns a callback URL pointing back to our own origin
   demoApi.oidcStart(async ({ request }) => {
-    await delay(200)
+    await demoDelay(200)
     const redirectUri = safeDemoRedirectUri(request.url)
     return HttpResponse.json({
       authorization_url: `${redirectUri}?code=demo-code&state=demo-state`,
@@ -111,12 +100,12 @@ export const authHandlers = [
   }),
 
   demoApi.oidcCallback(async () => {
-    await delay(300)
+    await demoDelay(300)
     return HttpResponse.json(getDemoSession(DEMO_PERSONAS[0]))
   }),
 
   demoApi.localLogin(async ({ request }) => {
-    await delay(150)
+    await demoDelay(150)
     const body = z
       .object({ email: z.string().optional() })
       .parse(await request.json().catch(() => ({})))
@@ -127,14 +116,11 @@ export const authHandlers = [
       : DEMO_PERSONAS[0]
     return persona
       ? HttpResponse.json(getDemoSession(persona))
-      : HttpResponse.json(
-          { error: 'Invalid demo account.', code: 'unauthorized' },
-          { status: 401 },
-        )
+      : demoError('Invalid demo account.', 'unauthorized', 401)
   }),
 
   demoApi.trustedProxyLogin(async () => {
-    await delay(150)
+    await demoDelay(150)
     return HttpResponse.json(getDemoSession(DEMO_PERSONAS[0]))
   }),
 ]

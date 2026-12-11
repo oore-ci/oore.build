@@ -25,11 +25,10 @@ use crate::apple_api::AppleApiCredentials;
 use crate::crypto;
 use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
-use crate::store::write_audit_log;
 use crate::util::{api_err, is_foreign_key_violation, is_unique_violation, log_api_err, now_unix};
 
 type ApiFailure = (StatusCode, Json<ApiError>);
-type ApiResult<T> = Result<Json<T>, ApiFailure>;
+use crate::util::ApiResult;
 
 const MAX_NAME_LEN: usize = 64;
 const MAX_ID_LEN: usize = 128;
@@ -218,7 +217,7 @@ async fn ensure_name_free(
 
 async fn audit(pool: &SqlitePool, auth: &AuthUser, action: &str, id: &str, name: &str) {
     let details = serde_json::json!({ "name": name, "actor": &auth.0.email }).to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         action,
@@ -258,11 +257,11 @@ pub async fn create_app_store_connect_key(
     let pem = parse_private_key(&req.private_key_base64)?;
     ensure_name_free(&state.db, &name, None).await?;
 
-    let encrypted = crypto::encrypt(&pem, &state.encryption_key).map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "encryption_error",
+    let encrypted = crypto::encrypt_api(
+        &pem,
+        &state.encryption_key,
         "Failed to encrypt the private key",
-    ))?;
+    )?;
     let id = Uuid::new_v4().to_string();
     let now = now_unix();
     sqlx::query(

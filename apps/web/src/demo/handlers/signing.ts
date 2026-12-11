@@ -1,18 +1,22 @@
-import { HttpResponse, delay } from 'msw'
+import { HttpResponse } from 'msw'
 import * as z from 'zod'
 
 import type {
-  PipelineWorkflowSettings,
   SigningIdentity,
   SigningIdentityPipelineUse,
   SigningIdentityProfile,
 } from '@oore/client/models'
 import { SIGNING_IDENTITY_NAME } from '../rules'
 import { requireDemoProjectPermission } from '../authorization'
-import { getDemoPersonaFromRequest, getDemoProjectRole } from '../personas'
 import { ago } from '../seed'
 import { demoState } from '../state'
 import { demoApi } from './api'
+import {
+  demoDelay,
+  demoError,
+  demoNotFound,
+  requireProjectRead,
+} from './helpers'
 import { demoPipelineIosSigning } from './pipelines'
 
 const DEMO_TEAM_ID = 'A1B2C3D4E5'
@@ -48,17 +52,6 @@ const updateSchema = z.object({
   android: androidSchema.nullish(),
   ios: iosSchema.nullish(),
 })
-const settingsSchema = z.object({
-  android_identity_id: z.string().nullish(),
-  ios_identity_id: z.string().nullish(),
-  publish_enabled: z.boolean().nullish(),
-  approval_required: z.boolean().nullish(),
-  testflight_groups: z.array(z.string()).nullish(),
-})
-
-function failure(message: string, status = 400, code = 'invalid_input') {
-  return HttpResponse.json({ error: message, code }, { status })
-}
 
 function withUses(identity: SigningIdentity): SigningIdentity {
   const used_by = demoState.pipelines
@@ -185,12 +178,10 @@ function nameTaken(projectId: string, name: string, except?: string) {
 
 export const signingHandlers = [
   demoApi.listSigningIdentities(async ({ params, request }) => {
-    await delay(150)
+    await demoDelay(150)
     const projectId = String(params.project_id)
-    const persona = getDemoPersonaFromRequest(request)
-    if (!getDemoProjectRole(persona, projectId)) {
-      return failure('Project not found', 404, 'not_found')
-    }
+    const denied = requireProjectRead(request, projectId)
+    if (denied) return denied
     return HttpResponse.json({
       identities: demoState.signingIdentities
         .filter((identity) => identity.project_id === projectId)
@@ -203,7 +194,7 @@ export const signingHandlers = [
   }),
 
   demoApi.createSigningIdentity(async ({ params, request }) => {
-    await delay(400)
+    await demoDelay(400)
     const projectId = String(params.project_id)
     const forbidden = requireDemoProjectPermission(
       request,
@@ -212,18 +203,21 @@ export const signingHandlers = [
     )
     if (forbidden) return forbidden
     const parsed = createSchema.safeParse(await request.json())
-    if (!parsed.success) return failure(parsed.error.issues[0].message)
+    if (!parsed.success) {
+      return demoError(parsed.error.issues[0].message, 'invalid_input')
+    }
     const name = normalizeName(parsed.data.name)
     if (!name) {
-      return failure(
+      return demoError(
         "name must start with a letter or digit and use only letters, digits, '-' and '_' (max 64 chars)",
+        'invalid_input',
       )
     }
     if (nameTaken(projectId, name)) {
-      return failure(
+      return demoError(
         `This project already has a signing identity named ${name}`,
-        409,
         'name_taken',
+        409,
       )
     }
     const summarized = summarize(
@@ -231,7 +225,9 @@ export const signingHandlers = [
       parsed.data.android,
       parsed.data.ios,
     )
-    if ('error' in summarized) return failure(summarized.error)
+    if ('error' in summarized) {
+      return demoError(summarized.error, 'invalid_input')
+    }
     const identity: SigningIdentity = {
       id: `sid-demo-${crypto.randomUUID().slice(0, 8)}`,
       project_id: projectId,
@@ -246,7 +242,7 @@ export const signingHandlers = [
   }),
 
   demoApi.updateSigningIdentity(async ({ params, request }) => {
-    await delay(350)
+    await demoDelay(350)
     const projectId = String(params.project_id)
     const forbidden = requireDemoProjectPermission(
       request,
@@ -255,23 +251,25 @@ export const signingHandlers = [
     )
     if (forbidden) return forbidden
     const identity = findIdentity(projectId, String(params.identity_id))
-    if (!identity)
-      return failure('Signing identity not found', 404, 'not_found')
+    if (!identity) return demoNotFound('Signing identity')
     const parsed = updateSchema.safeParse(await request.json())
-    if (!parsed.success) return failure(parsed.error.issues[0].message)
+    if (!parsed.success) {
+      return demoError(parsed.error.issues[0].message, 'invalid_input')
+    }
     let name = identity.name
     if (parsed.data.name != null) {
       const normalized = normalizeName(parsed.data.name)
       if (!normalized) {
-        return failure(
+        return demoError(
           "name must start with a letter or digit and use only letters, digits, '-' and '_' (max 64 chars)",
+          'invalid_input',
         )
       }
       if (nameTaken(projectId, normalized, identity.id)) {
-        return failure(
+        return demoError(
           `This project already has a signing identity named ${normalized}`,
-          409,
           'name_taken',
+          409,
         )
       }
       name = normalized
@@ -282,7 +280,9 @@ export const signingHandlers = [
         parsed.data.android,
         parsed.data.ios,
       )
-      if ('error' in summarized) return failure(summarized.error)
+      if ('error' in summarized) {
+        return demoError(summarized.error, 'invalid_input')
+      }
       Object.assign(identity, {
         filename: undefined,
         key_alias: undefined,
@@ -299,7 +299,7 @@ export const signingHandlers = [
   }),
 
   demoApi.deleteSigningIdentity(async ({ params, request }) => {
-    await delay(300)
+    await demoDelay(300)
     const projectId = String(params.project_id)
     const forbidden = requireDemoProjectPermission(
       request,
@@ -308,15 +308,14 @@ export const signingHandlers = [
     )
     if (forbidden) return forbidden
     const identity = findIdentity(projectId, String(params.identity_id))
-    if (!identity)
-      return failure('Signing identity not found', 404, 'not_found')
+    if (!identity) return demoNotFound('Signing identity')
     const pipelineUses = withUses(identity).used_by_pipelines ?? []
     if (pipelineUses.length > 0) {
       const names = [...new Set(pipelineUses.map((use) => use.pipeline_name))]
-      return failure(
+      return demoError(
         `Pipelines sign with this identity: ${names.join(', ')}. Pick another in their signing settings first.`,
-        409,
         'identity_in_use',
+        409,
       )
     }
     const uses = withUses(identity).used_by ?? []
@@ -324,103 +323,15 @@ export const signingHandlers = [
       const list = uses
         .map((use) => `${use.pipeline_name} (${use.workflow})`)
         .join(', ')
-      return failure(
+      return demoError(
         `Workflow settings use this identity: ${list}. Pick another there first.`,
-        409,
         'identity_in_use',
+        409,
       )
     }
     demoState.signingIdentities = demoState.signingIdentities.filter(
       (candidate) => candidate.id !== identity.id,
     )
     return HttpResponse.json({ ok: true })
-  }),
-
-  demoApi.listPipelineWorkflowSettings(async ({ params, request }) => {
-    await delay(150)
-    const pipeline = demoState.pipelines.find(
-      (candidate) => candidate.id === params.pipeline_id,
-    )
-    const persona = getDemoPersonaFromRequest(request)
-    if (!pipeline || !getDemoProjectRole(persona, pipeline.project_id)) {
-      return failure('Pipeline not found', 404, 'not_found')
-    }
-    return HttpResponse.json({
-      pipeline_id: pipeline.id,
-      settings: [...(demoState.workflowSettings[pipeline.id] ?? [])].sort(
-        (a, b) => a.workflow.localeCompare(b.workflow),
-      ),
-    })
-  }),
-
-  demoApi.updatePipelineWorkflowSettings(async ({ params, request }) => {
-    await delay(300)
-    const pipeline = demoState.pipelines.find(
-      (candidate) => candidate.id === params.pipeline_id,
-    )
-    if (!pipeline) return failure('Pipeline not found', 404, 'not_found')
-    const forbidden = requireDemoProjectPermission(
-      request,
-      pipeline.project_id,
-      'pipelines:write',
-    )
-    if (forbidden) return forbidden
-    const workflow = String(params.workflow)
-    if (!SIGNING_IDENTITY_NAME.test(workflow)) {
-      return failure('workflow is not a valid workflow name')
-    }
-    const parsed = settingsSchema.safeParse(await request.json())
-    if (!parsed.success) return failure(parsed.error.issues[0].message)
-    const body = parsed.data
-    const list = demoState.workflowSettings[pipeline.id] ?? []
-    const existing = list.find((entry) => entry.workflow === workflow)
-    if (
-      (existing?.approval_required ?? null) !== (body.approval_required ?? null)
-    ) {
-      const cannotApprove = requireDemoProjectPermission(
-        request,
-        pipeline.project_id,
-        'builds:approve',
-      )
-      if (cannotApprove) return cannotApprove
-    }
-    for (const [field, kind] of [
-      ['android_identity_id', 'android_keystore'],
-      ['ios_identity_id', 'ios_distribution'],
-    ] as const) {
-      const id = body[field]
-      if (!id) continue
-      const identity = findIdentity(pipeline.project_id, id)
-      if (!identity) {
-        return failure(`${field} is not a signing identity of this project`)
-      }
-      if (identity.kind !== kind) {
-        return failure(`${field} must be an ${kind} identity`)
-      }
-    }
-    const rest = list.filter((entry) => entry.workflow !== workflow)
-    const empty =
-      !body.android_identity_id &&
-      !body.ios_identity_id &&
-      body.publish_enabled == null &&
-      body.approval_required == null &&
-      !body.testflight_groups?.length
-    if (empty) {
-      demoState.workflowSettings[pipeline.id] = rest
-      return HttpResponse.json({ workflow })
-    }
-    const saved: PipelineWorkflowSettings = {
-      workflow,
-      android_identity_id: body.android_identity_id ?? undefined,
-      ios_identity_id: body.ios_identity_id ?? undefined,
-      publish_enabled: body.publish_enabled ?? undefined,
-      approval_required: body.approval_required ?? undefined,
-      testflight_groups: body.testflight_groups?.length
-        ? body.testflight_groups
-        : undefined,
-      updated_at: ago(0),
-    }
-    demoState.workflowSettings[pipeline.id] = [...rest, saved]
-    return HttpResponse.json(saved)
   }),
 ]

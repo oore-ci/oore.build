@@ -16,10 +16,9 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
-use crate::store::write_audit_log;
 use crate::util::{api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 // ── Helpers ──────────────────────────────────────────────────────
 
@@ -224,7 +223,7 @@ pub async fn create_service_account(
     .map_err(map_store_error("Failed to create service account"))?;
 
     let details = serde_json::json!({ "name": name, "role": role }).to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         "service_account_created",
@@ -310,7 +309,7 @@ pub async fn invite_user(
         "invited_by": auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         "user_invited",
@@ -400,7 +399,7 @@ pub async fn update_user_role(
         "changed_by": auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         "role_changed",
@@ -497,7 +496,7 @@ pub async fn delete_user(
         "revoked_sessions": revoked_sessions,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         "user_disabled",
@@ -577,7 +576,7 @@ pub async fn re_enable_user(
         "enabled_by": auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         "user_enabled",
@@ -595,59 +594,42 @@ pub async fn re_enable_user(
 #[cfg(test)]
 mod service_account_tests {
     use serde_json::{Value, json};
-    use sqlx::SqlitePool;
 
     struct Daemon {
-        base: String,
+        inner: crate::store::test_db::TestDaemon,
         owner: String,
         developer: String,
-        pool: SqlitePool,
-        client: reqwest::Client,
-        _dir: tempfile::TempDir,
+    }
+
+    impl std::ops::Deref for Daemon {
+        type Target = crate::store::test_db::TestDaemon;
+        fn deref(&self) -> &Self::Target {
+            &self.inner
+        }
     }
 
     impl Daemon {
         async fn call(&self, method: &str, token: &str, path: &str, body: Value) -> (u16, Value) {
-            let url = format!("{}{path}", self.base);
-            let request = match method {
-                "GET" => self.client.get(url),
-                "POST" => self.client.post(url).json(&body),
-                "PATCH" => self.client.patch(url).json(&body),
-                "DELETE" => self.client.delete(url),
-                _ => unreachable!(),
-            };
-            let response = request.bearer_auth(token).send().await.unwrap();
-            let status = response.status().as_u16();
-            (status, response.json().await.unwrap_or(Value::Null))
+            let body = matches!(method, "POST" | "PATCH").then_some(body);
+            self.inner.request(method, Some(token), path, body).await
         }
     }
 
     async fn daemon() -> Daemon {
-        let dir = tempfile::tempdir().unwrap();
-        let store = crate::store::SetupStore::connect(dir.path().join("data/oore.db"))
-            .await
-            .unwrap();
-        let pool = store.pool().clone();
-        for statement in [
+        let inner = crate::store::test_db::TestDaemon::start(&[
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('own', 'owner@example.com', 'own', 'owner', 0, 0), \
                     ('dev', 'dev@example.com', 'dev', 'developer', 0, 0)",
             "INSERT INTO projects (id, name, created_by, created_at, updated_at) \
              VALUES ('p1', 'Kite', 'own', 0, 0), ('p2', 'Coin', 'own', 0, 0)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
-        let sessions = crate::session::SessionStore::new(pool.clone());
-        let owner = sessions.create_session("own", 3600).await.unwrap();
-        let developer = sessions.create_session("dev", 3600).await.unwrap();
-        let base = crate::store::test_db::spawn_router(store, vec![7u8; 32]).await;
+        ])
+        .await;
+        let owner = inner.session("own").await;
+        let developer = inner.session("dev").await;
         Daemon {
-            base,
+            inner,
             owner,
             developer,
-            pool,
-            client: reqwest::Client::new(),
-            _dir: dir,
         }
     }
 

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{ConnectInfo, State};
 use axum::http::StatusCode;
-use oore_contract::{ApiError, FrontendPairRequest, FrontendPairResponse, SetupState};
+use oore_contract::{FrontendPairRequest, FrontendPairResponse, SetupState};
 use tracing::warn;
 
 use crate::AppState;
@@ -12,7 +12,7 @@ use crate::instance_settings;
 use crate::token::hash_token;
 use crate::util::{api_err, log_api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 pub async fn pair(
     State(state): State<Arc<AppState>>,

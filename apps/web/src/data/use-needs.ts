@@ -16,7 +16,7 @@ import {
 import { useQuery } from '@tanstack/solid-query'
 import { createMemo } from 'solid-js'
 import { answer } from './answer'
-import { cache, scoped, spared, when } from './cache'
+import { cache, optional, scoped, when } from './cache'
 import { client } from './client'
 import {
   agentNeeds,
@@ -72,13 +72,11 @@ export function homeQueries(includeRunners = true) {
     scoped(listBuildsOptions({ client: client(), query: { limit: 50 } })),
   )
   const insights = useQuery(() =>
-    spared(
-      scoped(
-        getBuildInsightsOptions({
-          client: client(),
-          query: { days: INSIGHTS_DAYS },
-        }),
-      ),
+    optional(
+      getBuildInsightsOptions({
+        client: client(),
+        query: { days: INSIGHTS_DAYS },
+      }),
     ),
   )
   const projects = useQuery(() =>
@@ -86,9 +84,7 @@ export function homeQueries(includeRunners = true) {
   )
   const runners = useQuery(() =>
     when(
-      spared(
-        scoped(listRunnersOptions({ client: client(), query: { limit: 1 } })),
-      ),
+      optional(listRunnersOptions({ client: client(), query: { limit: 1 } })),
       seesRunners(),
     ),
   )
@@ -110,43 +106,33 @@ export function useNeeds(
     sharedHome ?? homeQueries()
   const incidents = useQuery(() =>
     when(
-      spared(
-        scoped(
-          listOperatorIncidentsOptions({
-            client: client(),
-            query: { status: 'open' },
-          }),
-        ),
+      optional(
+        listOperatorIncidentsOptions({
+          client: client(),
+          query: { status: 'open' },
+        }),
       ),
       repairs(),
     ),
   )
-  const inbox = useQuery(() =>
-    spared(scoped(getInboxOptions({ client: client() }))),
-  )
+  const inbox = useQuery(() => optional(getInboxOptions({ client: client() })))
   const releases = useQuery(() =>
-    spared(
-      scoped(listReleasesOptions({ client: client(), query: { limit: 200 } })),
-    ),
+    optional(listReleasesOptions({ client: client(), query: { limit: 200 } })),
   )
   const agents = useQuery(() =>
-    spared(
-      scoped(
-        listApprovalRequestsOptions({
-          client: client(),
-          query: { status: 'pending', limit: 20 },
-        }),
-      ),
+    optional(
+      listApprovalRequestsOptions({
+        client: client(),
+        query: { status: 'pending', limit: 20 },
+      }),
     ),
   )
   const feedback = useQuery(() =>
-    spared(
-      scoped(
-        listRecentFeedbackOptions({
-          client: client(),
-          query: { days: FEEDBACK_DAYS },
-        }),
-      ),
+    optional(
+      listRecentFeedbackOptions({
+        client: client(),
+        query: { days: FEEDBACK_DAYS },
+      }),
     ),
   )
   // Signing reminders look across every app, so only people who can see

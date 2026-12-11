@@ -6,18 +6,12 @@ import {
 } from 'fumadocs-openapi/requests/generators'
 import { registerDefault } from 'fumadocs-openapi/requests/generators/all'
 
+import { shellVariable, singleQuote } from '@/lib/shared'
+
 const gitBinaryMediaAdapter = {
   encode: ({ body }) => body as BodyInit,
   generateExample: () => undefined,
 } satisfies MediaAdapter
-
-function shellVariable(name: string) {
-  return `$${name.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`
-}
-
-function singleQuote(value: string) {
-  return `'${value.replace(/'/g, `'\\''`)}'`
-}
 
 /**
  * curl against your own instance: `$OORE_URL` instead of a sample host,

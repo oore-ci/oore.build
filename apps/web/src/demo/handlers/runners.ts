@@ -1,18 +1,32 @@
 import { demoApi } from './api'
-import { HttpResponse, delay, http } from 'msw'
+import { HttpResponse, http } from 'msw'
 import * as z from 'zod'
 import { ago } from '../seed'
 import { requireDemoInstancePermission } from '../authorization'
 import { demoState } from '../state'
-import { demoNotFound, paginate } from './helpers'
+import { demoDelay, demoNotFound, paginate, parseBody } from './helpers'
+
+const updateRunnerSchema = z.object({
+  name: z.string().optional(),
+  custom_labels: z.array(z.string()).optional(),
+  max_concurrent_builds: z.number().int().min(1).max(8).optional(),
+})
 
 export const runnerHandlers = [
   demoApi.listRunners(async ({ request }) => {
-    await delay(150)
+    await demoDelay(150)
     const url = new URL(request.url)
     const query = url.searchParams.get('q')?.toLowerCase()
     const sort = url.searchParams.get('sort') ?? 'created_at'
     const direction = url.searchParams.get('direction') === 'asc' ? 1 : -1
+    const sortValue = (runner: (typeof demoState.runners)[number]) =>
+      sort === 'name'
+        ? runner.name
+        : sort === 'status'
+          ? runner.status
+          : sort === 'last_heartbeat_at'
+            ? runner.last_heartbeat_at
+            : runner.created_at
     const runners = demoState.runners
       .filter((runner) =>
         query
@@ -22,28 +36,13 @@ export const runnerHandlers = [
           : true,
       )
       .slice()
-      .sort((left, right) => {
-        const leftValue =
-          sort === 'name'
-            ? left.name
-            : sort === 'status'
-              ? left.status
-              : sort === 'last_heartbeat_at'
-                ? left.last_heartbeat_at
-                : left.created_at
-        const rightValue =
-          sort === 'name'
-            ? right.name
-            : sort === 'status'
-              ? right.status
-              : sort === 'last_heartbeat_at'
-                ? right.last_heartbeat_at
-                : right.created_at
-        return (
+      .sort(
+        (left, right) =>
           direction *
-          String(leftValue ?? '').localeCompare(String(rightValue ?? ''))
-        )
-      })
+          String(sortValue(left) ?? '').localeCompare(
+            String(sortValue(right) ?? ''),
+          ),
+      )
     const page = paginate(runners, url.searchParams, 20, 100)
     return HttpResponse.json({
       runners: page.items,
@@ -59,14 +58,14 @@ export const runnerHandlers = [
   }),
 
   demoApi.getRunner(async ({ params }) => {
-    await delay(150)
+    await demoDelay(150)
     const runner = demoState.runners.find((r) => r.id === params.runner_id)
     if (!runner) return demoNotFound('Runner')
     return HttpResponse.json({ runner })
   }),
 
   demoApi.deleteRunner(async ({ params, request }) => {
-    await delay(200)
+    await demoDelay(200)
     const forbidden = requireDemoInstancePermission(request, 'runners:write')
     if (forbidden) return forbidden
     const index = demoState.runners.findIndex((r) => r.id === params.runner_id)
@@ -76,16 +75,10 @@ export const runnerHandlers = [
   }),
 
   demoApi.updateRunner(async ({ params, request }) => {
-    await delay(200)
+    await demoDelay(200)
     const forbidden = requireDemoInstancePermission(request, 'runners:write')
     if (forbidden) return forbidden
-    const body = z
-      .object({
-        name: z.string().optional(),
-        custom_labels: z.array(z.string()).optional(),
-        max_concurrent_builds: z.number().int().min(1).max(8).optional(),
-      })
-      .parse(await request.json())
+    const body = await parseBody(request, updateRunnerSchema)
     const runner = demoState.runners.find((r) => r.id === params.runner_id)
     if (!runner) return demoNotFound('Runner')
     if (body.custom_labels) {
@@ -102,7 +95,7 @@ export const runnerHandlers = [
   http.post(
     '*/v1/runners/:runner_id/caches/purge',
     async ({ params, request }) => {
-      await delay(200)
+      await demoDelay(200)
       const forbidden = requireDemoInstancePermission(request, 'runners:write')
       if (forbidden) return forbidden
       const runner = demoState.runners.find((r) => r.id === params.runner_id)

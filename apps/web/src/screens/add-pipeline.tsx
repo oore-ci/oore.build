@@ -11,7 +11,7 @@ import { useNavigate } from '@solidjs/router'
 import { useMutation, useQuery } from '@tanstack/solid-query'
 import { createEffect, createMemo, createSignal, onFlush, Show } from 'solid-js'
 import { offers, pipelineRequest, TYPED } from '../data/add-pipeline'
-import { scoped, spared, when } from '../data/cache'
+import { optional, when } from '../data/cache'
 import { client } from '../data/client'
 import { links } from '../data/links'
 import { refresh } from '../data/refresh'
@@ -32,19 +32,15 @@ export function AddPipeline(props: {
   const path = () => ({ project_id: props.project.id })
   const listed = useQuery(() =>
     when(
-      spared(
-        scoped(
-          listRepositoryConfigFilesOptions({ client: client(), path: path() }),
-        ),
+      optional(
+        listRepositoryConfigFilesOptions({ client: client(), path: path() }),
       ),
       props.open,
     ),
   )
   const detected = useQuery(() =>
     when(
-      spared(
-        scoped(detectProjectAppOptions({ client: client(), path: path() })),
-      ),
+      optional(detectProjectAppOptions({ client: client(), path: path() })),
       props.open,
     ),
   )

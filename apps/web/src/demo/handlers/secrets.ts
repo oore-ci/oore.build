@@ -1,4 +1,4 @@
-import { HttpResponse, delay, http } from 'msw'
+import { HttpResponse, http } from 'msw'
 import * as z from 'zod'
 
 import type {
@@ -10,10 +10,18 @@ import {
   requireDemoInstancePermission,
   requireDemoProjectPermission,
 } from '../authorization'
-import { getDemoPersonaFromRequest, getDemoProjectRole } from '../personas'
 import { PIPELINE_IDS } from '../seed'
 import { demoState } from '../state'
-import { demoError, demoNotFound, nowEpoch, pipelineProjectId } from './helpers'
+import {
+  demoDelay,
+  demoError,
+  demoNotFound,
+  nowEpoch,
+  parseBody,
+  pipelineProjectId,
+  requirePipelinePermission,
+  requireProjectRead,
+} from './helpers'
 import { demoAppPlaySecret } from './stores'
 
 // One set of resolvers serves all three secret scopes, so these match the
@@ -23,13 +31,6 @@ const secretInputSchema = z.object({
   name: z.string().optional(),
   value: z.string().min(1),
 })
-
-// Anyone with a role on the project can list its secret names.
-export function requireDemoProjectRead(request: Request, projectId: string) {
-  const persona = getDemoPersonaFromRequest(request)
-  if (persona.role === 'owner' || persona.role === 'admin') return null
-  return getDemoProjectRole(persona, projectId) ? null : demoNotFound('Project')
-}
 
 type Scope =
   | { scope: 'instance' }
@@ -54,7 +55,7 @@ function authorize(request: Request, scope: Scope, write: boolean) {
   }
   return write
     ? requireDemoProjectPermission(request, scope.projectId, 'pipelines:write')
-    : requireDemoProjectRead(request, scope.projectId)
+    : requireProjectRead(request, scope.projectId)
 }
 
 function resolveScope(params: {
@@ -74,7 +75,7 @@ function resolveScope(params: {
 function secretHandlers(base: string) {
   return [
     http.get(`*${base}`, async ({ params, request }) => {
-      await delay(120)
+      await demoDelay(120)
       const scope = resolveScope(params)
       if (!scope) return demoNotFound('Pipeline')
       const denied = authorize(request, scope, false)
@@ -84,12 +85,12 @@ function secretHandlers(base: string) {
       })
     }),
     http.post(`*${base}`, async ({ params, request }) => {
-      await delay(200)
+      await demoDelay(200)
       const scope = resolveScope(params)
       if (!scope) return demoNotFound('Pipeline')
       const denied = authorize(request, scope, true)
       if (denied) return denied
-      const body = secretInputSchema.parse(await request.json())
+      const body = await parseBody(request, secretInputSchema)
       const name = body.name?.trim() ?? ''
       if (demoState.secrets.some((s) => s.name === name && matches(s, scope))) {
         return demoError(
@@ -111,12 +112,12 @@ function secretHandlers(base: string) {
       return HttpResponse.json({ secret }, { status: 201 })
     }),
     http.put(`*${base}/:name`, async ({ params, request }) => {
-      await delay(200)
+      await demoDelay(200)
       const scope = resolveScope(params)
       if (!scope) return demoNotFound('Pipeline')
       const denied = authorize(request, scope, true)
       if (denied) return denied
-      secretInputSchema.parse(await request.json())
+      await parseBody(request, secretInputSchema)
       const secret = demoState.secrets.find(
         (s) => s.name === params.name && matches(s, scope),
       )
@@ -125,7 +126,7 @@ function secretHandlers(base: string) {
       return HttpResponse.json({ secret })
     }),
     http.delete(`*${base}/:name`, async ({ params, request }) => {
-      await delay(150)
+      await demoDelay(150)
       const scope = resolveScope(params)
       if (!scope) return demoNotFound('Pipeline')
       const denied = authorize(request, scope, true)
@@ -180,7 +181,7 @@ function playCredentialsTest(
   pipelineId: string,
   body: z.infer<typeof playCredentialsTestSchema>,
 ): GooglePlayCredentialsTest {
-  const secret = body.service_account_secret.trim()
+  const service_account_secret = body.service_account_secret.trim()
   const packageName =
     body.package_name?.trim() ||
     demoState.playConfigs.get(pipelineId)?.config.package_name ||
@@ -188,44 +189,39 @@ function playCredentialsTest(
       ? 'build.oore.demo.shop'
       : undefined)
   const email = 'oore-publisher@oore-demo.iam.gserviceaccount.com'
-  const checked_at = nowEpoch()
-  const service_account_secret = secret
-  if (!secretVisible(secret, pipelineId)) {
+  const base = { service_account_secret, checked_at: nowEpoch() }
+  if (!secretVisible(service_account_secret, pipelineId)) {
     return {
+      ...base,
       ok: false,
-      service_account_secret,
-      message: `No secret named ${secret} is visible to this pipeline. Add it to the pipeline, its project or the instance.`,
+      message: `No secret named ${service_account_secret} is visible to this pipeline. Add it to the pipeline, its project or the instance.`,
       package_name: packageName,
-      checked_at,
     }
   }
   // Only this demo secret holds a service account key.
-  if (secret !== 'PLAY_SERVICE_ACCOUNT') {
+  if (service_account_secret !== 'PLAY_SERVICE_ACCOUNT') {
     return {
+      ...base,
       ok: false,
-      service_account_secret,
-      message: `${secret} does not hold a Google service account JSON key. Store the whole key file downloaded from Google Cloud.`,
+      message: `${service_account_secret} does not hold a Google service account JSON key. Store the whole key file downloaded from Google Cloud.`,
       package_name: packageName,
-      checked_at,
     }
   }
   if (!packageName) {
     return {
+      ...base,
       ok: false,
-      service_account_secret,
       message:
         'Google accepted the key, but Oore does not know which app to check yet. Set the expected package under Advanced, then test again.',
       service_account_email: email,
-      checked_at,
     }
   }
   return {
+    ...base,
     ok: true,
-    service_account_secret,
     message: `${email} can publish ${packageName} on Google Play.`,
     package_name: packageName,
     service_account_email: email,
-    checked_at,
   }
 }
 
@@ -252,11 +248,11 @@ export const secretHandlersList = [
   http.get(
     '*/v1/pipelines/:pipelineId/publish/google-play',
     async ({ params, request }) => {
-      await delay(120)
+      await demoDelay(120)
       const pipelineId = z.string().parse(params.pipelineId)
       const projectId = pipelineProjectId(pipelineId)
       if (!projectId) return demoNotFound('Pipeline')
-      const denied = requireDemoProjectRead(request, projectId)
+      const denied = requireProjectRead(request, projectId)
       if (denied) return denied
       return HttpResponse.json(playResponse(pipelineId))
     },
@@ -264,13 +260,11 @@ export const secretHandlersList = [
   http.put(
     '*/v1/pipelines/:pipelineId/publish/google-play',
     async ({ params, request }) => {
-      await delay(200)
+      await demoDelay(200)
       const pipelineId = z.string().parse(params.pipelineId)
-      const projectId = pipelineProjectId(pipelineId)
-      if (!projectId) return demoNotFound('Pipeline')
-      const denied = requireDemoProjectPermission(
+      const denied = requirePipelinePermission(
         request,
-        projectId,
+        pipelineId,
         'pipelines:write',
       )
       if (denied) return denied
@@ -297,17 +291,15 @@ export const secretHandlersList = [
   http.post(
     '*/v1/pipelines/:pipelineId/publish/google-play/test-credentials',
     async ({ params, request }) => {
-      await delay(600)
+      await demoDelay(600)
       const pipelineId = z.string().parse(params.pipelineId)
-      const projectId = pipelineProjectId(pipelineId)
-      if (!projectId) return demoNotFound('Pipeline')
-      const denied = requireDemoProjectPermission(
+      const denied = requirePipelinePermission(
         request,
-        projectId,
+        pipelineId,
         'pipelines:write',
       )
       if (denied) return denied
-      const body = playCredentialsTestSchema.parse(await request.json())
+      const body = await parseBody(request, playCredentialsTestSchema)
       const result = playCredentialsTest(pipelineId, body)
       if (secretVisible(result.service_account_secret, pipelineId)) {
         demoState.playChecks.set(pipelineId, result)

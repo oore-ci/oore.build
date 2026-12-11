@@ -185,9 +185,18 @@ normalize_bool() {
   esac
 }
 
+validate_bool_var() {
+  local value="$1" message="$2" status=0
+  if normalize_bool "$value"; then
+    return 0
+  else
+    status=$?
+    [[ "$status" -eq 1 ]] || die "$message"
+    return 1
+  fi
+}
+
 validate_config() {
-  local legacy_status=0
-  local unsigned_status=0
   [[ -n "${HOME:-}" && "$HOME" == /* ]] \
     || die 'HOME must be set to an absolute path.'
 
@@ -213,39 +222,18 @@ validate_config() {
     OORE_RELEASE_MANIFEST_URL="$OORE_RELEASE_INDEX_BASE_URL/latest/$OORE_CHANNEL.json"
   fi
 
-  case "$OORE_MODIFY_PATH" in
-    auto) ;;
-    *)
-      if normalize_bool "$OORE_MODIFY_PATH"; then
-        :
-      else
-        local status=$?
-        [[ "$status" -eq 1 ]] || die 'OORE_MODIFY_PATH must be auto, true, or false.'
-      fi
-      ;;
-  esac
+  [[ "$OORE_MODIFY_PATH" == auto ]] \
+    || validate_bool_var "$OORE_MODIFY_PATH" 'OORE_MODIFY_PATH must be auto, true, or false.' || true
 
-  if [[ -n "$OORE_LEGACY_UPGRADE" ]]; then
-    if normalize_bool "$OORE_LEGACY_UPGRADE"; then
-      :
-    else
-      legacy_status=$?
-      [[ "$legacy_status" -eq 1 ]] \
-        || die 'OORE_LEGACY_UPGRADE must be true or false.'
-    fi
-  fi
+  [[ -z "$OORE_LEGACY_UPGRADE" ]] \
+    || validate_bool_var "$OORE_LEGACY_UPGRADE" 'OORE_LEGACY_UPGRADE must be true or false.' || true
 
-  if [[ -n "$OORE_ALLOW_UNSIGNED_LOCAL_RELEASE" ]]; then
-    if normalize_bool "$OORE_ALLOW_UNSIGNED_LOCAL_RELEASE"; then
-      [[ "$OORE_VERSION" != latest ]] \
-        || die 'OORE_ALLOW_UNSIGNED_LOCAL_RELEASE requires an exact release version.'
-      is_loopback_release_base_url \
-        || die 'OORE_ALLOW_UNSIGNED_LOCAL_RELEASE requires a literal loopback HTTP release origin.'
-    else
-      unsigned_status=$?
-      [[ "$unsigned_status" -eq 1 ]] \
-        || die 'OORE_ALLOW_UNSIGNED_LOCAL_RELEASE must be true or false.'
-    fi
+  if [[ -n "$OORE_ALLOW_UNSIGNED_LOCAL_RELEASE" ]] \
+    && validate_bool_var "$OORE_ALLOW_UNSIGNED_LOCAL_RELEASE" 'OORE_ALLOW_UNSIGNED_LOCAL_RELEASE must be true or false.'; then
+    [[ "$OORE_VERSION" != latest ]] \
+      || die 'OORE_ALLOW_UNSIGNED_LOCAL_RELEASE requires an exact release version.'
+    is_loopback_release_base_url \
+      || die 'OORE_ALLOW_UNSIGNED_LOCAL_RELEASE requires a literal loopback HTTP release origin.'
   fi
 }
 
@@ -307,30 +295,15 @@ allow_unsigned_local_release() {
 }
 
 download_file() {
-  local destination="$1"
-  local url="$2"
-  local max_time="$3"
+  local destination="$1" url="$2" max_time="$3"
+  local -a args=(--retry 3 --connect-timeout 10 --max-time "$max_time" --output "$destination")
 
   if allow_unsigned_local_release; then
     [[ "$url" =~ ^http://(127\.0\.0\.1|\[::1\])(:[0-9]+)?(/.*)?$ ]] \
       || die 'Unsigned local release downloads must remain on a literal loopback HTTP origin.'
-    curl --disable -fsS \
-      --noproxy '*' \
-      --proxy '' \
-      --no-location \
-      --proto '=http' \
-      --retry 3 \
-      --connect-timeout 10 \
-      --max-time "$max_time" \
-      --output "$destination" \
-      "$url"
+    curl --disable -fsS --noproxy '*' --proxy '' --no-location --proto '=http' "${args[@]}" "$url"
   else
-    curl -fsSL \
-      --retry 3 \
-      --connect-timeout 10 \
-      --max-time "$max_time" \
-      --output "$destination" \
-      "$url"
+    curl -fsSL "${args[@]}" "$url"
   fi
 }
 
@@ -342,12 +315,8 @@ normalized_release_public_key() {
 }
 
 verify_signed_file() {
-  local payload="$1"
-  local signature="$2"
-  local namespace="$3"
-  local description="$4"
-  local public_key=""
-  local allowed_signers="$TMP_DIR/allowed-signers"
+  local payload="$1" signature="$2" namespace="$3" description="$4"
+  local public_key="" allowed_signers="$TMP_DIR/allowed-signers"
 
   public_key="$(normalized_release_public_key)" \
     || die 'This installer has no configured Oore release signing key.'
@@ -365,12 +334,7 @@ verify_signed_file() {
 }
 
 download_and_verify_signature() {
-  local payload="$1"
-  local url="$2"
-  local namespace="$3"
-  local description="$4"
-  local signature="$payload.sig"
-
+  local payload="$1" url="$2" namespace="$3" description="$4" signature="$1.sig"
   download_file "$signature" "$url.sig" 60 \
     || die "Unable to download the $description signature."
   verify_signed_file "$payload" "$signature" "$namespace" "$description"
@@ -437,10 +401,12 @@ reject_stale_release_index() {
   fi
 }
 
+json_string_field() {
+  sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$2" | head -n 1
+}
+
 resolve_release() {
-  local manifest_channel=""
-  local manifest_schema=""
-  local tag=""
+  local manifest_channel="" manifest_schema="" tag=""
   if [[ "$OORE_VERSION" == latest ]]; then
     local manifest="$TMP_DIR/latest.json"
     download_file "$manifest" "$OORE_RELEASE_MANIFEST_URL" 60 \
@@ -454,12 +420,10 @@ resolve_release() {
     manifest_schema="$(sed -n 's/.*"schema_version"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$manifest" | head -n 1)"
     [[ "$manifest_schema" == 1 ]] \
       || die 'The signed release index uses an unsupported schema.'
-    tag="$(sed -n 's/.*"tag"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)"
-    if [[ -z "$tag" ]]; then
-      tag="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)"
-    fi
+    tag="$(json_string_field tag "$manifest")"
+    [[ -n "$tag" ]] || tag="$(json_string_field tag_name "$manifest")"
     [[ -n "$tag" ]] || die 'The release manifest does not contain a tag.'
-    manifest_channel="$(sed -n 's/.*"channel"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)"
+    manifest_channel="$(json_string_field channel "$manifest")"
     [[ "$manifest_channel" == "$OORE_CHANNEL" ]] \
       || die "The signed release index does not match the $OORE_CHANNEL channel."
     [[ "$(infer_channel "$tag")" == "$OORE_CHANNEL" ]] \
@@ -528,8 +492,7 @@ compute_sha256() {
 }
 
 verify_release() {
-  local expected=""
-  local actual=""
+  local expected="" actual=""
   expected="$(checksum_for_archive "$ARCHIVE_NAME")"
   [[ -n "$expected" ]] || die "No checksum exists for $ARCHIVE_NAME."
   [[ "$expected" =~ ^[A-Fa-f0-9]{64}$ ]] \
@@ -542,27 +505,23 @@ verify_release() {
   printf 'Verified SHA-256 checksum.\n'
 }
 
+find_unique_archive_member() {
+  local member_list="$1" name="$2" member=""
+  member="$(awk -v name="$name" '
+    $0 == name || $0 == "./" name { count += 1; matched = $0 }
+    END { if (count != 1) exit 1; print matched }
+  ' "$member_list")" || die "The release archive must contain exactly one $name entry."
+  printf '%s' "$member"
+}
+
 extract_cli() {
-  local extract_dir="$TMP_DIR/extracted"
-  local member_list="$TMP_DIR/archive-members.txt"
-  local binary_count=""
-  local binary_member=""
-  local version_count=""
-  local version_member=""
-  local candidate=""
-  local version_file=""
-  local archive_version=""
+  local extract_dir="$TMP_DIR/extracted" member_list="$TMP_DIR/archive-members.txt"
+  local binary_member="" version_member="" candidate="" version_file="" archive_version=""
   mkdir -p "$extract_dir"
   tar -tzf "$TMP_DIR/$ARCHIVE_NAME" > "$member_list" \
     || die 'The release archive cannot be inspected.'
-  binary_count="$(awk '$0 == "bin/oore" || $0 == "./bin/oore" { count += 1 } END { print count + 0 }' "$member_list")"
-  version_count="$(awk '$0 == "VERSION" || $0 == "./VERSION" { count += 1 } END { print count + 0 }' "$member_list")"
-  [[ "$binary_count" -eq 1 ]] \
-    || die 'The release archive must contain exactly one bin/oore entry.'
-  [[ "$version_count" -eq 1 ]] \
-    || die 'The release archive must contain exactly one VERSION entry.'
-  binary_member="$(awk '$0 == "bin/oore" || $0 == "./bin/oore" { print; exit }' "$member_list")"
-  version_member="$(awk '$0 == "VERSION" || $0 == "./VERSION" { print; exit }' "$member_list")"
+  binary_member="$(find_unique_archive_member "$member_list" bin/oore)"
+  version_member="$(find_unique_archive_member "$member_list" VERSION)"
   tar -xzf "$TMP_DIR/$ARCHIVE_NAME" -C "$extract_dir" "$binary_member" "$version_member"
 
   candidate="$extract_dir/${binary_member#./}"
@@ -583,23 +542,31 @@ prepare_cli_candidate() {
     || die 'The downloaded oore executable did not start.'
 }
 
-write_metadata_file() {
-  local destination="$1"
-  local value="$2"
-  local staged=""
-  staged="$(mktemp "$destination.install.XXXXXX")" || return 1
-  ACTIVE_STAGED_FILE="$staged"
-  if ! printf '%s\n' "$value" > "$staged" || ! chmod 0644 "$staged"; then
-    rm -f "$staged"
+abort_staged_file() {
+  if [[ -n "$ACTIVE_STAGED_FILE" ]]; then
+    rm -f "$ACTIVE_STAGED_FILE"
     ACTIVE_STAGED_FILE=""
-    return 1
   fi
-  if ! mv -f "$staged" "$destination"; then
-    rm -f "$staged"
-    ACTIVE_STAGED_FILE=""
+}
+
+commit_staged_file() {
+  local destination="$1" fail_msg="${2:-}"
+  if ! mv -f "$ACTIVE_STAGED_FILE" "$destination"; then
+    abort_staged_file
+    [[ -n "$fail_msg" ]] && die "$fail_msg"
     return 1
   fi
   ACTIVE_STAGED_FILE=""
+}
+
+write_metadata_file() {
+  local destination="$1" value="$2"
+  ACTIVE_STAGED_FILE="$(mktemp "$destination.install.XXXXXX")" || return 1
+  if ! printf '%s\n' "$value" > "$ACTIVE_STAGED_FILE" || ! chmod 0644 "$ACTIVE_STAGED_FILE"; then
+    abort_staged_file
+    return 1
+  fi
+  commit_staged_file "$destination"
 }
 
 write_metadata() {
@@ -637,18 +604,21 @@ directory_permissions_are_safe() {
   (( (8#$mode & 0022) == 0 ))
 }
 
+require_owned_safe_dir() {
+  local dir="$1" label="$2"
+  [[ -d "$dir" ]] || die "$label is not a directory: $dir"
+  [[ -O "$dir" ]] || die "$label is not owned by the current user: $dir"
+  [[ -w "$dir" ]] || die "$label is not writable: $dir"
+  directory_permissions_are_safe "$dir" \
+    || die "$label is writable by another user: $dir"
+}
+
 preflight_install_root() {
-  local bin_dir="$OORE_INSTALL_ROOT/bin"
-  local canonical_home=""
-  local canonical_root=""
-  local install_parent=""
+  local bin_dir="$OORE_INSTALL_ROOT/bin" canonical_home="" canonical_root="" install_parent=""
   install_parent="$(dirname "$OORE_INSTALL_ROOT")"
   [[ -d "$install_parent" ]] \
     || die "The install root parent must exist: $install_parent"
-  [[ -O "$install_parent" && -w "$install_parent" ]] \
-    || die "The install root parent must be owned and writable by the current user: $install_parent"
-  directory_permissions_are_safe "$install_parent" \
-    || die "The install root parent is writable by another user: $install_parent"
+  require_owned_safe_dir "$install_parent" 'The install root parent'
   if [[ -L "$OORE_INSTALL_ROOT" ]]; then
     die "The install root cannot be a symbolic link: $OORE_INSTALL_ROOT"
   elif [[ -e "$OORE_INSTALL_ROOT" ]]; then
@@ -662,12 +632,7 @@ preflight_install_root() {
       || die 'The home directory cannot be resolved.'
     [[ "$canonical_root" != "/" && "$canonical_root" != "$canonical_home" ]] \
       || die 'OORE_INSTALL_ROOT resolves to a protected broad directory.'
-    [[ -O "$OORE_INSTALL_ROOT" ]] \
-      || die "The install root is not owned by the current user: $OORE_INSTALL_ROOT"
-    [[ -w "$OORE_INSTALL_ROOT" ]] \
-      || die "The install root is not writable: $OORE_INSTALL_ROOT"
-    directory_permissions_are_safe "$OORE_INSTALL_ROOT" \
-      || die "The install root is writable by another user: $OORE_INSTALL_ROOT"
+    require_owned_safe_dir "$OORE_INSTALL_ROOT" 'The install root'
   else
     canonical_root="$(cd "$install_parent" && pwd -P)/${OORE_INSTALL_ROOT##*/}" \
       || die "The install root parent cannot be resolved: $install_parent"
@@ -679,30 +644,15 @@ preflight_install_root() {
   if [[ -L "$bin_dir" ]]; then
     die "The Oore bin directory cannot be a symbolic link: $bin_dir"
   elif [[ -e "$bin_dir" ]]; then
-    [[ -d "$bin_dir" ]] || die "The Oore bin path is not a directory: $bin_dir"
-    [[ -O "$bin_dir" ]] || die "The Oore bin directory has an unexpected owner: $bin_dir"
-    [[ -w "$bin_dir" ]] || die "The Oore bin directory is not writable: $bin_dir"
-    directory_permissions_are_safe "$bin_dir" \
-      || die "The Oore bin directory is writable by another user: $bin_dir"
+    require_owned_safe_dir "$bin_dir" 'The Oore bin directory'
   fi
 
   validate_file_target "$bin_dir/oore"
 }
 
 validate_guard_file() {
-  local path="$1"
-  local description="$2"
-  local maximum_size="$3"
-  local access="$4"
-  local metadata=""
-  local device=""
-  local inode=""
-  local owner=""
-  local mode=""
-  local links=""
-  local size=""
-  local modified=""
-  local changed=""
+  local path="$1" description="$2" maximum_size="$3" access="$4"
+  local metadata="" device="" inode="" owner="" mode="" links="" size="" modified="" changed=""
 
   [[ ! -L "$path" ]] || die "$description cannot be a symbolic link: $path"
   [[ -f "$path" ]] || die "$description is not a regular file: $path"
@@ -869,9 +819,7 @@ prepare_install_root() {
 }
 
 snapshot_install_state() {
-  local relative=""
-  local target=""
-  local backup=""
+  local relative="" target="" backup=""
   SNAPSHOT_DIR="$TMP_DIR/prior-install"
   mkdir -p "$SNAPSHOT_DIR"
 
@@ -898,11 +846,7 @@ snapshot_install_state() {
 }
 
 rollback_install() {
-  local relative=""
-  local target=""
-  local backup=""
-  local staged=""
-  local failed=0
+  local relative="" target="" backup="" staged="" failed=0
 
   if [[ -n "$ACTIVE_STAGED_FILE" ]] && ! rm -f "$ACTIVE_STAGED_FILE"; then
     failed=1
@@ -918,9 +862,7 @@ rollback_install() {
     if [[ -f "$backup" ]]; then
       staged="$target.rollback.$$"
       rm -f "$staged" || failed=1
-      if cp -p "$backup" "$staged" && mv -f "$staged" "$target"; then
-        :
-      else
+      if ! (cp -p "$backup" "$staged" && mv -f "$staged" "$target"); then
         rm -f "$staged"
         failed=1
       fi
@@ -937,25 +879,22 @@ rollback_install() {
     fi
   fi
 
-  if [[ "$BIN_DIR_EXISTED" -eq 1 ]]; then
-    chmod "$BIN_DIR_ORIGINAL_MODE" "$OORE_INSTALL_ROOT/bin" || failed=1
-  elif [[ -d "$OORE_INSTALL_ROOT/bin" && ! -L "$OORE_INSTALL_ROOT/bin" ]]; then
-    rmdir "$OORE_INSTALL_ROOT/bin" >/dev/null 2>&1 || failed=1
-  fi
-
-  if [[ "$INSTALL_ROOT_EXISTED" -eq 1 ]]; then
-    chmod "$INSTALL_ROOT_ORIGINAL_MODE" "$OORE_INSTALL_ROOT" || failed=1
-  elif [[ -d "$OORE_INSTALL_ROOT" && ! -L "$OORE_INSTALL_ROOT" ]]; then
-    rmdir "$OORE_INSTALL_ROOT" >/dev/null 2>&1 || failed=1
-  fi
+  local dir_entry="" existed="" mode="" dir=""
+  for dir_entry in \
+    "$BIN_DIR_EXISTED|$BIN_DIR_ORIGINAL_MODE|$OORE_INSTALL_ROOT/bin" \
+    "$INSTALL_ROOT_EXISTED|$INSTALL_ROOT_ORIGINAL_MODE|$OORE_INSTALL_ROOT"; do
+    IFS='|' read -r existed mode dir <<< "$dir_entry"
+    if [[ "$existed" -eq 1 ]]; then
+      chmod "$mode" "$dir" || failed=1
+    elif [[ -d "$dir" && ! -L "$dir" ]]; then
+      rmdir "$dir" >/dev/null 2>&1 || failed=1
+    fi
+  done
   return "$failed"
 }
 
 install_cli() {
-  local destination="$OORE_INSTALL_ROOT/bin/oore"
-  local candidate_sha256=""
-  local installed_sha256=""
-  local staged=""
+  local destination="$OORE_INSTALL_ROOT/bin/oore" candidate_sha256="" installed_sha256=""
 
   preflight_install_root
   if [[ -x "$destination" ]] && directory_permissions_are_safe "$destination"; then
@@ -970,25 +909,18 @@ install_cli() {
   INSTALL_TRANSACTION_ACTIVE=1
   prepare_install_root
   if [[ "$CLI_PUBLICATION_SKIPPED" -eq 0 ]]; then
-    staged="$(mktemp "$destination.install.XXXXXX")"
-    ACTIVE_STAGED_FILE="$staged"
-    if ! install -m 0755 "$CLI_CANDIDATE" "$staged"; then
-      rm -f "$staged"
-      ACTIVE_STAGED_FILE=""
+    ACTIVE_STAGED_FILE="$(mktemp "$destination.install.XXXXXX")"
+    if ! install -m 0755 "$CLI_CANDIDATE" "$ACTIVE_STAGED_FILE"; then
+      abort_staged_file
       die 'Could not stage the oore executable.'
     fi
-    if ! mv -f "$staged" "$destination"; then
-      rm -f "$staged"
-      ACTIVE_STAGED_FILE=""
-      die 'Could not publish the oore executable.'
-    fi
-    ACTIVE_STAGED_FILE=""
+    commit_staged_file "$destination" 'Could not publish the oore executable.'
   fi
   write_metadata
 }
 
 verify_published_install() {
-  local destination="$OORE_INSTALL_ROOT/bin/oore"
+  local destination="$OORE_INSTALL_ROOT/bin/oore" entry="" file="" expected="" label=""
   [[ -f "$destination" && ! -L "$destination" && -x "$destination" ]] \
     || die 'The installed oore executable failed verification.'
   "$destination" --help >/dev/null 2>&1 \
@@ -998,18 +930,17 @@ verify_published_install() {
   else
     GUIDED_INSTALL_SUPPORTED=0
   fi
-  [[ "$(<"$OORE_INSTALL_ROOT/VERSION")" == "$RELEASE_VERSION" ]] \
-    || die 'The installed VERSION metadata failed verification.'
-  [[ "$(<"$OORE_INSTALL_ROOT/CHANNEL")" == "$RESOLVED_CHANNEL" ]] \
-    || die 'The installed CHANNEL metadata failed verification.'
-  [[ "$(<"$OORE_INSTALL_ROOT/GITHUB_REPO")" == "$OORE_GITHUB_REPO" ]] \
-    || die 'The installed repository metadata failed verification.'
-  [[ "$(<"$OORE_INSTALL_ROOT/BOOTSTRAP_ARCHIVE")" == "$ARCHIVE_NAME" ]] \
-    || die 'The installed archive metadata failed verification.'
-  [[ "$(<"$OORE_INSTALL_ROOT/BOOTSTRAP_SHA256")" == "$ARCHIVE_SHA256" ]] \
-    || die 'The installed SHA-256 metadata failed verification.'
-  [[ "$(<"$OORE_INSTALL_ROOT/BOOTSTRAP_MANIFEST_SHA256")" == "$MANIFEST_SHA256" ]] \
-    || die 'The installed release manifest metadata failed verification.'
+  for entry in \
+    "VERSION|$RELEASE_VERSION|VERSION" \
+    "CHANNEL|$RESOLVED_CHANNEL|CHANNEL" \
+    "GITHUB_REPO|$OORE_GITHUB_REPO|repository" \
+    "BOOTSTRAP_ARCHIVE|$ARCHIVE_NAME|archive" \
+    "BOOTSTRAP_SHA256|$ARCHIVE_SHA256|SHA-256" \
+    "BOOTSTRAP_MANIFEST_SHA256|$MANIFEST_SHA256|release manifest"; do
+    IFS='|' read -r file expected label <<< "$entry"
+    [[ "$(<"$OORE_INSTALL_ROOT/$file")" == "$expected" ]] \
+      || die "The installed $label metadata failed verification."
+  done
   if [[ -n "$SHELL_PATH_FILE" ]]; then
     [[ -f "$OORE_INSTALL_ROOT/SHELL_PATH_FILE" \
       && ! -L "$OORE_INSTALL_ROOT/SHELL_PATH_FILE" \
@@ -1103,10 +1034,7 @@ should_modify_path() {
 }
 
 preflight_path() {
-  local escaped_bin=""
-  local block_status=0
-  local path_required=0
-  local shell_parent=""
+  local escaped_bin="" block_status=0 path_required=0 shell_parent=""
 
   detect_shell_rc
   if [[ "$OORE_MODIFY_PATH" != auto ]] && normalize_bool "$OORE_MODIFY_PATH"; then
@@ -1154,10 +1082,7 @@ preflight_path() {
 
   should_modify_path || return 0
   shell_parent="$(dirname "$SHELL_RC")"
-  [[ -d "$shell_parent" && -O "$shell_parent" && -w "$shell_parent" ]] \
-    || die "The shell configuration directory must be owned and writable by the current user: $shell_parent"
-  directory_permissions_are_safe "$shell_parent" \
-    || die "The shell configuration directory is writable by another user: $shell_parent"
+  require_owned_safe_dir "$shell_parent" 'The shell configuration directory'
   if [[ -f "$SHELL_RC" ]]; then
     [[ -w "$SHELL_RC" ]] || die "The shell configuration is not writable: $SHELL_RC"
     directory_permissions_are_safe "$SHELL_RC" \
@@ -1168,54 +1093,42 @@ preflight_path() {
 }
 
 configure_path() {
-  local staged=""
   [[ "$PATH_ACTION" == "append" ]] || return 0
   mkdir -p "$(dirname "$SHELL_RC")"
-  staged="$(mktemp "$SHELL_RC.oore-path.XXXXXX")"
-  ACTIVE_STAGED_FILE="$staged"
+  ACTIVE_STAGED_FILE="$(mktemp "$SHELL_RC.oore-path.XXXXXX")"
   if [[ -f "$SHELL_RC" ]]; then
-    cp -p "$SHELL_RC" "$staged"
+    cp -p "$SHELL_RC" "$ACTIVE_STAGED_FILE"
   else
-    chmod 0600 "$staged"
+    chmod 0600 "$ACTIVE_STAGED_FILE"
   fi
   printf '\n%s\n%s\n%s\n' \
-    "$PATH_BLOCK_START" "$PATH_EXPORT_LINE" "$PATH_BLOCK_END" >> "$staged"
+    "$PATH_BLOCK_START" "$PATH_EXPORT_LINE" "$PATH_BLOCK_END" >> "$ACTIVE_STAGED_FILE"
   PATH_RC_MUTATION_STARTED=1
-  mv -f "$staged" "$SHELL_RC"
-  ACTIVE_STAGED_FILE=""
+  commit_staged_file "$SHELL_RC"
   PATH_UPDATED=1
   printf 'Updated %s\n' "$SHELL_RC"
 }
 
 print_next_step() {
+  local subcommand=install
   printf '\nOore CLI %s is ready.\n' "$RELEASE_VERSION"
   if [[ "$RELEASE_OS" == linux ]]; then
     # Linux has no device roles to set up: this is the cli-only profile.
     printf 'On Linux, Oore installs the CLI only. The control plane, runners and web node need macOS.\n'
-    if [[ ":$PATH:" != *":$OORE_INSTALL_ROOT/bin:"* ]]; then
-      if [[ "$PATH_UPDATED" -eq 1 && -n "$SHELL_RC" ]]; then
-        printf 'Next: source %s && oore login\n' "$(shell_quote "$SHELL_RC")"
-      else
-        printf 'Next: %s login\n' "$(shell_quote "$OORE_INSTALL_ROOT/bin/oore")"
-      fi
-    else
-      printf 'Next: oore login\n'
-    fi
-    return 0
-  fi
-  if [[ "$GUIDED_INSTALL_SUPPORTED" -eq 0 ]]; then
+    subcommand=login
+  elif [[ "$GUIDED_INSTALL_SUPPORTED" -eq 0 ]]; then
     printf 'This release predates guided device setup.\n'
     printf 'Oore v0.1.42 or newer is required for that flow.\n'
     return 0
   fi
   if [[ ":$PATH:" != *":$OORE_INSTALL_ROOT/bin:"* ]]; then
     if [[ "$PATH_UPDATED" -eq 1 && -n "$SHELL_RC" ]]; then
-      printf 'Next: source %s && oore install\n' "$(shell_quote "$SHELL_RC")"
+      printf 'Next: source %s && oore %s\n' "$(shell_quote "$SHELL_RC")" "$subcommand"
     else
-      printf 'Next: %s install\n' "$(shell_quote "$OORE_INSTALL_ROOT/bin/oore")"
+      printf 'Next: %s %s\n' "$(shell_quote "$OORE_INSTALL_ROOT/bin/oore")" "$subcommand"
     fi
   else
-    printf 'Next: oore install\n'
+    printf 'Next: oore %s\n' "$subcommand"
   fi
 }
 

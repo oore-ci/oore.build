@@ -7,8 +7,8 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, BuildTestFailure, BuildTestResultsResponse, BuildTestStepResult, BuildTestSummary,
-    OkResponse, RunnerTestReport, TestRunOutcome,
+    BuildTestFailure, BuildTestResultsResponse, BuildTestStepResult, BuildTestSummary, OkResponse,
+    RunnerTestReport, TestRunOutcome,
 };
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 
@@ -18,7 +18,7 @@ use crate::logs::require_build_log_read;
 use crate::runners::RunnerAuth;
 use crate::util::{api_err, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 /// Failed tests kept per build. Totals still count every failure.
 const MAX_FAILURES_PER_BUILD: i64 = 500;

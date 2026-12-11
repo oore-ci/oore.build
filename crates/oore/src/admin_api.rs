@@ -160,10 +160,7 @@ pub(crate) fn decode<T: serde::de::DeserializeOwned>(
     serde_json::from_value(value.clone()).with_context(|| format!("unexpected {what} response"))
 }
 
-pub(crate) fn print_json(value: &Value) -> anyhow::Result<()> {
-    println!("{}", serde_json::to_string_pretty(value)?);
-    Ok(())
-}
+pub(crate) use crate::cli_contract::print_json;
 
 /// `2026-11-16 20:44 UTC`, or `-` for none.
 pub(crate) fn format_time(unix: Option<i64>) -> String {
@@ -174,36 +171,7 @@ pub(crate) fn format_time(unix: Option<i64>) -> String {
 
 /// Prints rows as aligned columns under a header.
 pub(crate) fn print_table(header: &[&str], rows: &[Vec<String>]) {
-    let mut widths = header.iter().map(|cell| cell.len()).collect::<Vec<_>>();
-    for row in rows {
-        for (index, cell) in row.iter().enumerate() {
-            if let Some(width) = widths.get_mut(index) {
-                *width = (*width).max(cell.chars().count());
-            }
-        }
-    }
-    let line = |cells: Vec<String>| {
-        let last = cells.len().saturating_sub(1);
-        cells
-            .into_iter()
-            .enumerate()
-            .map(|(index, cell)| {
-                if index == last {
-                    cell
-                } else {
-                    format!("{cell:<width$}", width = widths[index])
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("  ")
-    };
-    println!(
-        "{}",
-        line(header.iter().map(|cell| cell.to_string()).collect())
-    );
-    for row in rows {
-        println!("{}", line(row.clone()));
-    }
+    print!("{}", crate::project_commands::render_table(header, rows));
 }
 
 /// Where a secret value comes from. Never from a command-line argument, so

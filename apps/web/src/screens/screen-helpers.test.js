@@ -98,6 +98,44 @@ test('useSheetDraft resets mutations on open, accumulates synchronous fields, an
   }
 })
 
+test('useSheetDraft.submit closes and runs after on success, and stays open on failure', async () => {
+  const { sheet, dispose } = createRoot((end) => {
+    const sheet = useSheetDraft()
+    return { sheet, dispose: end }
+  })
+
+  try {
+    sheet.open({ name: 'Alpha' })
+    flush()
+    let received
+    const failed = await sheet.submit(
+      async () => {
+        throw new Error('refused')
+      },
+      (result) => {
+        received = result
+      },
+    )
+    flush()
+    assert.equal(failed, false)
+    assert.equal(sheet.isOpen(), true)
+    assert.equal(received, undefined)
+
+    const saved = await sheet.submit(
+      async () => 'done',
+      (result) => {
+        received = result
+      },
+    )
+    flush()
+    assert.equal(saved, true)
+    assert.equal(sheet.isOpen(), false)
+    assert.equal(received, 'done')
+  } finally {
+    dispose()
+  }
+})
+
 test('usePagedList increments and resets when resetKey changes', () => {
   const { setFilter, paged, dispose } = createRoot((end) => {
     const [filter, setFilter] = createSignal('all')

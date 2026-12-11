@@ -17,7 +17,7 @@ import { useNavigate, useParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
 import { createMemo, createSignal, For, lazy, Show } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped, spared } from '../data/cache'
+import { optional, scoped } from '../data/cache'
 import { client } from '../data/client'
 import { links } from '../data/links'
 import { buildsIn, can } from '../data/permissions'
@@ -149,13 +149,10 @@ function PipelinePage(props: {
   const save = async () => {
     const now = sheet.draft()
     if (!now) return
-    try {
-      await actions.update.mutate(changes(pipeline(), now))
-      sheet.close()
-      overlays.notify('Saved')
-    } catch {
-      // The sheet stays open and says so.
-    }
+    await sheet.submit(
+      () => actions.update.mutate(changes(pipeline(), now)),
+      () => overlays.notify('Saved'),
+    )
   }
   const remove = () => {
     const name = pipeline().name
@@ -314,23 +311,19 @@ function Loaded(props: { projectId: string; pipelineId: string }) {
     ),
   )
   const listed = useQuery(() =>
-    spared(
-      scoped(
-        listPipelineWorkflowsOptions({
-          client: client(),
-          path: { pipeline_id: props.pipelineId },
-        }),
-      ),
+    optional(
+      listPipelineWorkflowsOptions({
+        client: client(),
+        path: { pipeline_id: props.pipelineId },
+      }),
     ),
   )
   const recent = useQuery(() =>
-    spared(
-      scoped(
-        listBuildsOptions({
-          client: client(),
-          query: { pipeline_id: props.pipelineId, limit: RECENT },
-        }),
-      ),
+    optional(
+      listBuildsOptions({
+        client: client(),
+        query: { pipeline_id: props.pipelineId, limit: RECENT },
+      }),
     ),
   )
   return (

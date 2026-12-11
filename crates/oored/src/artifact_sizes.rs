@@ -6,9 +6,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use oore_contract::{
-    ApiError, ArtifactSizeComparison, BuildSizeBaseline, BuildSizeReport, SizeBudget,
-};
+use oore_contract::{ArtifactSizeComparison, BuildSizeBaseline, BuildSizeReport, SizeBudget};
 use sqlx::{Row, SqlitePool};
 use tracing::{error, warn};
 
@@ -17,7 +15,7 @@ use crate::artifacts::require_project_artifact_read;
 use crate::extractors::AuthUser;
 use crate::util::{api_err, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 /// Remember an artifact's size once its upload is finished. Best effort: a
 /// missing size only leaves a gap in the comparison.

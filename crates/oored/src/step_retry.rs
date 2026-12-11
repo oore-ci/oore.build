@@ -24,9 +24,7 @@ use tracing::info;
 
 use crate::AppState;
 use crate::extractors::AuthUser;
-use crate::project_rbac::{
-    ProjectPermission, require_project_permission, resolve_effective_project_role,
-};
+use crate::project_rbac::ProjectPermission;
 use crate::runners::{RunnerAuth, require_active_job_signing_grant};
 use crate::util::{api_err, now_unix};
 
@@ -343,15 +341,13 @@ pub async fn retry_build_step(
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
     let build = crate::builds::row_to_build(&row);
 
-    let effective = resolve_effective_project_role(
+    crate::project_rbac::require_project_access(
         pool,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         &build.project_id,
-        &auth.0.auth_source,
+        ProjectPermission::TriggerBuild,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::TriggerBuild)?;
 
     if !is_terminal(&build.status) {
         return Err(api_err(

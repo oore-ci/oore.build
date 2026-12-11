@@ -29,23 +29,16 @@ export function Secrets(props: {
   const save = async () => {
     const draft = sheet.draft()
     if (!draft) return
-    try {
-      if (draft.editing) {
-        await actions.replace.mutate({
-          name: draft.editing,
-          value: draft.value,
-        })
-      } else {
-        await actions.add.mutate({
-          name: draft.name.trim(),
-          value: draft.value,
-        })
-      }
-      sheet.close()
-      overlays.notify('Saved')
-    } catch {
-      // The sheet stays open and says so.
-    }
+    await sheet.submit(
+      () =>
+        draft.editing
+          ? actions.replace.mutate({ name: draft.editing, value: draft.value })
+          : actions.add.mutate({
+              name: draft.name.trim(),
+              value: draft.value,
+            }),
+      () => overlays.notify('Saved'),
+    )
   }
   const remove = (secret: string) =>
     runner.confirmAndRun(

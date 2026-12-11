@@ -30,7 +30,7 @@ use crate::session::{AuthSource, SessionInfo};
 use crate::token::{generate_token, hash_token};
 use crate::util::{api_err, log_api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 /// Maximum number of log lines stored per build.
 const MAX_LOG_LINES_PER_BUILD: i64 = 10_000;
@@ -586,14 +586,7 @@ pub async fn append_build_logs(
     let now = now_unix();
     let appended = store_log_chunks(&pool, &job_id, &req.chunks, now)
         .await
-        .map_err(|e| {
-            error!(error = %e, build_id = %job_id, "failed to store build log chunks");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to insert log chunk",
-            )
-        })?;
+        .map_err(crate::util::map_store_error("Failed to insert log chunk"))?;
 
     info!(
         build_id = %job_id,

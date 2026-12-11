@@ -1,10 +1,33 @@
 import { demoApi } from './api'
-import { HttpResponse, delay } from 'msw'
+import { HttpResponse } from 'msw'
 import * as z from 'zod'
 import { getDemoPersonaFromRequest } from '../personas'
 import { requireDemoInstancePermission } from '../authorization'
 import { demoState } from '../state'
-import { demoError, demoNotFound, issueDemoToken, paginate } from './helpers'
+import {
+  demoDelay,
+  demoError,
+  demoNotFound,
+  issueDemoToken,
+  paginate,
+  parseBody,
+} from './helpers'
+
+const createApiTokenSchema = z.object({
+  name: z.string(),
+  role: z.enum(['owner', 'admin', 'developer', 'qa_viewer']),
+  expires_at: z.number().optional(),
+  abilities: z
+    .array(
+      z.enum(['read', 'build', 'release_operate', 'release_manage', 'manage']),
+    )
+    .optional(),
+  project_ids: z.array(z.string()).optional(),
+  service_account_id: z.string().optional(),
+  approval_abilities: z
+    .array(z.enum(['build', 'release_operate', 'release_manage', 'manage']))
+    .optional(),
+})
 
 function tokenStatus(token: (typeof demoState.apiTokens)[number]) {
   if (token.is_revoked) return 'revoked'
@@ -14,7 +37,7 @@ function tokenStatus(token: (typeof demoState.apiTokens)[number]) {
 
 export const apiTokenHandlers = [
   demoApi.listApiTokens(async ({ request }) => {
-    await delay(150)
+    await demoDelay(150)
     const persona = getDemoPersonaFromRequest(request)
     if (persona.role === 'qa_viewer') {
       return demoError(
@@ -68,35 +91,11 @@ export const apiTokenHandlers = [
   }),
 
   demoApi.createApiToken(async ({ request }) => {
-    await delay(200)
+    await demoDelay(200)
     const forbidden = requireDemoInstancePermission(request, 'api_tokens:write')
     if (forbidden) return forbidden
     const persona = getDemoPersonaFromRequest(request)
-    const body = z
-      .object({
-        name: z.string(),
-        role: z.enum(['owner', 'admin', 'developer', 'qa_viewer']),
-        expires_at: z.number().optional(),
-        abilities: z
-          .array(
-            z.enum([
-              'read',
-              'build',
-              'release_operate',
-              'release_manage',
-              'manage',
-            ]),
-          )
-          .optional(),
-        project_ids: z.array(z.string()).optional(),
-        service_account_id: z.string().optional(),
-        approval_abilities: z
-          .array(
-            z.enum(['build', 'release_operate', 'release_manage', 'manage']),
-          )
-          .optional(),
-      })
-      .parse(await request.json())
+    const body = await parseBody(request, createApiTokenSchema)
     const serviceAccount = body.service_account_id
       ? demoState.users.find(
           (user) =>
@@ -149,7 +148,7 @@ export const apiTokenHandlers = [
   }),
 
   demoApi.revokeApiToken(async ({ params, request }) => {
-    await delay(150)
+    await demoDelay(150)
     const forbidden = requireDemoInstancePermission(
       request,
       'api_tokens:delete',

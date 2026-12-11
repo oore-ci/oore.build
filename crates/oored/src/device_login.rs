@@ -773,12 +773,16 @@ mod tests {
     use sqlx::SqlitePool;
 
     struct Daemon {
-        base: String,
+        inner: crate::store::test_db::TestDaemon,
         admin: String,
         developer: String,
-        pool: SqlitePool,
-        client: reqwest::Client,
-        _dir: tempfile::TempDir,
+    }
+
+    impl std::ops::Deref for Daemon {
+        type Target = crate::store::test_db::TestDaemon;
+        fn deref(&self) -> &Self::Target {
+            &self.inner
+        }
     }
 
     impl Daemon {
@@ -789,20 +793,7 @@ mod tests {
             path: &str,
             body: Option<Value>,
         ) -> (u16, Value) {
-            let url = format!("{}{path}", self.base);
-            let mut request = match method {
-                "GET" => self.client.get(url),
-                _ => self.client.post(url),
-            };
-            if let Some(token) = token {
-                request = request.bearer_auth(token);
-            }
-            if let Some(body) = body {
-                request = request.json(&body);
-            }
-            let response = request.send().await.unwrap();
-            let status = response.status().as_u16();
-            (status, response.json().await.unwrap_or(Value::Null))
+            self.inner.request(method, token, path, body).await
         }
 
         async fn start(&self) -> Value {
@@ -838,34 +829,23 @@ mod tests {
     }
 
     async fn daemon() -> Daemon {
-        let dir = tempfile::tempdir().unwrap();
-        let store = crate::store::SetupStore::connect(dir.path().join("data/oore.db"))
-            .await
-            .unwrap();
-        let mut setup = store.init_if_missing().await.unwrap();
-        setup.setup_state = SetupState::Ready;
-        store.save(&setup).await.unwrap();
-        let pool = store.pool().clone();
-        for statement in [
-            "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
-             VALUES ('adm', 'admin@example.com', 'adm', 'admin', 0, 0), \
-                    ('dev', 'dev@example.com', 'dev', 'developer', 0, 0)",
-            "INSERT INTO projects (id, name, created_by, created_at, updated_at) \
-             VALUES ('p1', 'Kite', 'adm', 0, 0), ('p2', 'Coin', 'adm', 0, 0)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
-        let sessions = crate::session::SessionStore::new(pool.clone());
-        let admin = sessions.create_session("adm", 3600).await.unwrap();
-        let developer = sessions.create_session("dev", 3600).await.unwrap();
-        let base = crate::store::test_db::spawn_router(store, vec![7u8; 32]).await;
+        let inner = crate::store::test_db::TestDaemon::start_with_setup(
+            &[
+                "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
+                 VALUES ('adm', 'admin@example.com', 'adm', 'admin', 0, 0), \
+                        ('dev', 'dev@example.com', 'dev', 'developer', 0, 0)",
+                "INSERT INTO projects (id, name, created_by, created_at, updated_at) \
+                 VALUES ('p1', 'Kite', 'adm', 0, 0), ('p2', 'Coin', 'adm', 0, 0)",
+            ],
+            Some(Some(SetupState::Ready)),
+        )
+        .await;
+        let admin = inner.session("adm").await;
+        let developer = inner.session("dev").await;
         Daemon {
-            base,
+            inner,
             admin,
             developer,
-            pool,
-            client: reqwest::Client::new(),
-            _dir: dir,
         }
     }
 

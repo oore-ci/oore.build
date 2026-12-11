@@ -1,5 +1,5 @@
 import { demoApi } from './api'
-import { HttpResponse, delay } from 'msw'
+import { HttpResponse } from 'msw'
 import * as z from 'zod'
 import { ago } from '../seed'
 import { getDemoPersonaFromRequest, getDemoProjectRole } from '../personas'
@@ -11,13 +11,24 @@ import { demoRepositoryConfigFiles } from '../repository-config-files'
 import { demoState } from '../state'
 import { demoAppStorePublishEnabled, demoPipelineIosSigning } from './pipelines'
 import { demoPlayPublishEnabled } from './secrets'
-import { deleteBuildsFor, findRepository } from './helpers'
+import {
+  deleteBuildsFor,
+  demoDelay,
+  demoError,
+  demoNotFound,
+  findRepository,
+  paginate,
+  parseBody,
+  requireProjectRead,
+} from './helpers'
 import { parseDemoJsonObject } from '../request'
 import type {
   AddProjectMemberRequest,
   BuildPlatform,
   CreateProjectRequest,
+  ProjectRole,
   UpdateProjectMemberRequest,
+  User,
 } from '@oore/client/models'
 import type { DemoProject } from '../state'
 
@@ -108,13 +119,31 @@ function decorateProject<T extends DemoProject>(project: T, userId: string) {
   }
 }
 
-function hasProjectMembership(projectId: string, userId: string): boolean {
-  return !!demoState.projectRoles[projectId]?.[userId]
+function projectMember(
+  projectId: string,
+  user: User,
+  role: ProjectRole,
+  suffix: string | number = user.id,
+  createdAt = user.created_at,
+  updatedAt = user.updated_at,
+) {
+  return {
+    id: `pm-demo-${projectId}-${suffix}`,
+    project_id: projectId,
+    user_id: user.id,
+    role,
+    user_email: user.email,
+    user_role: user.role,
+    user_display_name: user.display_name,
+    user_avatar_url: user.avatar_url,
+    created_at: createdAt,
+    updated_at: updatedAt,
+  }
 }
 
 export const projectHandlers = [
   demoApi.listProjects(async ({ request }) => {
-    await delay(150)
+    await demoDelay(150)
     const url = new URL(request.url)
     const persona = getDemoPersonaFromRequest(request)
     let projects = demoState.projects.flatMap((project) => {
@@ -160,45 +189,24 @@ export const projectHandlers = [
           left.id.localeCompare(right.id)
         )
       }
-      const leftValue =
+      const compared =
         sort === 'name'
-          ? left.name.toLowerCase()
-          : sort === 'updated_at'
-            ? left.updated_at
-            : left.created_at
-      const rightValue =
-        sort === 'name'
-          ? right.name.toLowerCase()
-          : sort === 'updated_at'
-            ? right.updated_at
-            : right.created_at
-      const leftString = z.string().safeParse(leftValue)
-      const compared = leftString.success
-        ? leftString.data.localeCompare(String(rightValue))
-        : Number(leftValue) - Number(rightValue)
+          ? left.name.toLowerCase().localeCompare(right.name.toLowerCase())
+          : (sort === 'updated_at' ? left.updated_at : left.created_at) -
+            (sort === 'updated_at' ? right.updated_at : right.created_at)
       return (compared || left.id.localeCompare(right.id)) * direction
     })
 
-    const total = projects.length
-    const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200)
-    const offset = Number(url.searchParams.get('offset')) || 0
-    return HttpResponse.json({
-      projects: projects.slice(offset, offset + limit),
-      total,
-    })
+    const page = paginate(projects, url.searchParams)
+    return HttpResponse.json({ projects: page.items, total: page.total })
   }),
 
   demoApi.getProject(async ({ params, request }) => {
-    await delay(150)
+    await demoDelay(150)
     const persona = getDemoPersonaFromRequest(request)
     const role = getDemoProjectRole(persona, String(params.project_id))
     const project = demoState.projects.find((p) => p.id === params.project_id)
-    if (!project || !role) {
-      return HttpResponse.json(
-        { error: 'Project not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    if (!project || !role) return demoNotFound('Project')
     return HttpResponse.json({
       project: {
         ...decorateProject(project, persona.userId),
@@ -216,14 +224,9 @@ export const projectHandlers = [
   }),
 
   demoApi.detectProjectApp(async ({ params }) => {
-    await delay(400)
+    await demoDelay(400)
     const project = demoState.projects.find((p) => p.id === params.project_id)
-    if (!project) {
-      return HttpResponse.json(
-        { error: 'Project not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    if (!project) return demoNotFound('Project')
     return HttpResponse.json({
       reference: project.default_branch ?? 'main',
       flutter: true,
@@ -236,7 +239,7 @@ export const projectHandlers = [
   }),
 
   demoApi.createSampleProject(async ({ request }) => {
-    await delay(1200)
+    await demoDelay(1200)
     const forbidden = requireDemoInstancePermission(request, 'projects:write')
     if (forbidden) return forbidden
     const persona = getDemoPersonaFromRequest(request)
@@ -261,39 +264,23 @@ export const projectHandlers = [
   }),
 
   demoApi.listProjectMembers(async ({ params, request }) => {
-    await delay(120)
+    await demoDelay(120)
     const projectId = String(params.project_id)
-    const persona = getDemoPersonaFromRequest(request)
-    if (!getDemoProjectRole(persona, projectId)) {
-      return HttpResponse.json(
-        { error: 'Project not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    const denied = requireProjectRead(request, projectId)
+    if (denied) return denied
     const memberRoles = Object.entries(demoState.projectRoles[projectId] ?? {})
     return HttpResponse.json({
       members: memberRoles.map(([userId, role], index) => {
         const user = demoState.users.find(
           (candidate) => candidate.id === userId,
         )!
-        return {
-          id: `pm-demo-${projectId}-${index}`,
-          project_id: projectId,
-          user_id: userId,
-          role,
-          user_email: user.email,
-          user_role: user.role,
-          user_display_name: user.display_name,
-          user_avatar_url: user.avatar_url,
-          created_at: user.created_at,
-          updated_at: user.updated_at,
-        }
+        return projectMember(projectId, user, role, index)
       }),
     })
   }),
 
   demoApi.listProjectMemberCandidates(async ({ params, request }) => {
-    await delay(120)
+    await demoDelay(120)
     const projectId = String(params.project_id)
     const forbidden = requireDemoProjectPermission(
       request,
@@ -305,7 +292,7 @@ export const projectHandlers = [
       candidates: demoState.users.flatMap((user) =>
         (user.role === 'developer' || user.role === 'qa_viewer') &&
         (user.status === 'active' || user.status === 'invited') &&
-        !hasProjectMembership(projectId, user.id)
+        !demoState.projectRoles[projectId]?.[user.id]
           ? [
               {
                 id: user.id,
@@ -321,7 +308,7 @@ export const projectHandlers = [
   }),
 
   demoApi.addProjectMember(async ({ params, request }) => {
-    await delay(200)
+    await demoDelay(200)
     const projectId = String(params.project_id)
     const forbidden = requireDemoProjectPermission(
       request,
@@ -329,67 +316,46 @@ export const projectHandlers = [
       'members:write',
     )
     if (forbidden) return forbidden
-    const body = projectMemberRequestSchema.parse(await request.json())
+    const body = await parseBody(request, projectMemberRequestSchema)
     const user = demoState.users.find(
       (candidate) => candidate.id === body.user_id,
     )
-    if (!user) {
-      return HttpResponse.json(
-        { error: 'User not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    if (!user) return demoNotFound('User')
     if (user.role === 'qa_viewer' && body.role !== 'viewer') {
-      return HttpResponse.json(
-        {
-          error: 'QA users can only be project viewers.',
-          code: 'invalid_input',
-        },
-        { status: 400 },
-      )
+      return demoError('QA users can only be project viewers.', 'invalid_input')
     }
     if (user.role === 'owner' || user.role === 'admin') {
-      return HttpResponse.json(
-        {
-          error:
-            'Owner and admin users already have full access to all projects',
-          code: 'invalid_user',
-        },
-        { status: 400 },
+      return demoError(
+        'Owner and admin users already have full access to all projects',
+        'invalid_user',
       )
     }
     if (demoState.projectRoles[projectId]?.[user.id]) {
-      return HttpResponse.json(
-        {
-          error: 'User is already a member of this project',
-          code: 'already_member',
-        },
-        { status: 409 },
+      return demoError(
+        'User is already a member of this project',
+        'already_member',
+        409,
       )
     }
     demoState.projectRoles[projectId] ??= {}
     demoState.projectRoles[projectId][user.id] = body.role
     return HttpResponse.json(
       {
-        member: {
-          id: `pm-demo-${projectId}-${user.id}`,
-          project_id: projectId,
-          user_id: user.id,
-          role: body.role,
-          user_email: user.email,
-          user_role: user.role,
-          user_display_name: user.display_name,
-          user_avatar_url: user.avatar_url,
-          created_at: ago(0),
-          updated_at: ago(0),
-        },
+        member: projectMember(
+          projectId,
+          user,
+          body.role,
+          user.id,
+          ago(0),
+          ago(0),
+        ),
       },
       { status: 201 },
     )
   }),
 
   demoApi.updateProjectMember(async ({ params, request }) => {
-    await delay(180)
+    await demoDelay(180)
     const projectId = String(params.project_id)
     const userId = String(params.user_id)
     const forbidden = requireDemoProjectPermission(
@@ -398,43 +364,28 @@ export const projectHandlers = [
       'members:write',
     )
     if (forbidden) return forbidden
-    const body = projectRoleRequestSchema.parse(await request.json())
+    const body = await parseBody(request, projectRoleRequestSchema)
     const user = demoState.users.find((candidate) => candidate.id === userId)
-    if (!user) {
-      return HttpResponse.json(
-        { error: 'User not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    if (!user) return demoNotFound('User')
     if (user.role === 'qa_viewer' && body.role !== 'viewer') {
-      return HttpResponse.json(
-        {
-          error: 'QA users can only be project viewers.',
-          code: 'invalid_input',
-        },
-        { status: 400 },
-      )
+      return demoError('QA users can only be project viewers.', 'invalid_input')
     }
     demoState.projectRoles[projectId] ??= {}
     demoState.projectRoles[projectId][userId] = body.role
     return HttpResponse.json({
-      member: {
-        id: `pm-demo-${projectId}-${user.id}`,
-        project_id: projectId,
-        user_id: user.id,
-        role: body.role,
-        user_email: user.email,
-        user_role: user.role,
-        user_display_name: user.display_name,
-        user_avatar_url: user.avatar_url,
-        created_at: user.created_at,
-        updated_at: ago(0),
-      },
+      member: projectMember(
+        projectId,
+        user,
+        body.role,
+        user.id,
+        user.created_at,
+        ago(0),
+      ),
     })
   }),
 
   demoApi.removeProjectMember(async ({ params, request }) => {
-    await delay(180)
+    await demoDelay(180)
     const projectId = String(params.project_id)
     const userId = String(params.user_id)
     const forbidden = requireDemoProjectPermission(
@@ -448,39 +399,29 @@ export const projectHandlers = [
   }),
 
   demoApi.createProject(async ({ request }) => {
-    await delay(300)
+    await demoDelay(300)
     const forbidden = requireDemoInstancePermission(request, 'projects:write')
     if (forbidden) return forbidden
     const persona = getDemoPersonaFromRequest(request)
-    const body = createProjectRequestSchema.parse(await request.json())
+    const body = await parseBody(request, createProjectRequestSchema)
     const repository = body.repository_id
       ? findRepository(body.repository_id)
       : undefined
-    if (body.repository_id && !repository) {
-      return HttpResponse.json(
-        { error: 'Repository not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    if (body.repository_id && !repository) return demoNotFound('Repository')
     // A folder on the Mac, as a Local Only Oore adds an app.
     const path = body.local_repository_path?.trim()
     if (path !== undefined) {
       if (demoState.setupStatus.runtime_mode !== 'local') {
-        return HttpResponse.json(
-          {
-            error: 'Local repositories are only available in local mode',
-            code: 'mode_restricted',
-          },
-          { status: 403 },
+        return demoError(
+          'Local repositories are only available in local mode',
+          'mode_restricted',
+          403,
         )
       }
       if (!path.startsWith('/')) {
-        return HttpResponse.json(
-          {
-            error: 'local_repository_path must be an absolute path',
-            code: 'invalid_input',
-          },
-          { status: 400 },
+        return demoError(
+          'local_repository_path must be an absolute path',
+          'invalid_input',
         )
       }
     }
@@ -510,7 +451,7 @@ export const projectHandlers = [
   }),
 
   demoApi.updateProject(async ({ params, request }) => {
-    await delay(200)
+    await demoDelay(200)
     const forbidden = requireDemoProjectPermission(
       request,
       String(params.project_id),
@@ -526,22 +467,12 @@ export const projectHandlers = [
       if (sourceForbidden) return sourceForbidden
     }
     const project = demoState.projects.find((p) => p.id === params.project_id)
-    if (!project) {
-      return HttpResponse.json(
-        { error: 'Project not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    if (!project) return demoNotFound('Project')
     const repositoryId = z.string().safeParse(body.repository_id)
     const repository = repositoryId.success
       ? findRepository(repositoryId.data)
       : undefined
-    if (repositoryId.success && !repository) {
-      return HttpResponse.json(
-        { error: 'Repository not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    if (repositoryId.success && !repository) return demoNotFound('Repository')
     Object.assign(project, body, { updated_at: ago(0) })
     if (repository) {
       project.repository_full_name = repository.full_name
@@ -551,7 +482,7 @@ export const projectHandlers = [
   }),
 
   demoApi.deleteProject(async ({ params, request }) => {
-    await delay(200)
+    await demoDelay(200)
     const forbidden = requireDemoProjectPermission(
       request,
       String(params.project_id),

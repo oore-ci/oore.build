@@ -21,15 +21,13 @@ use tracing::{info, warn};
 
 use crate::AppState;
 use crate::extractors::AuthUser;
-use crate::project_rbac::{
-    ProjectPermission, require_project_permission, resolve_effective_project_role,
-};
+use crate::project_rbac::ProjectPermission;
 use crate::repository_workflows::{
     config_path_candidates, discover_at, load_project_source, resolve_source_branch,
 };
 use crate::util::{api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 /// Refreshes are rare and short; one at a time keeps two of them from both
 /// adding a pipeline for the same new file.
@@ -756,15 +754,7 @@ async fn authorize(
     project_id: &str,
     permission: ProjectPermission,
 ) -> Result<(), (StatusCode, Json<ApiError>)> {
-    let effective = resolve_effective_project_role(
-        &state.db,
-        &auth.0.user_id,
-        &auth.0.role,
-        project_id,
-        &auth.0.auth_source,
-    )
-    .await?;
-    require_project_permission(&effective, permission)?;
+    crate::project_rbac::require_project_access(&state.db, &auth.0, project_id, permission).await?;
     let exists: bool = sqlx::query_scalar("SELECT COUNT(*) > 0 FROM projects WHERE id = ?1")
         .bind(project_id)
         .fetch_one(&state.db)

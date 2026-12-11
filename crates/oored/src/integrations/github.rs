@@ -19,11 +19,10 @@ use crate::AppState;
 use crate::crypto;
 use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
-use crate::store::write_audit_log;
 use crate::token::hash_token;
 use crate::util::{api_err, log_api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 /// Maximum age (seconds) for a GitHub OAuth state token.
 const STATE_MAX_AGE_SECS: i64 = 600; // 10 minutes
@@ -831,7 +830,7 @@ async fn exchange_and_store(
         "created_by": user_email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(user_id),
         "integration_created",
@@ -1812,14 +1811,7 @@ async fn sync_installation_repos_with_token(
         .bind(now)
         .execute(&mut *tx)
         .await
-        .map_err(|e| {
-            error!(error = %e, repo = %repo.full_name, "failed to upsert repo");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to store repository",
-            )
-        })?;
+        .map_err(crate::util::map_store_error("Failed to store repository"))?;
     }
 
     let synced_json = serde_json::json!(synced_repo_ids).to_string();

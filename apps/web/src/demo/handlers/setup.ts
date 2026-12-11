@@ -193,25 +193,6 @@ export const setupHandlers = [
     })
   }),
 
-  demoApi.setupTrustedProxyConfigure(async ({ request }) => {
-    await demoDelay(200)
-    const body = z
-      .object({
-        setup_owner_email: z.string().optional(),
-        shared_secret: z.string().optional(),
-      })
-      .parse(await request.json())
-    demoState.setupStatus.state = 'idp_configured'
-    demoState.trustedProxy.has_shared_secret = !!body.shared_secret
-    return HttpResponse.json({
-      state: 'idp_configured',
-      setup_owner_email: body.setup_owner_email,
-      has_shared_secret: !!body.shared_secret,
-      configured_at: nowEpoch(),
-      session_expires_at: 4102444800,
-    })
-  }),
-
   demoApi.setupOidcStart(async () => {
     await demoDelay(200)
     return HttpResponse.json({

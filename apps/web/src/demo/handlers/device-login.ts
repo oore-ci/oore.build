@@ -1,4 +1,4 @@
-import { HttpResponse, delay } from 'msw'
+import { HttpResponse } from 'msw'
 import * as z from 'zod'
 import type { UserRole } from '@oore/client/models'
 import { demoApi } from './api'
@@ -8,6 +8,7 @@ import { ago } from '../seed'
 import { demoState, type DemoDeviceLogin } from '../state'
 import {
   checkAbilityEscalation,
+  demoDelay,
   demoError,
   grantableAbilities,
   issueDemoToken,
@@ -59,7 +60,7 @@ const approveBody = z.object({
 
 export const deviceLoginHandlers = [
   demoApi.getDeviceLogin(async ({ params, request }) => {
-    await delay(150)
+    await demoDelay(150)
     const forbidden = requireDemoInstancePermission(request, 'api_tokens:write')
     if (forbidden) return forbidden
     const found = findRequest(String(params.user_code))
@@ -70,7 +71,7 @@ export const deviceLoginHandlers = [
   }),
 
   demoApi.approveDeviceLogin(async ({ params, request }) => {
-    await delay(250)
+    await demoDelay(250)
     const forbidden = requireDemoInstancePermission(request, 'api_tokens:write')
     if (forbidden) return forbidden
     const persona = getDemoPersonaFromRequest(request)
@@ -98,7 +99,7 @@ export const deviceLoginHandlers = [
   }),
 
   demoApi.denyDeviceLogin(async ({ params, request }) => {
-    await delay(200)
+    await demoDelay(200)
     const forbidden = requireDemoInstancePermission(request, 'api_tokens:write')
     if (forbidden) return forbidden
     const found = findRequest(String(params.user_code))

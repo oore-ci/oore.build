@@ -4,7 +4,7 @@ import { getDeviceLoginOptions } from '@oore/client/solid-query'
 import { useNavigate, useSearchParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
 import { createSignal, Show } from 'solid-js'
-import { scoped, spared } from '../data/cache'
+import { optional } from '../data/cache'
 import { client } from '../data/client'
 import { useDeviceDecision } from '../data/grant-actions'
 import { deviceCode, isDeviceCode, outcome } from '../data/grants'
@@ -69,13 +69,11 @@ function CodeEntry(props: { missing?: boolean }) {
 
 function Asked(props: { code: string }) {
   const request = useQuery(() =>
-    spared(
-      scoped(
-        getDeviceLoginOptions({
-          client: client(),
-          path: { user_code: props.code },
-        }),
-      ),
+    optional(
+      getDeviceLoginOptions({
+        client: client(),
+        path: { user_code: props.code },
+      }),
     ),
   )
   // Nothing while the daemon is asked; no request when it knows no such code.

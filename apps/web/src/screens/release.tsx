@@ -140,13 +140,10 @@ function ReleasePage(props: { detail: ReleaseDetailResponse }) {
     rolloutSheet.patch({ tried: true })
     const typed = rolloutSheet.draft()?.share
     if (typed === undefined || wrongShare()) return
-    try {
-      await send.mutate({ action: 'raise', fraction: typed / 100 })
-      rolloutSheet.close()
-      overlays.notify(ACTIONS.raise.done)
-    } catch {
-      // The sheet stays open and says so.
-    }
+    await rolloutSheet.submit(
+      () => send.mutate({ action: 'raise', fraction: typed / 100 }),
+      () => overlays.notify(ACTIONS.raise.done),
+    )
   }
 
   const can = () => offered(release())

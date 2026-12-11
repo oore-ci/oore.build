@@ -23,11 +23,10 @@ use crate::extractors::AuthUser;
 use crate::project_rbac::{
     ProjectPermission, require_project_permission, resolve_effective_project_role,
 };
-use crate::store::write_audit_log;
 use crate::token::{generate_token, hash_token};
 use crate::util::{api_err, log_api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 /// Default TTL for scoped download tokens: 24 hours.
 const DEFAULT_TTL_SECS: i64 = 86_400;
@@ -258,7 +257,7 @@ pub async fn create_scoped_token_handler(
         "expires_at": expires_at,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "scoped_download_token_created",
@@ -409,7 +408,7 @@ pub async fn revoke_scoped_token_handler(
         ))?;
 
     // Audit log
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "scoped_download_token_revoked",

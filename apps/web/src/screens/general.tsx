@@ -19,7 +19,7 @@ import {
 import { useQuery } from '@tanstack/solid-query'
 import { createMemo, For, Show } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped, spared } from '../data/cache'
+import { optional, scoped } from '../data/cache'
 import { client } from '../data/client'
 import {
   aiUse,
@@ -100,13 +100,10 @@ function GeneralPage(props: {
     const wrong = networkError(edit)
     netSheet.setMissing(wrong)
     if (wrong) return
-    try {
-      await actions.network.mutate(edit)
-      netSheet.close()
-      overlays.notify('Saved')
-    } catch {
-      // The sheet stays open and says so.
-    }
+    await netSheet.submit(
+      () => actions.network.mutate(edit),
+      () => overlays.notify('Saved'),
+    )
   }
   const saveSignIn = async () => {
     const edit = signInSheet.draft()
@@ -114,13 +111,10 @@ function GeneralPage(props: {
     const wrong = signInError(edit)
     signInSheet.setMissing(wrong)
     if (wrong) return
-    try {
-      await actions.signIn.mutate({ preferences: props.preferences, edit })
-      signInSheet.close()
-      overlays.notify('Saved')
-    } catch {
-      // The sheet stays open and says so.
-    }
+    await signInSheet.submit(
+      () => actions.signIn.mutate({ preferences: props.preferences, edit }),
+      () => overlays.notify('Saved'),
+    )
   }
   const openNetwork = () => netSheet.open(networkEdit(props.network))
   const openSignIn = () =>
@@ -364,20 +358,18 @@ export default function General() {
     scoped(getExternalAccessNetworkSettingsOptions({ client: client() })),
   )
   const ai = useQuery(() =>
-    spared(scoped(getAiSettingsOptions({ client: client() }))),
+    optional(getAiSettingsOptions({ client: client() })),
   )
   const oidc = useQuery(() =>
-    spared(scoped(getExternalAccessOidcOptions({ client: client() }))),
+    optional(getExternalAccessOidcOptions({ client: client() })),
   )
   const proxy = useQuery(() =>
-    spared(
-      scoped(
-        getExternalAccessTrustedProxySettingsOptions({ client: client() }),
-      ),
+    optional(
+      getExternalAccessTrustedProxySettingsOptions({ client: client() }),
     ),
   )
   const preflight = useQuery(() =>
-    spared(scoped(getExternalAccessPreflightOptions({ client: client() }))),
+    optional(getExternalAccessPreflightOptions({ client: client() })),
   )
   // AI settings are optional; the page waits for them so its fields do not
   // jump, and opens without them when they fail.

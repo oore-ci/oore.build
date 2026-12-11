@@ -1,3 +1,5 @@
+import { isRecord } from './shared'
+
 const HTTP_METHODS = new Set([
   'get',
   'put',
@@ -10,10 +12,6 @@ const HTTP_METHODS = new Set([
 ])
 
 type RecordObject = Record<string, unknown>
-
-function isRecord(value: unknown): value is RecordObject {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
 
 function unescapeJsonPointer(segment: string): string {
   return segment.replace(/~1/g, '/').replace(/~0/g, '~')

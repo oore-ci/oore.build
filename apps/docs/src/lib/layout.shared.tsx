@@ -1,4 +1,26 @@
 import type { BaseLayoutProps } from 'fumadocs-ui/layouts/shared'
+import { RootProvider } from 'fumadocs-ui/provider/astro'
+import type { ComponentProps } from 'react'
+import { navigate } from 'astro:transitions/client'
+
+export function DocsRootProvider(
+  props: Pick<
+    ComponentProps<typeof RootProvider>,
+    'children' | 'params' | 'pathname' | 'search'
+  >,
+) {
+  return (
+    <RootProvider
+      {...props}
+      navigate={navigate}
+      theme={{
+        defaultTheme: 'system',
+        enableSystem: true,
+        storageKey: 'oore-docs-theme',
+      }}
+    />
+  )
+}
 
 export function baseOptions(): BaseLayoutProps {
   return {

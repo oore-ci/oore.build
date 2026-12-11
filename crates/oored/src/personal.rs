@@ -29,7 +29,7 @@ use crate::project_rbac::{
 };
 use crate::util::{api_err, html_escape, map_store_error, median_upper as median, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 const DAY: i64 = 86_400;
 const INBOX_WINDOW: i64 = 7 * DAY;

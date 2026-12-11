@@ -8,7 +8,7 @@ import { useNavigate, useSearchParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
 import { For, onSettled, Show } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped, spared } from '../data/cache'
+import { optional, scoped } from '../data/cache'
 import { client } from '../data/client'
 import { links } from '../data/links'
 import { session } from '../data/session'
@@ -54,12 +54,10 @@ export default function Sources() {
     ),
   )
   const preferences = useQuery(() =>
-    spared(scoped(getInstancePreferencesOptions({ client: client() }))),
+    optional(getInstancePreferencesOptions({ client: client() })),
   )
   const network = useQuery(() =>
-    spared(
-      scoped(getExternalAccessNetworkSettingsOptions({ client: client() })),
-    ),
+    optional(getExternalAccessNetworkSettingsOptions({ client: client() })),
   )
   const remote = () =>
     answer(preferences)?.preferences.runtime_mode === 'remote'

@@ -7,17 +7,16 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use oore_contract::{ApiError, BuildDiagnosis, BuildDiagnosisStep, BuildDiagnosisTest, StepResult};
+use oore_contract::{BuildDiagnosis, BuildDiagnosisStep, BuildDiagnosisTest, StepResult};
 use serde::Deserialize;
 use sqlx::{Row, SqlitePool};
-use tracing::error;
 
 use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::logs::{load_step_log_rows, require_build_log_read};
 use crate::util::api_err;
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 const DEFAULT_TAIL: usize = 40;
 const MAX_TAIL: i64 = 200;
@@ -113,14 +112,7 @@ pub async fn get_build_diagnosis(
     require_build_log_read(&state.db, &auth.0, &build_id).await?;
     load_diagnosis(&state.db, &build_id, tail)
         .await
-        .map_err(|e| {
-            error!(error = %e, build_id = %build_id, "failed to diagnose the build");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to diagnose the build",
-            )
-        })?
+        .map_err(crate::util::map_store_error("Failed to diagnose the build"))?
         .map(Json)
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))
 }

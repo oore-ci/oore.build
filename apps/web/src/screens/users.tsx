@@ -106,21 +106,17 @@ export default function Users() {
   const add = async () => {
     const now = adding()
     if (!now) return
-    try {
-      if (now.what === 'person') {
-        await actions.invite.mutate({ email: now.name.trim(), role: now.role })
-        overlays.notify(`Invited ${now.name.trim()}`)
-      } else {
-        await actions.addService.mutate({
-          name: now.name.trim(),
-          role: now.role,
-        })
-        overlays.notify(`Added ${now.name.trim()}`)
-      }
-      sheet.close()
-    } catch {
-      // The sheet stays open and says so.
-    }
+    const name = now.name.trim()
+    await sheet.submit(
+      () =>
+        now.what === 'person'
+          ? actions.invite.mutate({ email: name, role: now.role })
+          : actions.addService.mutate({ name, role: now.role }),
+      () =>
+        overlays.notify(
+          now.what === 'person' ? `Invited ${name}` : `Added ${name}`,
+        ),
+    )
   }
   const sending = () =>
     adding()?.what === 'service' ? actions.addService : actions.invite

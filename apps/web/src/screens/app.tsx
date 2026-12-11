@@ -13,7 +13,7 @@ import { useNavigate } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
 import { createMemo, createSignal, For, lazy, Show } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped, spared } from '../data/cache'
+import { optional, scoped } from '../data/cache'
 import { client } from '../data/client'
 import { links } from '../data/links'
 import { useAppActions } from '../data/app-actions'
@@ -60,20 +60,16 @@ function useAppData(id: string) {
     scoped(getProjectOptions({ client: client(), path: { project_id: id } })),
   )
   const asked = useQuery(() =>
-    spared(
-      scoped(
-        listPipelinesOptions({ client: client(), path: { project_id: id } }),
-      ),
+    optional(
+      listPipelinesOptions({ client: client(), path: { project_id: id } }),
     ),
   )
   const recent = useQuery(() =>
-    spared(
-      scoped(
-        listBuildsOptions({
-          client: client(),
-          query: { project_id: id, limit: RECENT },
-        }),
-      ),
+    optional(
+      listBuildsOptions({
+        client: client(),
+        query: { project_id: id, limit: RECENT },
+      }),
     ),
   )
   const data = createMemo(() => {
@@ -195,17 +191,15 @@ function AppPage(props: { data: AppData }) {
   const save = async () => {
     const now = sheet.draft()
     if (!now) return
-    try {
-      await actions.update.mutate({
-        name: now.name.trim(),
-        default_branch: now.branch.trim() || null,
-        auto_add_pipelines: now.adds,
-      })
-      sheet.close()
-      overlays.notify('Saved')
-    } catch {
-      // The sheet stays open and says so.
-    }
+    await sheet.submit(
+      () =>
+        actions.update.mutate({
+          name: now.name.trim(),
+          default_branch: now.branch.trim() || null,
+          auto_add_pipelines: now.adds,
+        }),
+      () => overlays.notify('Saved'),
+    )
   }
   const remove = () => {
     const name = project().name

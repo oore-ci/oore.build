@@ -24,33 +24,34 @@ const DEFAULT_POLICY = {
   approval: 'none' as const,
 }
 
+const FULL_POLICY = { ...DEFAULT_POLICY, steps: [1] }
+
 /** Stored releases; the handlers add project_name and allowed_actions. */
 export type DemoRelease = Omit<Release, 'allowed_actions' | 'project_name'>
 
-export const demoReleases: Array<DemoRelease> = [
-  {
-    id: RELEASE_IDS.shopAppStore,
-    project_id: PROJECT_IDS.flutterShop,
-    build_id: BUILD_IDS.succeeded8,
-    build_number: 146,
+type ReleaseSeed = Pick<
+  DemoRelease,
+  | 'id'
+  | 'project_id'
+  | 'store'
+  | 'track'
+  | 'package_name'
+  | 'version_name'
+  | 'version_code'
+  | 'state'
+  | 'created_at'
+  | 'updated_at'
+> &
+  Partial<DemoRelease>
+
+function demoRelease(seed: ReleaseSeed): DemoRelease {
+  return {
+    build_id: null,
+    build_number: null,
     artifact_id: null,
-    platform: 'ios',
-    store: 'app_store',
-    track: 'app_store',
-    package_name: 'build.oore.demo.shop',
-    version_name: '2.5.1',
-    version_code: 146,
-    // The case that started v0.1.51: Apple refused the submission before
-    // review, so the release says blocked instead of "in review".
-    state: 'blocked',
-    state_reason:
-      "App Store Connect refused the request: Adding version to review submission failed (409 Conflict): STATE_ERROR.ENTITY_STATE_INVALID: This resource cannot be reviewed, please check associated errors to see why.\n- An age rating declaration update is required before this version can be submitted.\n- You must provide a value for the attribute 'whatsNew' with this request.",
-    store_status: 'PREPARE_FOR_SUBMISSION',
-    console_url:
-      'https://appstoreconnect.apple.com/apps/6450000001/distribution/ios/version/inflight',
-    origin: 'oore',
+    platform: seed.store === 'app_store' ? 'ios' : 'android',
     auto_rollout: true,
-    rollout_fraction: 0,
+    rollout_fraction: seed.state === 'complete' ? 1 : 0,
     next_fraction: null,
     next_step_at: null,
     health: 'unknown',
@@ -58,45 +59,72 @@ export const demoReleases: Array<DemoRelease> = [
     crash_rate_threshold: null,
     policy: DEFAULT_POLICY,
     awaiting_approval: false,
+    ...seed,
+  }
+}
+
+function historyEntry(
+  id: string,
+  atAgo: number,
+  to_state: ReleaseHistoryEntry['to_state'],
+  extra?: Partial<Omit<ReleaseHistoryEntry, 'id' | 'at' | 'to_state'>>,
+): ReleaseHistoryEntry {
+  return { id, at: ago(atAgo), to_state, ...extra }
+}
+
+const OWNER_ACTOR = {
+  actor_id: USER_IDS.owner,
+  actor_email: 'demo+owner@oore.build',
+}
+
+export const demoReleases: Array<DemoRelease> = [
+  // The case that started v0.1.51: Apple refused the submission before
+  // review, so the release says blocked instead of "in review".
+  demoRelease({
+    id: RELEASE_IDS.shopAppStore,
+    project_id: PROJECT_IDS.flutterShop,
+    build_id: BUILD_IDS.succeeded8,
+    build_number: 146,
+    store: 'app_store',
+    track: 'app_store',
+    package_name: 'build.oore.demo.shop',
+    version_name: '2.5.1',
+    version_code: 146,
+    state: 'blocked',
+    state_reason:
+      "App Store Connect refused the request: Adding version to review submission failed (409 Conflict): STATE_ERROR.ENTITY_STATE_INVALID: This resource cannot be reviewed, please check associated errors to see why.\n- An age rating declaration update is required before this version can be submitted.\n- You must provide a value for the attribute 'whatsNew' with this request.",
+    store_status: 'PREPARE_FOR_SUBMISSION',
+    console_url:
+      'https://appstoreconnect.apple.com/apps/6450000001/distribution/ios/version/inflight',
+    origin: 'oore',
     created_at: ago(250),
     updated_at: ago(250),
     store_error:
       "Adding version to review submission failed (409 Conflict): STATE_ERROR.ENTITY_STATE_INVALID: This resource cannot be reviewed, please check associated errors to see why.\n- An age rating declaration update is required before this version can be submitted.\n- You must provide a value for the attribute 'whatsNew' with this request.",
     store_error_since: ago(200),
-  },
-  {
+  }),
+  demoRelease({
     id: RELEASE_IDS.shopTestflight,
     project_id: PROJECT_IDS.flutterShop,
     build_id: BUILD_IDS.succeeded7,
     build_number: 145,
-    artifact_id: null,
-    platform: 'ios',
     store: 'app_store',
     track: 'Internal',
     package_name: 'build.oore.demo.shop',
     version_name: '2.5.0',
     version_code: 145,
     state: 'complete',
-    rollout_fraction: 1,
-    next_fraction: null,
-    next_step_at: null,
-    health: 'unknown',
-    crash_rate: null,
-    crash_rate_threshold: null,
-    policy: { ...DEFAULT_POLICY, steps: [1] },
-    awaiting_approval: false,
+    policy: FULL_POLICY,
     environment_id: ENVIRONMENT_IDS.shopTestflight,
     environment_name: 'TestFlight',
     created_at: ago(4300),
     updated_at: ago(3900),
-  },
-  {
+  }),
+  demoRelease({
     id: RELEASE_IDS.shopProduction,
     project_id: PROJECT_IDS.flutterShop,
     build_id: BUILD_IDS.succeeded1,
     build_number: 141,
-    artifact_id: null,
-    platform: 'android',
     store: 'google_play',
     track: 'production',
     package_name: 'build.oore.demo.shop',
@@ -109,102 +137,76 @@ export const demoReleases: Array<DemoRelease> = [
     health: 'healthy',
     crash_rate: 0.004,
     crash_rate_threshold: 0.02,
-    policy: DEFAULT_POLICY,
-    awaiting_approval: false,
     environment_id: ENVIRONMENT_IDS.shopProduction,
     environment_name: 'Production',
     promoted_from_release_id: RELEASE_IDS.shopBeta,
     created_at: ago(86400 * 2 + 3600),
     updated_at: ago(3600 * 15),
-  },
-  {
+  }),
+  demoRelease({
     id: RELEASE_IDS.shopInternalNext,
     project_id: PROJECT_IDS.flutterShop,
     build_id: BUILD_IDS.succeeded7,
     build_number: 145,
-    artifact_id: null,
-    platform: 'android',
     store: 'google_play',
     track: 'internal',
     package_name: 'build.oore.demo.shop',
     version_name: '2.5.0',
     version_code: 145,
     state: 'complete',
-    rollout_fraction: 1,
-    next_fraction: null,
-    next_step_at: null,
-    health: 'unknown',
-    crash_rate: null,
-    crash_rate_threshold: null,
-    policy: { ...DEFAULT_POLICY, steps: [1] },
-    awaiting_approval: false,
+    policy: FULL_POLICY,
     environment_id: ENVIRONMENT_IDS.shopInternal,
     environment_name: 'Internal',
     created_at: ago(4700),
     updated_at: ago(4700),
-  },
-  {
+  }),
+  // Halted on a crash spike from one device after Production got 2.4.0;
+  // the Releases tab offers Resume once the cause is known.
+  demoRelease({
     id: RELEASE_IDS.shopBeta,
     project_id: PROJECT_IDS.flutterShop,
     build_id: BUILD_IDS.succeeded1,
     build_number: 141,
-    artifact_id: null,
-    platform: 'android',
     store: 'google_play',
     track: 'open',
     package_name: 'build.oore.demo.shop',
     version_name: '2.4.0',
     version_code: 141,
-    // Halted on a crash spike from one device after Production got 2.4.0;
-    // the Releases tab offers Resume once the cause is known.
     state: 'halted',
     rollout_fraction: 0.5,
     next_fraction: 1,
-    next_step_at: null,
     health: 'breached',
     crash_rate: 0.024,
     crash_rate_threshold: 0.02,
     policy: { ...DEFAULT_POLICY, steps: [0.5, 1], interval_hours: 12 },
-    awaiting_approval: false,
     environment_id: ENVIRONMENT_IDS.shopBeta,
     environment_name: 'Beta',
     promoted_from_release_id: RELEASE_IDS.shopInternal,
     created_at: ago(86400 * 4),
     updated_at: ago(3600 * 6),
-  },
-  {
+  }),
+  demoRelease({
     id: RELEASE_IDS.shopInternal,
     project_id: PROJECT_IDS.flutterShop,
     build_id: BUILD_IDS.succeeded1,
     build_number: 141,
-    artifact_id: null,
-    platform: 'android',
     store: 'google_play',
     track: 'internal',
     package_name: 'build.oore.demo.shop',
     version_name: '2.4.0',
     version_code: 141,
     state: 'complete',
-    rollout_fraction: 1,
-    next_fraction: null,
-    next_step_at: null,
-    health: 'unknown',
-    crash_rate: null,
-    crash_rate_threshold: null,
-    policy: { ...DEFAULT_POLICY, steps: [1] },
-    awaiting_approval: false,
+    policy: FULL_POLICY,
     environment_id: ENVIRONMENT_IDS.shopInternal,
     environment_name: 'Internal',
     created_at: ago(86400 * 5),
     updated_at: ago(86400 * 5),
-  },
-  {
+  }),
+  demoRelease({
     id: RELEASE_IDS.adminInternal,
     project_id: PROJECT_IDS.internalAdmin,
     build_id: BUILD_IDS.succeeded2,
     build_number: 89,
-    artifact_id: null,
-    platform: 'android',
     store: 'google_play',
     track: 'internal',
     package_name: 'build.oore.demo.admin',
@@ -212,48 +214,31 @@ export const demoReleases: Array<DemoRelease> = [
     version_code: 89,
     state: 'paused',
     rollout_fraction: 1,
-    next_fraction: null,
-    next_step_at: null,
-    health: 'unknown',
-    crash_rate: null,
-    crash_rate_threshold: null,
-    policy: { ...DEFAULT_POLICY, steps: [1] },
-    awaiting_approval: false,
+    policy: FULL_POLICY,
     created_at: ago(86400),
     updated_at: ago(3600 * 3),
-  },
-  {
+  }),
+  demoRelease({
     id: RELEASE_IDS.shopPrevious,
     project_id: PROJECT_IDS.flutterShop,
     build_id: BUILD_IDS.succeeded3,
     build_number: 140,
-    artifact_id: null,
-    platform: 'android',
     store: 'google_play',
     track: 'production',
     package_name: 'build.oore.demo.shop',
     version_name: '2.3.1',
     version_code: 140,
     state: 'complete',
-    rollout_fraction: 1,
-    next_fraction: null,
-    next_step_at: null,
     health: 'healthy',
     crash_rate: 0.003,
     crash_rate_threshold: 0.02,
-    policy: DEFAULT_POLICY,
-    awaiting_approval: false,
     created_at: ago(86400 * 9),
     updated_at: ago(86400 * 5),
-  },
-  {
-    // Staged in Play Console by hand; Oore found it and follows it.
+  }),
+  // Staged in Play Console by hand; Oore found it and follows it.
+  demoRelease({
     id: RELEASE_IDS.adminProduction,
     project_id: PROJECT_IDS.internalAdmin,
-    build_id: null,
-    build_number: null,
-    artifact_id: null,
-    platform: 'android',
     store: 'google_play',
     track: 'production',
     package_name: 'build.oore.demo.admin',
@@ -265,24 +250,18 @@ export const demoReleases: Array<DemoRelease> = [
     console_url:
       'https://play.google.com/apps/publish/?package=build.oore.demo.admin',
     rollout_fraction: 0.1,
-    next_fraction: null,
-    next_step_at: null,
     health: 'healthy',
     crash_rate: 0.004,
     crash_rate_threshold: 0.02,
-    policy: DEFAULT_POLICY,
-    awaiting_approval: false,
     created_at: ago(3600 * 20),
     updated_at: ago(3600 * 20),
-  },
-  {
-    // Rejected in App Review: the reviewer's words and what to do next.
+  }),
+  // Rejected in App Review: the reviewer's words and what to do next.
+  demoRelease({
     id: RELEASE_IDS.paymentsAppStore,
     project_id: PROJECT_IDS.nativePayments,
     build_id: BUILD_IDS.succeeded6,
     build_number: 44,
-    artifact_id: null,
-    platform: 'ios',
     store: 'app_store',
     track: 'app_store',
     package_name: 'build.oore.demo.payments',
@@ -294,50 +273,29 @@ export const demoReleases: Array<DemoRelease> = [
     store_status: 'REJECTED',
     console_url:
       'https://appstoreconnect.apple.com/apps/6450000003/distribution/ios/version/inflight',
-    rollout_fraction: 0,
-    next_fraction: null,
-    next_step_at: null,
-    health: 'unknown',
-    crash_rate: null,
-    crash_rate_threshold: null,
-    policy: DEFAULT_POLICY,
-    awaiting_approval: false,
     created_at: ago(86400 * 2),
     updated_at: ago(3600 * 6),
-  },
-  {
-    // A TestFlight build close to Apple's 90 day limit.
+  }),
+  // A TestFlight build close to Apple's 90 day limit.
+  demoRelease({
     id: RELEASE_IDS.paymentsTestflight,
     project_id: PROJECT_IDS.nativePayments,
-    build_id: null,
-    build_number: null,
-    artifact_id: null,
-    platform: 'ios',
     store: 'app_store',
     track: 'Beta',
     package_name: 'build.oore.demo.payments',
     version_name: '3.1.0',
     version_code: 39,
     state: 'complete',
-    rollout_fraction: 1,
-    next_fraction: null,
-    next_step_at: null,
-    health: 'unknown',
-    crash_rate: null,
-    crash_rate_threshold: null,
-    policy: { ...DEFAULT_POLICY, steps: [1] },
-    awaiting_approval: false,
+    policy: FULL_POLICY,
     created_at: ago(86400 * 84),
     updated_at: ago(86400 * 84 - 3600),
-  },
-  {
-    // In Google's review, which usually takes this app a few hours.
+  }),
+  // In Google's review, which usually takes this app a few hours.
+  demoRelease({
     id: RELEASE_IDS.adminClosed,
     project_id: PROJECT_IDS.internalAdmin,
     build_id: BUILD_IDS.succeeded2,
     build_number: 89,
-    artifact_id: null,
-    platform: 'android',
     store: 'google_play',
     track: 'closed',
     package_name: 'build.oore.demo.admin',
@@ -345,116 +303,63 @@ export const demoReleases: Array<DemoRelease> = [
     version_code: 89,
     state: 'in_review',
     typical_review_seconds: 3600 * 5,
-    rollout_fraction: 0,
-    next_fraction: null,
-    next_step_at: null,
-    health: 'unknown',
-    crash_rate: null,
-    crash_rate_threshold: null,
-    policy: DEFAULT_POLICY,
-    awaiting_approval: false,
     created_at: ago(3600 * 2),
     updated_at: ago(3600 * 2),
-  },
+  }),
 ]
-
-// Oore schedules the rollouts it started; the daemon sends auto_rollout on
-// every release.
-for (const release of demoReleases) release.auto_rollout ??= true
 
 export const demoReleaseHistory = {
   [RELEASE_IDS.adminProduction]: [
-    {
-      id: 'relh-demo-011',
-      at: ago(3600 * 20),
-      to_state: 'rolling',
+    historyEntry('relh-demo-011', 3600 * 20, 'rolling', {
       reason: 'Found rolling out in Play Console',
-    },
+    }),
   ],
   [RELEASE_IDS.shopAppStore]: [
-    {
-      id: 'relh-demo-010',
-      at: ago(200),
+    historyEntry('relh-demo-010', 200, 'blocked', {
       from_state: 'processing',
-      to_state: 'blocked',
       reason:
         "App Store Connect refused the request: Adding version to review submission failed (409 Conflict): STATE_ERROR.ENTITY_STATE_INVALID: This resource cannot be reviewed, please check associated errors to see why.\n- An age rating declaration update is required before this version can be submitted.\n- You must provide a value for the attribute 'whatsNew' with this request.",
-    },
-    {
-      id: 'relh-demo-009',
-      at: ago(250),
-      to_state: 'processing',
+    }),
+    historyEntry('relh-demo-009', 250, 'processing', {
       reason:
         'Uploaded to App Store Connect; waiting for Apple to process the build',
-    },
+    }),
   ],
   [RELEASE_IDS.shopProduction]: [
-    {
-      id: 'relh-demo-004',
-      at: ago(3600 * 15),
-      to_state: 'rolling',
+    historyEntry('relh-demo-004', 3600 * 15, 'rolling', {
       from_state: 'rolling',
       from_fraction: 0.05,
       to_fraction: 0.2,
-    },
-    {
-      id: 'relh-demo-003',
-      at: ago(86400 + 3600 * 15),
-      to_state: 'rolling',
+    }),
+    historyEntry('relh-demo-003', 86400 + 3600 * 15, 'rolling', {
       from_state: 'rolling',
       from_fraction: 0.01,
       to_fraction: 0.05,
-    },
-    {
-      id: 'relh-demo-002',
-      at: ago(86400 * 2),
-      to_state: 'rolling',
+    }),
+    historyEntry('relh-demo-002', 86400 * 2, 'rolling', {
       from_state: 'in_review',
       from_fraction: 0,
       to_fraction: 0.01,
-    },
-    {
-      id: 'relh-demo-001',
-      at: ago(86400 * 2 + 3600),
-      actor_id: USER_IDS.owner,
-      actor_email: 'demo+owner@oore.build',
-      to_state: 'uploading',
+    }),
+    historyEntry('relh-demo-001', 86400 * 2 + 3600, 'uploading', {
+      ...OWNER_ACTOR,
       reason: 'Spring checkout release',
-    },
+    }),
   ],
   [RELEASE_IDS.adminInternal]: [
-    {
-      id: 'relh-demo-006',
-      at: ago(3600 * 3),
-      actor_id: USER_IDS.owner,
-      actor_email: 'demo+owner@oore.build',
-      to_state: 'paused',
+    historyEntry('relh-demo-006', 3600 * 3, 'paused', {
+      ...OWNER_ACTOR,
       from_state: 'rolling',
       reason: 'Waiting on QA sign-off',
-    },
-    {
-      id: 'relh-demo-005',
-      at: ago(86400),
-      actor_id: USER_IDS.owner,
-      actor_email: 'demo+owner@oore.build',
-      to_state: 'uploading',
-    },
+    }),
+    historyEntry('relh-demo-005', 86400, 'uploading', OWNER_ACTOR),
   ],
   [RELEASE_IDS.shopPrevious]: [
-    {
-      id: 'relh-demo-008',
-      at: ago(86400 * 5),
-      to_state: 'complete',
+    historyEntry('relh-demo-008', 86400 * 5, 'complete', {
       from_state: 'rolling',
       from_fraction: 0.5,
       to_fraction: 1,
-    },
-    {
-      id: 'relh-demo-007',
-      at: ago(86400 * 9),
-      actor_id: USER_IDS.owner,
-      actor_email: 'demo+owner@oore.build',
-      to_state: 'uploading',
-    },
+    }),
+    historyEntry('relh-demo-007', 86400 * 9, 'uploading', OWNER_ACTOR),
   ],
 } satisfies Partial<Record<string, Array<ReleaseHistoryEntry>>>

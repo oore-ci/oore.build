@@ -13,7 +13,7 @@ import {
   listReleaseFreezesOptions,
 } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
-import { scoped, spared } from './cache'
+import { optional } from './cache'
 import { client } from './client'
 import { activeFreeze } from './promotions'
 import { mutateAction } from './refresh'
@@ -23,13 +23,11 @@ const STALE = ['Environments', 'Releases', 'Inbox']
 /** An app's tracks in promotion order, and the promotions between them. */
 export function useTracks(projectId: () => string) {
   const asked = useQuery(() =>
-    spared(
-      scoped(
-        listProjectEnvironmentsOptions({
-          client: client(),
-          path: { project_id: projectId() },
-        }),
-      ),
+    optional(
+      listProjectEnvironmentsOptions({
+        client: client(),
+        path: { project_id: projectId() },
+      }),
     ),
   )
   // The page shows at once; the tracks join it when they land.
@@ -43,13 +41,11 @@ export function useTracks(projectId: () => string) {
 /** What the person looking is in an app, once the daemon has said. */
 export function useAppRole(projectId: () => string) {
   const asked = useQuery(() =>
-    spared(
-      scoped(
-        getProjectOptions({
-          client: client(),
-          path: { project_id: projectId() },
-        }),
-      ),
+    optional(
+      getProjectOptions({
+        client: client(),
+        path: { project_id: projectId() },
+      }),
     ),
   )
   return () => (asked.isSuccess ? asked.data : undefined)?.current_user_role
@@ -58,7 +54,7 @@ export function useAppRole(projectId: () => string) {
 /** The freeze that holds an app's releases, if one does. */
 export function useFreeze(projectId: () => string) {
   const asked = useQuery(() =>
-    spared(scoped(listReleaseFreezesOptions({ client: client() }))),
+    optional(listReleaseFreezesOptions({ client: client() })),
   )
   return () =>
     activeFreeze(

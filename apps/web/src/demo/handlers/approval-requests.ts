@@ -1,10 +1,10 @@
 import { demoApi } from './api'
-import { HttpResponse, delay } from 'msw'
+import { HttpResponse } from 'msw'
 import type { ApprovalRequest } from '@oore/client/models'
 import { getDemoPersonaFromRequest } from '../personas'
 import { ago } from '../seed'
 import { demoState } from '../state'
-import { demoError, demoNotFound } from './helpers'
+import { demoDelay, demoError, demoNotFound, paginate } from './helpers'
 
 type Persona = ReturnType<typeof getDemoPersonaFromRequest>
 
@@ -34,7 +34,7 @@ function decide(approve: boolean) {
     params: { approval_request_id: string }
     request: Request
   }) => {
-    await delay(300)
+    await demoDelay(300)
     const persona = getDemoPersonaFromRequest(request)
     const found = demoState.approvalRequests.find(
       (candidate) => candidate.id === params.approval_request_id,
@@ -66,11 +66,10 @@ function decide(approve: boolean) {
 
 export const approvalRequestHandlers = [
   demoApi.listApprovalRequests(async ({ request }) => {
-    await delay(150)
+    await demoDelay(150)
     const persona = getDemoPersonaFromRequest(request)
     const url = new URL(request.url)
     const status = url.searchParams.get('status')
-    const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 100)
     const visible = demoState.approvalRequests
       .filter((candidate) => canSee(persona, candidate))
       .filter((candidate) =>
@@ -83,16 +82,17 @@ export const approvalRequestHandlers = [
             Number(left.status === 'pending') ||
           right.created_at - left.created_at,
       )
+    const page = paginate(visible, url.searchParams, 50, 100)
     return HttpResponse.json({
-      approval_requests: visible
-        .slice(0, limit)
-        .map((candidate) => view(persona, candidate)),
-      total: visible.length,
+      approval_requests: page.items.map((candidate) =>
+        view(persona, candidate),
+      ),
+      total: page.total,
     })
   }),
 
   demoApi.getApprovalRequest(async ({ params, request }) => {
-    await delay(120)
+    await demoDelay(120)
     const persona = getDemoPersonaFromRequest(request)
     const found = demoState.approvalRequests.find(
       (candidate) => candidate.id === params.approval_request_id,

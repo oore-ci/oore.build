@@ -994,28 +994,36 @@ function tarOutputLines(output, description) {
   return lines
 }
 
-function listTarArchive(bundlePath, verbose) {
-  const result = spawnSync('tar', [verbose ? '-tvzf' : '-tzf', bundlePath], {
-    stdio: ['ignore', 'pipe', 'pipe'],
+function runTar(args, { action, timeoutReason, stdio, maxBuffer }) {
+  const result = spawnSync('tar', args, {
+    stdio,
     encoding: 'utf8',
     env: { ...process.env, LC_ALL: 'C' },
     timeout: RELEASE_ARCHIVE_COMMAND_TIMEOUT_MS,
-    maxBuffer: MAX_RELEASE_ARCHIVE_LIST_BYTES,
+    maxBuffer,
   })
   if (result.error) {
     const reason =
-      result.error.code === 'ETIMEDOUT'
-        ? 'archive inspection timed out'
-        : result.error.message
-    throw new Error(`failed to inspect release archive: ${reason}`)
+      result.error.code === 'ETIMEDOUT' ? timeoutReason : result.error.message
+    throw new Error(`failed to ${action}: ${reason}`)
   }
   if (result.status !== 0) {
     const details =
       result.stderr?.trim() || result.stdout?.trim() || 'tar failed'
-    throw new Error(`failed to inspect release archive: ${details}`)
+    throw new Error(`failed to ${action}: ${details}`)
   }
+  return result.stdout || ''
+}
+
+function listTarArchive(bundlePath, verbose) {
+  const stdout = runTar([verbose ? '-tvzf' : '-tzf', bundlePath], {
+    action: 'inspect release archive',
+    timeoutReason: 'archive inspection timed out',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: MAX_RELEASE_ARCHIVE_LIST_BYTES,
+  })
   return tarOutputLines(
-    result.stdout || '',
+    stdout,
     verbose ? 'verbose release archive listing' : 'release archive listing',
   )
 }
@@ -1256,25 +1264,12 @@ async function extractTarGz(bundlePath, extractDir, expectedVersion) {
   inspectReleaseArchive(bundlePath)
   await measureReleaseArchivePayload(bundlePath)
   fs.mkdirSync(extractDir, { recursive: true })
-  const result = spawnSync('tar', ['-xzf', bundlePath, '-C', extractDir], {
+  runTar(['-xzf', bundlePath, '-C', extractDir], {
+    action: 'extract archive',
+    timeoutReason: 'archive extraction timed out',
     stdio: 'pipe',
-    encoding: 'utf8',
-    env: { ...process.env, LC_ALL: 'C' },
-    timeout: RELEASE_ARCHIVE_COMMAND_TIMEOUT_MS,
     maxBuffer: 1024 * 1024,
   })
-  if (result.error) {
-    const reason =
-      result.error.code === 'ETIMEDOUT'
-        ? 'archive extraction timed out'
-        : result.error.message
-    throw new Error(`failed to extract archive: ${reason}`)
-  }
-  if (result.status !== 0) {
-    const details =
-      result.stderr?.trim() || result.stdout?.trim() || 'tar failed'
-    throw new Error(`failed to extract archive: ${details}`)
-  }
   validateExtractedWebRelease(extractDir, expectedVersion)
 }
 
@@ -1993,25 +1988,24 @@ function commitUpdateTransaction(installRoot, transactionRoot, manifest) {
   }
 }
 
-function readInstalledVersion(installRoot) {
+function readInstalledField(installRoot, name) {
   return (
-    readTrimmedFile(path.join(installRoot, 'WEB_VERSION')) ||
-    readTrimmedFile(path.join(installRoot, 'VERSION'))
+    readTrimmedFile(path.join(installRoot, `WEB_${name}`)) ||
+    readTrimmedFile(path.join(installRoot, name))
   )
 }
 
+function readInstalledVersion(installRoot) {
+  return readInstalledField(installRoot, 'VERSION')
+}
+
 function readInstalledChannel(installRoot) {
-  return (
-    readTrimmedFile(path.join(installRoot, 'WEB_CHANNEL')) ||
-    readTrimmedFile(path.join(installRoot, 'CHANNEL'))
-  )
+  return readInstalledField(installRoot, 'CHANNEL')
 }
 
 function readInstalledRepo(installRoot) {
   return normalizeGitHubRepo(
-    readTrimmedFile(path.join(installRoot, 'WEB_GITHUB_REPO')) ||
-      readTrimmedFile(path.join(installRoot, 'GITHUB_REPO')) ||
-      DEFAULT_GITHUB_REPO,
+    readInstalledField(installRoot, 'GITHUB_REPO') || DEFAULT_GITHUB_REPO,
   )
 }
 
@@ -2728,16 +2722,21 @@ function openWebUpdateLog(installRoot) {
   return { log, logPath: writable ? logPath : null }
 }
 
+function buildBackendHeaders(request, config) {
+  const headers = new Headers(request.headers)
+  headers.delete('host')
+  headers.delete('content-length')
+  applyTrustedProxyHeaders(request, headers, config)
+  return headers
+}
+
 export async function authorizeOwner(
   request,
   backendUrl,
   config,
   signal = AbortSignal.timeout(5000),
 ) {
-  const headers = new Headers(request.headers)
-  headers.delete('host')
-  headers.delete('content-length')
-  applyTrustedProxyHeaders(request, headers, config)
+  const headers = buildBackendHeaders(request, config)
   const requestInit = { headers }
   if (signal) requestInit.signal = signal
   const response = await fetch(new URL('/v1/users/me', backendUrl), requestInit)
@@ -3006,10 +3005,7 @@ export function applyTrustedProxyHeaders(request, headers, config) {
 
 async function proxyRequest(request, backendUrl, url, config) {
   const upstream = new URL(`${url.pathname}${url.search}`, backendUrl)
-  const headers = new Headers(request.headers)
-  headers.delete('host')
-  headers.delete('content-length')
-  applyTrustedProxyHeaders(request, headers, config)
+  const headers = buildBackendHeaders(request, config)
 
   const init = {
     method: request.method,
@@ -3136,6 +3132,16 @@ export function serveSpa(
   return new Response('Not found', { status: 404 })
 }
 
+function parseOrExit(fn, fallbackMessage, showHelp) {
+  try {
+    return fn()
+  } catch (error) {
+    console.error(`[oore-web] ${errorMessage(error, fallbackMessage)}`)
+    showHelp?.()
+    process.exit(2)
+  }
+}
+
 async function main() {
   const parsedCommand = parseCommand(process.argv.slice(2))
   if (parsedCommand.command === 'help' || parsedCommand.command === '--help') {
@@ -3147,41 +3153,27 @@ async function main() {
     return
   }
   if (parsedCommand.command === 'validate-config') {
-    try {
-      validateServeConfig(parseServeArgs(parsedCommand.args))
-    } catch (error) {
-      console.error(
-        `[oore-web] ${errorMessage(error, 'invalid service configuration')}`,
-      )
-      process.exit(2)
-    }
+    parseOrExit(
+      () => validateServeConfig(parseServeArgs(parsedCommand.args)),
+      'invalid service configuration',
+    )
     return
   }
   if (parsedCommand.command === 'status') {
-    let statusConfig
-    try {
-      statusConfig = parseStatusArgs(parsedCommand.args)
-    } catch (error) {
-      console.error(
-        `[oore-web] ${errorMessage(error, 'failed to parse status args')}`,
-      )
-      printStatusHelp()
-      process.exit(2)
-    }
+    const statusConfig = parseOrExit(
+      () => parseStatusArgs(parsedCommand.args),
+      'failed to parse status args',
+      printStatusHelp,
+    )
     await runStatus(statusConfig)
     return
   }
   if (parsedCommand.command === 'update') {
-    let updateConfig
-    try {
-      updateConfig = parseUpdateArgs(parsedCommand.args)
-    } catch (error) {
-      console.error(
-        `[oore-web] ${errorMessage(error, 'failed to parse update args')}`,
-      )
-      printUpdateHelp()
-      process.exit(2)
-    }
+    const updateConfig = parseOrExit(
+      () => parseUpdateArgs(parsedCommand.args),
+      'failed to parse update args',
+      printUpdateHelp,
+    )
     const service = updateConfig.check ? null : detectManagedWebService()
     if (service && !service.managed) {
       console.warn(`[oore-web] ${service.reason}`)
@@ -3223,14 +3215,11 @@ async function main() {
     process.exit(2)
   }
 
-  let config
-  try {
-    config = parseServeArgs(parsedCommand.args)
-  } catch (error) {
-    console.error(`[oore-web] ${errorMessage(error, 'failed to parse args')}`)
-    printHelp()
-    process.exit(2)
-  }
+  const config = parseOrExit(
+    () => parseServeArgs(parsedCommand.args),
+    'failed to parse args',
+    printHelp,
+  )
 
   const installRoot = resolveInstallRoot()
   const recoveredUpdate = fs.existsSync(updateTransactionPath(installRoot))
@@ -3242,16 +3231,10 @@ async function main() {
     )
   }
 
-  let validated
-  try {
-    validated = validateServeConfig(config)
-  } catch (error) {
-    console.error(
-      `[oore-web] ${errorMessage(error, 'invalid service configuration')}`,
-    )
-    process.exit(2)
-  }
-  const { backendUrl, listen, distDir } = validated
+  const { backendUrl, listen, distDir } = parseOrExit(
+    () => validateServeConfig(config),
+    'invalid service configuration',
+  )
 
   const updateState = loadWebUpdateState(installRoot)
   const server = Bun.serve({

@@ -7,7 +7,7 @@ import {
 } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
 import { createMemo } from 'solid-js'
-import { cache, scoped, spared } from './cache'
+import { cache, optional } from './cache'
 import { queryHasTag } from './live-events'
 import { client } from './client'
 import { session } from './session'
@@ -26,7 +26,7 @@ export function useRunning() {
     refetchInterval: HEALTH_MS,
   }))
   const backend = useQuery(() => ({
-    ...spared(scoped(healthzOptions({ client: client() }))),
+    ...optional(healthzOptions({ client: client() })),
     refetchInterval: HEALTH_MS,
   }))
   return { web, backend }
@@ -99,12 +99,12 @@ export function useReleases(running: {
     }
   })
   const status = useQuery(() => ({
-    ...spared(scoped(getRuntimeUpdateStatusOptions({ client: client() }))),
+    ...optional(getRuntimeUpdateStatusOptions({ client: client() })),
     refetchInterval: (query: { state: { data?: { phase: string } | null } }) =>
       busy(query.state.data?.phase) ? BUSY_MS : false,
   }))
   const preflight = useQuery(() =>
-    spared(scoped(getRuntimeUpdatePreflightOptions({ client: client() }))),
+    optional(getRuntimeUpdatePreflightOptions({ client: client() })),
   )
   return { web, backend, status, preflight }
 }

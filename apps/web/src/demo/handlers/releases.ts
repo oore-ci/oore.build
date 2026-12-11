@@ -1,5 +1,5 @@
 import { demoApi } from './api'
-import { HttpResponse, delay } from 'msw'
+import { HttpResponse } from 'msw'
 import * as z from 'zod'
 import type {
   ProjectRole,
@@ -12,6 +12,7 @@ import { demoStoreVitals } from '../data/store-vitals'
 import type { DemoPersona } from '../personas'
 import { getDemoPersonaFromRequest, getDemoProjectRole } from '../personas'
 import { demoState } from '../state'
+import { demoDelay, demoError, demoNotFound, paginate } from './helpers'
 import { demoActiveFreeze, demoFrozenResponse } from './release-freezes'
 
 // The demo reads only the reason and fraction; a policy passes through.
@@ -90,13 +91,6 @@ export function withReleaseContext(release: DemoRelease, persona: DemoPersona) {
   }
 }
 
-function notFound() {
-  return HttpResponse.json(
-    { error: 'Release not found', code: 'not_found' },
-    { status: 404 },
-  )
-}
-
 function nextFraction(release: DemoRelease): number | null {
   return (
     (release.policy.steps ?? []).find(
@@ -157,19 +151,16 @@ function releaseActionHandler(action: ReleaseAction) {
     params: Record<string, string | ReadonlyArray<string> | undefined>
     request: Request
   }) => {
-    await delay(250)
+    await demoDelay(250)
     const persona = getDemoPersonaFromRequest(request)
     const release = demoState.releases.find(
       (candidate) => candidate.id === params.release_id,
     )
     if (!release || !getDemoProjectRole(persona, release.project_id)) {
-      return notFound()
+      return demoNotFound('Release')
     }
     if (!withReleaseContext(release, persona).allowed_actions.includes(action))
-      return HttpResponse.json(
-        { error: `Cannot ${action} this release`, code: 'forbidden' },
-        { status: 403 },
-      )
+      return demoError(`Cannot ${action} this release`, 'forbidden', 403)
     const freeze = demoActiveFreeze(release.project_id)
     if (
       freeze &&
@@ -233,20 +224,7 @@ function releaseActionHandler(action: ReleaseAction) {
 
 export const releaseHandlers = [
   demoApi.getStoreVitals(async ({ request }) => {
-    await delay(150)
-    const persona = getDemoPersonaFromRequest(request)
-    return HttpResponse.json(
-      demoStoreVitals(
-        demoState.projects.filter((project) =>
-          getDemoProjectRole(persona, project.id),
-        ),
-      ),
-    )
-  }),
-
-  demoApi.refreshStoreVitals(async ({ request }) => {
-    // Reading the stores takes a moment on a real daemon.
-    await delay(1200)
+    await demoDelay(150)
     const persona = getDemoPersonaFromRequest(request)
     return HttpResponse.json(
       demoStoreVitals(
@@ -258,7 +236,7 @@ export const releaseHandlers = [
   }),
 
   demoApi.listReleases(async ({ request }) => {
-    await delay(150)
+    await demoDelay(150)
     const url = new URL(request.url)
     const persona = getDemoPersonaFromRequest(request)
     let releases = demoState.releases.filter((release) =>
@@ -275,62 +253,26 @@ export const releaseHandlers = [
       releases = releases.filter((release) => states.includes(release.state))
     }
     releases.sort((left, right) => right.updated_at - left.updated_at)
-    const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200)
-    const offset = Number(url.searchParams.get('offset')) || 0
+    const page = paginate(releases, url.searchParams)
     return HttpResponse.json({
-      releases: releases
-        .slice(offset, offset + limit)
-        .map((release) => withReleaseContext(release, persona)),
-      total: releases.length,
+      releases: page.items.map((release) =>
+        withReleaseContext(release, persona),
+      ),
+      total: page.total,
     })
   }),
 
   demoApi.getRelease(async ({ params, request }) => {
-    await delay(150)
+    await demoDelay(150)
     const persona = getDemoPersonaFromRequest(request)
     const release = demoState.releases.find((r) => r.id === params.release_id)
     if (!release || !getDemoProjectRole(persona, release.project_id)) {
-      return notFound()
+      return demoNotFound('Release')
     }
     return HttpResponse.json({
       release: withReleaseContext(release, persona),
       history: demoState.releaseHistory[release.id] ?? [],
     })
-  }),
-
-  demoApi.listReleaseEvents(async ({ request }) => {
-    await delay(150)
-    const url = new URL(request.url)
-    const persona = getDemoPersonaFromRequest(request)
-    const projectId = url.searchParams.get('project_id')
-    const limit = Math.min(Number(url.searchParams.get('limit')) || 20, 100)
-    const events = demoState.releases
-      .filter(
-        (release) =>
-          getDemoProjectRole(persona, release.project_id) &&
-          (!projectId || release.project_id === projectId),
-      )
-      .flatMap((release) => {
-        const context = withReleaseContext(release, persona)
-        return (
-          (demoState.releaseHistory[release.id] ?? [])
-            // Finding a release outside Oore is not a change to it.
-            .filter((entry) => release.origin !== 'adopted' || entry.from_state)
-            .map((entry) => ({
-              ...entry,
-              release_id: release.id,
-              project_id: release.project_id,
-              project_name: context.project_name,
-              build_id: release.build_id,
-              store: release.store,
-              track: release.track,
-              version_name: release.version_name,
-            }))
-        )
-      })
-      .sort((left, right) => right.at - left.at)
-      .slice(0, limit)
-    return HttpResponse.json({ events })
   }),
 
   demoApi.approveRelease(releaseActionHandler('approve')),
@@ -349,8 +291,4 @@ export const releaseHandlers = [
   demoApi.markRejectedRelease(releaseActionHandler('mark_rejected')),
   demoApi.attachScheduleRelease(releaseActionHandler('attach_schedule')),
   demoApi.detachScheduleRelease(releaseActionHandler('detach_schedule')),
-  demoApi.syncStoreReleases(async () => {
-    await delay(900)
-    return HttpResponse.json({ apps: 3, adopted: 0, errors: [] })
-  }),
 ]

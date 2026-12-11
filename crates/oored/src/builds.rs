@@ -24,10 +24,9 @@ use crate::project_rbac::{
     EffectiveProjectRole, ProjectPermission, check_project_permission, require_project_permission,
     resolve_effective_project_role,
 };
-use crate::store::write_audit_log;
 use crate::util::{api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 const REDACTED_ENV_VALUE: &str = "[REDACTED]";
 
 // ── Row conversion helpers ──────────────────────────────────────
@@ -171,14 +170,9 @@ async fn runner_policy_block_reason_for_project(
     .bind(project_id)
     .fetch_one(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, project_id = %project_id, "failed to derive runner policy status");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to derive runner policy status",
-        )
-    })?;
+    .map_err(crate::util::map_store_error(
+        "Failed to derive runner policy status",
+    ))?;
 
     Ok(reason.and_then(|value| value.parse().ok()))
 }
@@ -527,7 +521,7 @@ async fn announce_pending_approval(
     actor_user_id: Option<&str>,
 ) {
     let details = serde_json::json!({ "build_id": build_id }).to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         actor_user_id,
         "build_approval_requested",
@@ -570,28 +564,12 @@ async fn resolve_repository_clone_url(
     .bind(repository_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, repository_id = %repository_id, "failed to resolve repository URL");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to resolve project source",
-        )
-    })?;
+    .map_err(crate::util::map_store_error(
+        "Failed to resolve project source",
+    ))?;
     Ok(repo_url
         .map(|raw| raw.trim().to_string())
         .filter(|raw| !raw.is_empty()))
-}
-
-fn normalize_optional(value: Option<String>) -> Option<String> {
-    value.and_then(|raw| {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        }
-    })
 }
 
 async fn fetch_build_number(
@@ -602,14 +580,7 @@ async fn fetch_build_number(
         .bind(build_id)
         .fetch_one(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, build_id = %build_id, "failed to fetch build number");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch build number",
-            )
-        })
+        .map_err(crate::util::map_store_error("Failed to fetch build number"))
 }
 
 // ── Build insert with retry ──────────────────────────────────────
@@ -1065,7 +1036,7 @@ fn build_list_conditions(
             format!("({})", clauses.join(" OR "))
         });
     }
-    if let Some(actor) = normalize_optional(params.actor.clone()) {
+    if let Some(actor) = crate::util::trim_opt(params.actor.clone()) {
         if actor.chars().count() > MAX_ACTOR_FILTER_CHARS {
             return Err(invalid_input("actor must be at most 320 characters"));
         }
@@ -1101,7 +1072,7 @@ fn build_list_conditions(
             bind_values.len()
         ));
     }
-    if let Some(q) = normalize_optional(params.q.clone()) {
+    if let Some(q) = crate::util::trim_opt(params.q.clone()) {
         if q.chars().count() > 200 {
             return Err(invalid_input("q must be at most 200 characters"));
         }
@@ -1265,15 +1236,13 @@ pub async fn preview_build_changelog(
     Query(params): Query<BuildChangelogPreviewQuery>,
 ) -> ApiResult<BuildChangelogPreviewResponse> {
     let pool = state.db.clone();
-    let effective = resolve_effective_project_role(
+    crate::project_rbac::require_project_access(
         &pool,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         &project_id,
-        &auth.0.auth_source,
+        ProjectPermission::TriggerBuild,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::TriggerBuild)?;
 
     let project = sqlx::query("SELECT repository_id, default_branch FROM projects WHERE id = ?1")
         .bind(&project_id)
@@ -1304,9 +1273,9 @@ pub async fn preview_build_changelog(
         ));
     }
 
-    let commit_sha = normalize_optional(params.commit_sha);
-    let branch = normalize_optional(params.branch)
-        .or_else(|| normalize_optional(project.get::<Option<String>, _>("default_branch")));
+    let commit_sha = crate::util::trim_opt(params.commit_sha);
+    let branch = crate::util::trim_opt(params.branch)
+        .or_else(|| crate::util::trim_opt(project.get::<Option<String>, _>("default_branch")));
     // The dialog shows the head commit's subject next to its hash, so read
     // both from the source. Drafted notes list commits oldest first and skip
     // some, so their first line is not the head commit.
@@ -1467,20 +1436,18 @@ pub async fn create_build(
 ) -> Result<(StatusCode, Json<CreateBuildResponse>), (StatusCode, Json<ApiError>)> {
     let pool = state.db.clone();
 
-    let effective = resolve_effective_project_role(
+    crate::project_rbac::require_project_access(
         &pool,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         &project_id,
-        &auth.0.auth_source,
+        ProjectPermission::TriggerBuild,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::TriggerBuild)?;
 
-    let requested_branch = normalize_optional(req.branch);
-    let mut commit_sha = normalize_optional(req.commit_sha);
-    let trigger_ref = normalize_optional(req.trigger_ref);
-    let changelog = normalize_optional(req.changelog);
+    let requested_branch = crate::util::trim_opt(req.branch);
+    let mut commit_sha = crate::util::trim_opt(req.commit_sha);
+    let trigger_ref = crate::util::trim_opt(req.trigger_ref);
+    let changelog = crate::util::trim_opt(req.changelog);
     if changelog.as_ref().is_some_and(|value| value.len() > 4_000) {
         return Err(api_err(
             StatusCode::BAD_REQUEST,
@@ -1489,7 +1456,7 @@ pub async fn create_build(
         ));
     }
     let rehearsal = req.rehearsal.unwrap_or(false);
-    let store_notes = normalize_optional(req.store_notes);
+    let store_notes = crate::util::trim_opt(req.store_notes);
     if store_notes
         .as_ref()
         .is_some_and(|value| value.chars().count() > 4_000)
@@ -1519,7 +1486,8 @@ pub async fn create_build(
         ));
     }
 
-    let default_branch = normalize_optional(project_row.get::<Option<String>, _>("default_branch"));
+    let default_branch =
+        crate::util::trim_opt(project_row.get::<Option<String>, _>("default_branch"));
     let branch = requested_branch.or_else(|| {
         if commit_sha.is_none() {
             default_branch.clone()
@@ -1591,7 +1559,7 @@ pub async fn create_build(
     }
 
     // The request's workflow, else the pipeline's default.
-    let workflow = match normalize_optional(req.workflow) {
+    let workflow = match crate::util::trim_opt(req.workflow) {
         Some(name) => Some(crate::pipelines::normalize_workflow_name(&name)?),
         None => pipeline_row.try_get("workflow").ok().flatten(),
     };
@@ -1714,7 +1682,7 @@ pub async fn create_build(
         "created_by": auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "build_created",
@@ -1875,11 +1843,11 @@ async fn query_build_actors(
     let mut conditions = vec!["builds.trigger_actor IS NOT NULL".to_string()];
     let mut binds = Vec::new();
     push_viewer_scope(viewer, &mut conditions, &mut binds);
-    if let Some(project_id) = normalize_optional(params.project_id.clone()) {
+    if let Some(project_id) = crate::util::trim_opt(params.project_id.clone()) {
         binds.push(project_id);
         conditions.push(format!("builds.project_id = ?{}", binds.len()));
     }
-    if let Some(q) = normalize_optional(params.q.clone()) {
+    if let Some(q) = crate::util::trim_opt(params.q.clone()) {
         if q.chars().count() > 200 {
             return Err(invalid_input("q must be at most 200 characters"));
         }
@@ -2023,15 +1991,13 @@ async fn wait_for_build_change(
         return Ok(());
     };
     let project_id: String = row.get("project_id");
-    let effective = resolve_effective_project_role(
+    crate::project_rbac::require_project_access(
         pool,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         &project_id,
-        &auth.0.auth_source,
+        ProjectPermission::Read,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::Read)?;
     let status: String = row.get("status");
     let updated_at: i64 = row.get("updated_at");
     let since = since.unwrap_or(updated_at);
@@ -2092,15 +2058,13 @@ pub async fn get_build(
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
 
     let project_id: String = build_row.get("project_id");
-    let effective = resolve_effective_project_role(
+    let effective = crate::project_rbac::require_project_access(
         pool,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         &project_id,
-        &auth.0.auth_source,
+        ProjectPermission::Read,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::Read)?;
 
     let mut build = row_to_redacted_build(&build_row);
     if let Some(approval) = build
@@ -2227,15 +2191,13 @@ pub async fn cancel_build(
         .map_err(map_store_error("Failed to fetch build"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
 
-    let effective = resolve_effective_project_role(
+    crate::project_rbac::require_project_access(
         pool,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         &project_id,
-        &auth.0.auth_source,
+        ProjectPermission::CancelBuild,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::CancelBuild)?;
 
     let build = transition_build(
         pool,
@@ -2251,7 +2213,7 @@ pub async fn cancel_build(
         "from_status": build.status,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         "build_canceled",
@@ -2345,14 +2307,7 @@ pub(crate) async fn record_build_approval(
     .bind(build_id)
     .execute(&mut *tx)
     .await
-    .map_err(|e| {
-        error!(error = %e, build_id, "failed to record build approval");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to record approval",
-        )
-    })?;
+    .map_err(crate::util::map_store_error("Failed to record approval"))?;
     if updated.rows_affected() == 0 {
         return Err(api_err(
             StatusCode::CONFLICT,
@@ -2372,22 +2327,10 @@ pub(crate) async fn record_build_approval(
     .bind(now)
     .execute(&mut *tx)
     .await
-    .map_err(|e| {
-        error!(error = %e, build_id, "failed to record approval event");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to record approval",
-        )
-    })?;
-    tx.commit().await.map_err(|e| {
-        error!(error = %e, build_id, "failed to commit build approval");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to record approval",
-        )
-    })?;
+    .map_err(crate::util::map_store_error("Failed to record approval"))?;
+    tx.commit()
+        .await
+        .map_err(crate::util::map_store_error("Failed to record approval"))?;
     Ok((to_status, event_reason))
 }
 
@@ -2461,7 +2404,7 @@ async fn decide_build_approval(
     decision: BuildApprovalState,
 ) -> ApiResult<BuildApprovalResponse> {
     let pool = &state.db;
-    let reason = normalize_optional(body.and_then(|Json(body)| body.reason));
+    let reason = crate::util::trim_opt(body.and_then(|Json(body)| body.reason));
     if reason
         .as_ref()
         .is_some_and(|reason| reason.len() > MAX_APPROVAL_REASON_LENGTH)
@@ -2539,7 +2482,7 @@ async fn decide_build_approval(
         "reason": reason,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         audit_action,
@@ -2624,15 +2567,13 @@ pub(crate) async fn queue_rerun(
     let source_build_number: i64 = source_row.get("build_number");
 
     // Check project-level TriggerBuild permission
-    let effective = resolve_effective_project_role(
+    crate::project_rbac::require_project_access(
         pool,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         &project_id,
-        &auth.0.auth_source,
+        ProjectPermission::TriggerBuild,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::TriggerBuild)?;
 
     // A rerun must remain bound to the exact source an Owner/Admin currently
     // trusts for this project. Legacy snapshots can be upgraded only when
@@ -2652,14 +2593,9 @@ pub(crate) async fn queue_rerun(
     .bind(&project_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, project_id = %project_id, "failed to resolve project source for rerun");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to resolve project source",
-        )
-    })?
+    .map_err(crate::util::map_store_error(
+        "Failed to resolve project source",
+    ))?
     .ok_or_else(|| {
         api_err(
             StatusCode::NOT_FOUND,
@@ -2876,7 +2812,7 @@ pub(crate) async fn queue_rerun(
         "created_by": auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         if retry_steps.is_some() {
@@ -3472,8 +3408,8 @@ pub async fn create_scheduled_build(
                 "Project is not linked to a source repository",
             )
         })?;
-    let branch = normalize_optional(schedule.branch.clone())
-        .or_else(|| normalize_optional(row.get::<Option<String>, _>("default_branch")))
+    let branch = crate::util::trim_opt(schedule.branch.clone())
+        .or_else(|| crate::util::trim_opt(row.get::<Option<String>, _>("default_branch")))
         .ok_or_else(|| {
             api_err(
                 StatusCode::CONFLICT,

@@ -34,13 +34,10 @@ export function PipelineBuilds(props: {
   const save = async () => {
     const now = sheet.draft()
     if (!now) return
-    try {
-      await actions.update.mutate(buildChanges(props.pipeline, now))
-      sheet.close()
-      overlays.notify('Saved')
-    } catch {
-      // The sheet stays open and says so.
-    }
+    await sheet.submit(
+      () => actions.update.mutate(buildChanges(props.pipeline, now)),
+      () => overlays.notify('Saved'),
+    )
   }
 
   return (

@@ -3,6 +3,7 @@
 // cover them.
 
 import { docsOrigin, markdownUrl } from './markdown-convert'
+import { isRecord, shellVariable, singleQuote } from './shared'
 
 type Json = Record<string, unknown>
 
@@ -18,10 +19,6 @@ export interface OperationRef {
 }
 
 const methods = ['get', 'put', 'post', 'delete', 'patch', 'head', 'options']
-
-function isRecord(value: unknown): value is Json {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
 
 function text(value: unknown) {
   return typeof value === 'string' ? value.trim() : ''
@@ -182,14 +179,6 @@ export function isProtected(operation: Json) {
         isRecord(requirement) && Object.keys(requirement).length > 0,
     )
   )
-}
-
-function shellVariable(name: string) {
-  return `$${name.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`
-}
-
-function singleQuote(value: string) {
-  return `'${value.replace(/'/g, `'\\''`)}'`
 }
 
 export function curlExample(document: OpenAPIDocumentLike, ref: OperationRef) {

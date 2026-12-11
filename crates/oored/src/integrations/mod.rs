@@ -88,10 +88,9 @@ use tracing::{error, info, warn};
 use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
-use crate::store::write_audit_log;
 use crate::util::{api_err, log_api_err, map_store_error};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 pub(crate) struct CommitSummary {
     pub title: String,
@@ -192,14 +191,7 @@ pub(crate) async fn resolve_branch_head(
     .bind(repository_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, repository_id = %repository_id, "failed to load source revision target");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load the linked repository",
-        )
-    })?
+    .map_err(crate::util::map_store_error("Failed to load the linked repository"))?
     .ok_or_else(|| {
         api_err(
             StatusCode::CONFLICT,
@@ -280,14 +272,7 @@ pub(crate) async fn compare_commits(
     .bind(repository_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, repository_id = %repository_id, "failed to load source comparison target");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load the linked repository",
-        )
-    })?
+    .map_err(crate::util::map_store_error("Failed to load the linked repository"))?
     .ok_or_else(|| {
         api_err(
             StatusCode::CONFLICT,
@@ -724,14 +709,9 @@ pub async fn delete_integration(
 
     let active_builds = count_active_builds_for_integration(pool, &id)
         .await
-        .map_err(|e| {
-            error!(error = %e, integration_id = %id, "failed to inspect active builds before deleting integration");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to check whether the source is in use",
-            )
-        })?;
+        .map_err(crate::util::map_store_error(
+            "Failed to check whether the source is in use",
+        ))?;
     if active_builds > 0 {
         return Err(api_err(
             StatusCode::CONFLICT,
@@ -751,7 +731,7 @@ pub async fn delete_integration(
         "deleted_by": auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         "integration_deleted",
@@ -896,14 +876,7 @@ pub async fn list_source_repositories(
             let provider = row
                 .get::<String, _>("source_provider")
                 .parse::<ScmProvider>()
-                .map_err(|provider| {
-                    error!(provider, "stored integration has an invalid provider");
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "store_error",
-                        "Failed to list repositories",
-                    )
-                })?;
+                .map_err(crate::util::map_store_error("Failed to list repositories"))?;
 
             Ok(SourceRepository {
                 repository: row_to_repository(row),
@@ -939,14 +912,9 @@ pub async fn repository_avatar(
     .bind(&id)
     .fetch_optional(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, repository_id = %id, "failed to load GitLab repository avatar");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load the repository avatar",
-        )
-    })?
+    .map_err(crate::util::map_store_error(
+        "Failed to load the repository avatar",
+    ))?
     .ok_or_else(|| {
         api_err(
             StatusCode::NOT_FOUND,

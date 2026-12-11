@@ -6,7 +6,7 @@ import {
   getReleaseNotesOptions,
 } from '@oore/client/solid-query'
 import { useMutation, useQuery } from '@tanstack/solid-query'
-import { scoped, spared, when } from './cache'
+import { optional, when } from './cache'
 import { client } from './client'
 import { registeringPoll } from './tester-build'
 
@@ -18,13 +18,11 @@ export function useReleaseNotes(
   return useQuery(() => {
     const version = versionName()
     return when(
-      spared(
-        scoped(
-          getReleaseNotesOptions({
-            client: client(),
-            path: { project_id: projectId(), version_name: version ?? '' },
-          }),
-        ),
+      optional(
+        getReleaseNotesOptions({
+          client: client(),
+          path: { project_id: projectId(), version_name: version ?? '' },
+        }),
       ),
       !!version,
     )
@@ -46,13 +44,11 @@ export function useStartRegistration(pipelineId: () => string) {
 /** Follows a registration until the phone reports back or it expires. */
 export function useRegistration(registrationId: () => string) {
   return useQuery(() => ({
-    ...spared(
-      scoped(
-        getDeviceRegistrationOptions({
-          client: client(),
-          path: { registration_id: registrationId() },
-        }),
-      ),
+    ...optional(
+      getDeviceRegistrationOptions({
+        client: client(),
+        path: { registration_id: registrationId() },
+      }),
     ),
     refetchInterval: (query) => registeringPoll(query.state.data),
   }))

@@ -397,7 +397,14 @@ fn check_credentials(credentials: &RunnerAppStoreUploadCredentials) -> anyhow::R
     Ok(())
 }
 
-async fn upload_ipa_with(
+#[derive(Clone, Copy)]
+enum AltoolAction {
+    Upload,
+    Validate,
+}
+
+async fn run_altool_with_retry(
+    action: AltoolAction,
     program: &Path,
     ipa: &Path,
     credentials: &RunnerAppStoreUploadCredentials,
@@ -407,51 +414,86 @@ async fn upload_ipa_with(
 ) -> anyhow::Result<String> {
     check_credentials(credentials)?;
     let _key = write_private_key(key_dir, credentials)?;
-    // Whether an earlier attempt may have delivered the IPA before failing.
+    // Whether an earlier upload attempt may have delivered the IPA before failing.
     let mut maybe_uploaded = false;
     let mut attempt = 1;
     loop {
-        let output = run_altool(
-            program,
-            altool_upload_args(ipa, credentials),
-            key_dir,
-            limit,
-        )
-        .await?;
+        let args = match action {
+            AltoolAction::Upload => altool_upload_args(ipa, credentials),
+            AltoolAction::Validate => altool_validate_args(ipa, credentials),
+        };
+        let output = run_altool(program, args, key_dir, limit).await?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         let result = altool_result(&stdout);
         if output.status.success() && altool_product_errors(result.as_ref()).is_empty() {
+            let default_msg = match action {
+                AltoolAction::Upload => "Uploaded to App Store Connect",
+                AltoolAction::Validate => "App Store Connect validated the IPA",
+            };
             return Ok(result
                 .as_ref()
                 .and_then(|value| value.get("success-message"))
                 .and_then(Value::as_str)
-                .unwrap_or("Uploaded to App Store Connect")
+                .unwrap_or(default_msg)
                 .to_string());
         }
         let combined = format!("{stdout}\n{stderr}");
-        if maybe_uploaded && is_duplicate_upload(&combined) {
+        if matches!(action, AltoolAction::Upload)
+            && maybe_uploaded
+            && is_duplicate_upload(&combined)
+        {
             return Ok(
                 "Uploaded to App Store Connect. The first attempt's reply was lost, and Apple already has this build"
                     .to_string(),
             );
         }
         if attempt == 1 && is_transient_altool_failure(&combined) {
-            maybe_uploaded = !is_pre_upload_failure(&combined);
+            if matches!(action, AltoolAction::Upload) {
+                maybe_uploaded = !is_pre_upload_failure(&combined);
+            }
             attempt += 1;
             tokio::time::sleep(retry_delay).await;
             continue;
         }
-        let hint = if is_duplicate_upload(&combined) {
-            DUPLICATE_BUILD_HINT
-        } else {
-            ""
-        };
-        anyhow::bail!(
-            "App Store Connect upload failed: {}{hint}",
-            summarize_altool_failure(&stdout, &stderr)
-        );
+        match action {
+            AltoolAction::Upload => {
+                let hint = if is_duplicate_upload(&combined) {
+                    DUPLICATE_BUILD_HINT
+                } else {
+                    ""
+                };
+                anyhow::bail!(
+                    "App Store Connect upload failed: {}{hint}",
+                    summarize_altool_failure(&stdout, &stderr)
+                );
+            }
+            AltoolAction::Validate => anyhow::bail!(
+                "App Store Connect validation failed: {}",
+                summarize_altool_failure(&stdout, &stderr)
+            ),
+        }
     }
+}
+
+async fn upload_ipa_with(
+    program: &Path,
+    ipa: &Path,
+    credentials: &RunnerAppStoreUploadCredentials,
+    key_dir: &Path,
+    limit: Duration,
+    retry_delay: Duration,
+) -> anyhow::Result<String> {
+    run_altool_with_retry(
+        AltoolAction::Upload,
+        program,
+        ipa,
+        credentials,
+        key_dir,
+        limit,
+        retry_delay,
+    )
+    .await
 }
 
 /// How to fix a build number Apple already has, for either way of
@@ -484,40 +526,16 @@ async fn validate_ipa_with(
     limit: Duration,
     retry_delay: Duration,
 ) -> anyhow::Result<String> {
-    check_credentials(credentials)?;
-    let _key = write_private_key(key_dir, credentials)?;
-    let mut attempt = 1;
-    loop {
-        let output = run_altool(
-            program,
-            altool_validate_args(ipa, credentials),
-            key_dir,
-            limit,
-        )
-        .await?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let result = altool_result(&stdout);
-        if output.status.success() && altool_product_errors(result.as_ref()).is_empty() {
-            return Ok(result
-                .as_ref()
-                .and_then(|value| value.get("success-message"))
-                .and_then(Value::as_str)
-                .unwrap_or("App Store Connect validated the IPA")
-                .to_string());
-        }
-        let combined = format!("{stdout}\n{stderr}");
-        // Validation sends nothing that counts, so it is always safe to retry.
-        if attempt == 1 && is_transient_altool_failure(&combined) {
-            attempt += 1;
-            tokio::time::sleep(retry_delay).await;
-            continue;
-        }
-        anyhow::bail!(
-            "App Store Connect validation failed: {}",
-            summarize_altool_failure(&stdout, &stderr)
-        );
-    }
+    run_altool_with_retry(
+        AltoolAction::Validate,
+        program,
+        ipa,
+        credentials,
+        key_dir,
+        limit,
+        retry_delay,
+    )
+    .await
 }
 
 /// The publish result for an uploaded IPA, from the app identity the runner
@@ -617,32 +635,6 @@ const MAX_DESCRIPTION_CHARS: usize = 4000;
 const MAX_KEYWORDS_CHARS: usize = 100;
 const MAX_PROMOTIONAL_TEXT_CHARS: usize = 170;
 
-fn listing_file(
-    dir: &Path,
-    file: &str,
-    max_chars: Option<usize>,
-) -> anyhow::Result<Option<String>> {
-    let path = dir.join(file);
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let text = fs::read_to_string(&path)?;
-    let text = text.trim();
-    if text.is_empty() {
-        return Ok(None);
-    }
-    if let Some(max) = max_chars
-        && text.chars().count() > max
-    {
-        anyhow::bail!(
-            "{} is {} characters; App Store Connect takes at most {max}",
-            path.display(),
-            text.chars().count()
-        );
-    }
-    Ok(Some(text.to_string()))
-}
-
 /// Reads the App Store listing in fastlane's layout:
 /// `<dir>/<locale>/description.txt`, `keywords.txt`,
 /// `promotional_text.txt`, `marketing_url.txt` and `support_url.txt`.
@@ -670,17 +662,15 @@ pub(crate) fn read_listing_dir(
         if locale.is_empty() || locale == "default" || locale == "review_information" {
             continue;
         }
+        let field =
+            |name, max| crate::publish::read_listing_field(&path, name, max, "App Store Connect");
         let listing = AppStoreListing {
             locale,
-            description: listing_file(&path, "description.txt", Some(MAX_DESCRIPTION_CHARS))?,
-            keywords: listing_file(&path, "keywords.txt", Some(MAX_KEYWORDS_CHARS))?,
-            promotional_text: listing_file(
-                &path,
-                "promotional_text.txt",
-                Some(MAX_PROMOTIONAL_TEXT_CHARS),
-            )?,
-            marketing_url: listing_file(&path, "marketing_url.txt", None)?,
-            support_url: listing_file(&path, "support_url.txt", None)?,
+            description: field("description.txt", Some(MAX_DESCRIPTION_CHARS))?,
+            keywords: field("keywords.txt", Some(MAX_KEYWORDS_CHARS))?,
+            promotional_text: field("promotional_text.txt", Some(MAX_PROMOTIONAL_TEXT_CHARS))?,
+            marketing_url: field("marketing_url.txt", None)?,
+            support_url: field("support_url.txt", None)?,
         };
         if listing
             != (AppStoreListing {

@@ -74,6 +74,20 @@ export function useSheetDraft<Draft>(
     onFlush(close)
     after()
   }
+  const submit = async <Result>(
+    send: () => Promise<Result>,
+    after?: (result: Result) => void,
+  ): Promise<boolean> => {
+    try {
+      const result = await send()
+      close()
+      after?.(result)
+      return true
+    } catch {
+      // The sheet stays open and displays the mutation's refusal.
+      return false
+    }
+  }
   const error = (
     asked?: SheetMutationState,
     fallback = 'Could not save',
@@ -90,6 +104,7 @@ export function useSheetDraft<Draft>(
     setMissing,
     close,
     closeAnd,
+    submit,
     error,
   }
 }

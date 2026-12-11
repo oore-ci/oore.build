@@ -8,7 +8,7 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, BuildInsightsDay, BuildInsightsResponse, BuildOutcomeTotals, BuildQueueSnapshot,
+    BuildInsightsDay, BuildInsightsResponse, BuildOutcomeTotals, BuildQueueSnapshot,
     DurationPercentiles, FailingPipelineInsights, ProjectBuildInsights,
 };
 use serde::Deserialize;
@@ -18,7 +18,7 @@ use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::util::{api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 const DAY: i64 = 86_400;
 const WINDOWS: [i64; 4] = [7, 14, 30, 90];

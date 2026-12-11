@@ -9,7 +9,7 @@ import {
 import { useQuery } from '@tanstack/solid-query'
 import { createMemo, createSignal, For, Show } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped, spared, when } from '../data/cache'
+import { optional, scoped, when } from '../data/cache'
 import { client } from '../data/client'
 import { seesEveryApp } from '../data/permissions'
 import { session } from '../data/session'
@@ -44,16 +44,12 @@ export default function ApiTokens() {
     scoped(listApiTokensOptions({ client: client(), query: { limit: MOST } })),
   )
   const apps = useQuery(() =>
-    spared(
-      scoped(listProjectsOptions({ client: client(), query: { limit: 100 } })),
-    ),
+    optional(listProjectsOptions({ client: client(), query: { limit: 100 } })),
   )
   // Only admins may list accounts, so only they offer a service account.
   const accounts = useQuery(() =>
     when(
-      spared(
-        scoped(listUsersOptions({ client: client(), query: { limit: 200 } })),
-      ),
+      optional(listUsersOptions({ client: client(), query: { limit: 200 } })),
       admin(),
     ),
   )
@@ -82,13 +78,10 @@ export default function ApiTokens() {
   const create = async () => {
     const now = edit()
     if (!now) return
-    try {
-      const token = await actions.create.mutate(tokenBody(now, nowSeconds()))
-      setMade({ name: token.name, value: token.token })
-      sheet.close()
-    } catch {
-      // The sheet stays open and says so.
-    }
+    await sheet.submit(
+      () => actions.create.mutate(tokenBody(now, nowSeconds())),
+      (token) => setMade({ name: token.name, value: token.token }),
+    )
   }
   const revoke = (token: ApiTokenSummary) =>
     runner.confirmAndRun(

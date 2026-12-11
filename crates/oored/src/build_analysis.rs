@@ -7,7 +7,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use oore_contract::{
-    AnalyzerCounts, AnalyzerDiagnostic, ApiError, BuildAnalysis, BuildAnalysisBaseline,
+    AnalyzerCounts, AnalyzerDiagnostic, BuildAnalysis, BuildAnalysisBaseline,
     BuildAnalysisResponse, OkResponse, RunnerAnalyzerReport,
 };
 use sqlx::{Row, SqlitePool};
@@ -19,7 +19,7 @@ use crate::logs::require_build_log_read;
 use crate::runners::RunnerAuth;
 use crate::util::{api_err, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 /// Diagnostics kept per build; the counts include every diagnostic.
 const MAX_DIAGNOSTICS: usize = 50;

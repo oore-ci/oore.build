@@ -375,7 +375,7 @@ async fn auto_complete_local_setup_if_needed(
             .await
             .map_err(map_store_error("Failed to load local owner"))?;
 
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&owner_user_id),
         "owner_created_auto_local",
@@ -481,12 +481,11 @@ pub(crate) fn oidc_config_from_state_file(
 
     // C2: Decrypt client secret; the decrypted value is used briefly and dropped
     let secret = if let Some(s) = state_file.oidc_secret.as_ref() {
-        let decrypted = crate::crypto::decrypt(&s.encrypted_client_secret, encryption_key)
-            .map_err(log_api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "decryption_error",
-                "Failed to decrypt OIDC client secret",
-            ))?;
+        let decrypted = crate::crypto::decrypt_api(
+            &s.encrypted_client_secret,
+            encryption_key,
+            "Failed to decrypt OIDC client secret",
+        )?;
         Some(decrypted)
     } else {
         None
@@ -840,10 +839,27 @@ pub async fn oidc_callback(
             ));
         }
     };
-    // Create session linked to user_id
-    let session_token = state
-        .sessions
-        .create_session(&user_id, DEFAULT_SESSION_TTL)
+    let (session_token, session_info) = issue_session(&state.sessions, &user_id).await?;
+
+    Ok(Json(OidcCallbackResponse {
+        session_token,
+        expires_at: session_info.expires_at,
+        user: AuthenticatedUser {
+            email: user_email,
+            oidc_subject: subject,
+            user_id: Some(user_id),
+            role: Some(user_role),
+            avatar_url: user_avatar_url,
+        },
+    }))
+}
+
+async fn issue_session(
+    sessions: &crate::session::SessionStore,
+    user_id: &str,
+) -> Result<(String, crate::session::SessionInfo), crate::util::ApiFailure> {
+    let session_token = sessions
+        .create_session(user_id, DEFAULT_SESSION_TTL)
         .await
         .map_err(log_api_err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -851,8 +867,7 @@ pub async fn oidc_callback(
             "Failed to create session",
         ))?;
 
-    let session_info = state
-        .sessions
+    let session_info = sessions
         .validate_session(&session_token)
         .await
         .map_err(log_api_err(
@@ -869,17 +884,7 @@ pub async fn oidc_callback(
             )
         })?;
 
-    Ok(Json(OidcCallbackResponse {
-        session_token,
-        expires_at: session_info.expires_at,
-        user: AuthenticatedUser {
-            email: user_email,
-            oidc_subject: subject,
-            user_id: Some(user_id),
-            role: Some(user_role),
-            avatar_url: user_avatar_url,
-        },
-    }))
+    Ok((session_token, session_info))
 }
 
 /// `POST /v1/auth/logout`
@@ -1094,32 +1099,7 @@ pub async fn local_login(
     let oidc_subject: String = row.get("oidc_subject");
     let avatar_url: Option<String> = row.get("avatar_url");
 
-    let session_token = state
-        .sessions
-        .create_session(&user_id, DEFAULT_SESSION_TTL)
-        .await
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "session_error",
-            "Failed to create session",
-        ))?;
-
-    let session_info = state
-        .sessions
-        .validate_session(&session_token)
-        .await
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "session_error",
-            "Failed to validate session",
-        ))?
-        .ok_or_else(|| {
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "session_error",
-                "Session created but could not be validated",
-            )
-        })?;
+    let (session_token, session_info) = issue_session(&state.sessions, &user_id).await?;
 
     if let Some(capability_id) = recovery_id {
         let details = serde_json::json!({
@@ -1258,7 +1238,7 @@ pub async fn trusted_proxy_login(
             "peer_ip": peer_addr.ip().to_string(),
         })
         .to_string();
-        let _ = write_audit_log(
+        crate::store::audit_event(
             pool,
             None,
             "trusted_proxy_login_blocked_untrusted_peer",
@@ -1327,7 +1307,7 @@ pub async fn trusted_proxy_login(
         .await
         .map_err(map_store_error("Failed to activate user"))?;
 
-        let _ = write_audit_log(
+        crate::store::audit_event(
             pool,
             Some(&user_id),
             "user_activated",
@@ -1341,39 +1321,14 @@ pub async fn trusted_proxy_login(
         current_subject
     };
 
-    let session_token = state
-        .sessions
-        .create_session(&user_id, DEFAULT_SESSION_TTL)
-        .await
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "session_error",
-            "Failed to create session",
-        ))?;
-
-    let session_info = state
-        .sessions
-        .validate_session(&session_token)
-        .await
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "session_error",
-            "Failed to validate session",
-        ))?
-        .ok_or_else(|| {
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "session_error",
-                "Session created but could not be validated",
-            )
-        })?;
+    let (session_token, session_info) = issue_session(&state.sessions, &user_id).await?;
 
     let details = serde_json::json!({
         "email": user_email,
         "peer_ip": peer_addr.ip().to_string(),
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&user_id),
         "trusted_proxy_login_succeeded",

@@ -274,6 +274,25 @@ pub fn require_project_permission(
     }
 }
 
+/// Resolve the caller's effective project role and require `permission` in one call.
+pub async fn require_project_access(
+    pool: &sqlx::SqlitePool,
+    session: &crate::session::SessionInfo,
+    project_id: &str,
+    permission: ProjectPermission,
+) -> Result<EffectiveProjectRole, crate::util::ApiFailure> {
+    let effective = resolve_effective_project_role(
+        pool,
+        &session.user_id,
+        &session.role,
+        project_id,
+        &session.auth_source,
+    )
+    .await?;
+    require_project_permission(&effective, permission)?;
+    Ok(effective)
+}
+
 /// Resolve project membership for a direct pipeline-id route and require the
 /// requested project permission. Returns the pipeline's project id.
 pub async fn require_pipeline_project_permission(

@@ -533,15 +533,13 @@ pub async fn stream_events(
     let project_id = query.project_id.filter(|id| !id.trim().is_empty());
 
     if let Some(project_id) = &project_id {
-        let effective = resolve_effective_project_role(
+        crate::project_rbac::require_project_access(
             &state.db,
-            &session.user_id,
-            &session.role,
+            &session,
             project_id,
-            &session.auth_source,
+            ProjectPermission::Read,
         )
         .await?;
-        require_project_permission(&effective, ProjectPermission::Read)?;
     }
 
     let Some(admission) = state.events.acquire(&session.user_id, &session.limit_key()) else {
