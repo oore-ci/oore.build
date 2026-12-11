@@ -694,7 +694,7 @@ fn snapshot_paths(install_root: &Path, paths: &[&str]) -> anyhow::Result<tempfil
             }
         };
         anyhow::ensure!(
-            metadata.uid() == current_effective_uid(),
+            metadata.uid() == crate::current_effective_uid(),
             "existing install path has an unexpected owner: {}",
             source.display()
         );
@@ -761,7 +761,7 @@ fn validate_install_root(install_root: &Path) -> anyhow::Result<()> {
         install_root.display()
     );
     anyhow::ensure!(
-        metadata.uid() == current_effective_uid(),
+        metadata.uid() == crate::current_effective_uid(),
         "the Oore install root has an unexpected owner: {}",
         install_root.display()
     );
@@ -783,7 +783,7 @@ fn require_owned_directory(path: &Path) -> anyhow::Result<()> {
         path.display()
     );
     anyhow::ensure!(
-        metadata.uid() == current_effective_uid(),
+        metadata.uid() == crate::current_effective_uid(),
         "path has an unexpected owner: {}",
         path.display()
     );
@@ -803,7 +803,8 @@ fn validate_staged_archive(path: &Path, expected_name: &str) -> anyhow::Result<(
         "staged archive is not a regular file"
     );
     anyhow::ensure!(
-        metadata.uid() == current_effective_uid() && metadata.permissions().mode() & 0o022 == 0,
+        metadata.uid() == crate::current_effective_uid()
+            && metadata.permissions().mode() & 0o022 == 0,
         "staged archive has unsafe ownership or permissions"
     );
     anyhow::ensure!(
@@ -857,7 +858,7 @@ fn require_owned_regular_file(path: &Path, executable: bool) -> anyhow::Result<(
         path.display()
     );
     anyhow::ensure!(
-        metadata.uid() == current_effective_uid(),
+        metadata.uid() == crate::current_effective_uid(),
         "path has an unexpected owner: {}",
         path.display()
     );
@@ -885,7 +886,7 @@ fn validate_owned_tree(root: &Path) -> anyhow::Result<()> {
         root.display()
     );
     anyhow::ensure!(
-        metadata.uid() == current_effective_uid(),
+        metadata.uid() == crate::current_effective_uid(),
         "path has an unexpected owner: {}",
         root.display()
     );
@@ -899,7 +900,7 @@ fn validate_owned_tree(root: &Path) -> anyhow::Result<()> {
         let path = entry.path();
         let metadata = fs::symlink_metadata(&path)?;
         anyhow::ensure!(
-            metadata.uid() == current_effective_uid(),
+            metadata.uid() == crate::current_effective_uid(),
             "path has an unexpected owner: {}",
             path.display()
         );
@@ -964,11 +965,6 @@ pub(crate) fn validate_release_base_url(value: &str) -> anyhow::Result<()> {
         "OORE_RELEASE_BASE_URL must use HTTPS, except for a loopback test server"
     );
     Ok(())
-}
-
-fn current_effective_uid() -> u32 {
-    // SAFETY: `geteuid` has no arguments, pointer requirements, or failure state.
-    unsafe { libc::geteuid() }
 }
 
 #[cfg(test)]

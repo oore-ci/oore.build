@@ -1,154 +1,77 @@
 import { BUILD_IDS } from '../seed'
 import type { BuildLogChunk } from '@oore/client/models'
 
-const flutterBuildLogs: Array<BuildLogChunk> = [
-  { sequence: 0, content: '$ flutter pub get', stream: 'stdout' },
-  { sequence: 1, content: 'Resolving dependencies...', stream: 'stdout' },
-  {
-    sequence: 2,
-    content: '  cached_network_image 3.3.1 (3.4.1 available)',
-    stream: 'stdout',
-  },
-  { sequence: 3, content: '  dio 5.4.3+1', stream: 'stdout' },
-  { sequence: 4, content: '  flutter_bloc 8.1.6', stream: 'stdout' },
-  { sequence: 5, content: '  freezed_annotation 2.4.4', stream: 'stdout' },
-  { sequence: 6, content: '  go_router 14.2.7', stream: 'stdout' },
-  { sequence: 7, content: 'Got dependencies!', stream: 'stdout' },
-  { sequence: 8, content: '', stream: 'stdout' },
-  {
-    sequence: 9,
-    content: '$ flutter analyze --no-fatal-infos',
-    stream: 'stdout',
-  },
-  { sequence: 10, content: 'Analyzing flutter_shop...', stream: 'stdout' },
-  { sequence: 11, content: '', stream: 'stdout' },
-  {
-    sequence: 12,
-    content:
-      "  info - Unused import: 'package:flutter/foundation.dart' - lib/utils/logger.dart:3:8 - unused_import",
-    stream: 'stdout',
-  },
-  { sequence: 13, content: '', stream: 'stdout' },
-  { sequence: 14, content: '1 issue found. (1 info)', stream: 'stdout' },
-  { sequence: 15, content: '', stream: 'stdout' },
-  {
-    sequence: 16,
-    content: '$ flutter build apk --release --split-per-abi',
-    stream: 'stdout',
-  },
-  {
-    sequence: 17,
-    content: "Running Gradle task 'assembleRelease'...",
-    stream: 'stdout',
-  },
-  {
-    sequence: 18,
-    content: 'Note: Some input files use or override a deprecated API.',
-    stream: 'stderr',
-  },
-  {
-    sequence: 19,
-    content: 'Note: Recompile with -Xlint:deprecation for details.',
-    stream: 'stderr',
-  },
-  {
-    sequence: 20,
-    content: 'Note: Some input files use unchecked or unsafe operations.',
-    stream: 'stderr',
-  },
-  {
-    sequence: 21,
-    content:
-      'Font asset "MaterialIcons-Regular.otf" was tree-shaken, reducing it from 1645184 to 4076 bytes (99.8% reduction).',
-    stream: 'stdout',
-  },
-  {
-    sequence: 22,
-    content: "Running Gradle task 'assembleRelease'... 41.3s",
-    stream: 'stdout',
-  },
-  {
-    sequence: 23,
-    content:
-      '✓ Built build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk (18.2 MB)',
-    stream: 'stdout',
-  },
-  {
-    sequence: 24,
-    content:
-      '✓ Built build/app/outputs/flutter-apk/app-arm64-v8a-release.apk (19.1 MB)',
-    stream: 'stdout',
-  },
-  {
-    sequence: 25,
-    content:
-      '✓ Built build/app/outputs/flutter-apk/app-x86_64-release.apk (19.4 MB)',
-    stream: 'stdout',
-  },
-  { sequence: 26, content: '', stream: 'stdout' },
-  { sequence: 27, content: '$ flutter test --coverage', stream: 'stdout' },
-  { sequence: 28, content: '00:03 +12: All tests passed!', stream: 'stdout' },
-  { sequence: 29, content: 'Test coverage: 87.3%', stream: 'stdout' },
-  { sequence: 30, content: '', stream: 'stdout' },
-  { sequence: 31, content: 'Build completed successfully.', stream: 'stdout' },
-]
+/** Log lines, with the lines at `stderrAt` on stderr. */
+function lines(
+  contents: Array<string>,
+  stderrAt: Array<number> = [],
+  startSequence = 0,
+): Array<BuildLogChunk> {
+  return contents.map((content, index) => ({
+    sequence: startSequence + index,
+    content,
+    stream: stderrAt.includes(index) ? 'stderr' : 'stdout',
+  }))
+}
 
-const failedBuildLogs: Array<BuildLogChunk> = [
-  { sequence: 0, content: '$ flutter pub get', stream: 'stdout' },
-  { sequence: 1, content: 'Resolving dependencies...', stream: 'stdout' },
-  { sequence: 2, content: '  stripe_sdk 3.0.0', stream: 'stdout' },
-  { sequence: 3, content: 'Got dependencies!', stream: 'stdout' },
-  { sequence: 4, content: '', stream: 'stdout' },
-  { sequence: 5, content: '$ flutter test', stream: 'stdout' },
-  {
-    sequence: 6,
-    content:
-      '00:04 +38: test/stripe_v3/handler_test.dart: StripeV3Handler confirms a payment intent',
-    stream: 'stdout',
-  },
-  {
-    sequence: 7,
-    content:
-      '00:05 +38 -1: test/stripe_v3/handler_test.dart: StripeV3Handler rejects an expired card [E]',
-    stream: 'stderr',
-  },
-  {
-    sequence: 8,
-    content: '  Expected: PaymentStatus:<PaymentStatus.declined>',
-    stream: 'stderr',
-  },
-  {
-    sequence: 9,
-    content: '    Actual: PaymentStatus:<PaymentStatus.pending>',
-    stream: 'stderr',
-  },
-  {
-    sequence: 10,
-    content:
-      '00:09 +41 -2: test/checkout/checkout_flow_test.dart: Checkout retries after a network timeout [E]',
-    stream: 'stderr',
-  },
-  {
-    sequence: 11,
-    content: '  TimeoutException after 0:00:05.000000: Future not completed',
-    stream: 'stderr',
-  },
-  {
-    sequence: 12,
-    content: '00:11 +44 ~1 -2: Some tests failed.',
-    stream: 'stderr',
-  },
-  {
-    sequence: 13,
-    content: '[oore-tests] 47 tests: 44 passed, 2 failed, 1 skipped',
-    stream: 'stdout',
-  },
-  {
-    sequence: 14,
-    content: 'Build failed: flutter test exited with code 1',
-    stream: 'stderr',
-  },
-]
+const flutterBuildLogs = lines(
+  [
+    '$ flutter pub get',
+    'Resolving dependencies...',
+    '  cached_network_image 3.3.1 (3.4.1 available)',
+    '  dio 5.4.3+1',
+    '  flutter_bloc 8.1.6',
+    '  freezed_annotation 2.4.4',
+    '  go_router 14.2.7',
+    'Got dependencies!',
+    '',
+    '$ flutter analyze --no-fatal-infos',
+    'Analyzing flutter_shop...',
+    '',
+    "  info - Unused import: 'package:flutter/foundation.dart' - lib/utils/logger.dart:3:8 - unused_import",
+    '',
+    '1 issue found. (1 info)',
+    '',
+    '$ flutter build apk --release --split-per-abi',
+    "Running Gradle task 'assembleRelease'...",
+    'Note: Some input files use or override a deprecated API.',
+    'Note: Recompile with -Xlint:deprecation for details.',
+    'Note: Some input files use unchecked or unsafe operations.',
+    'Font asset "MaterialIcons-Regular.otf" was tree-shaken, reducing it from 1645184 to 4076 bytes (99.8% reduction).',
+    "Running Gradle task 'assembleRelease'... 41.3s",
+    '✓ Built build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk (18.2 MB)',
+    '✓ Built build/app/outputs/flutter-apk/app-arm64-v8a-release.apk (19.1 MB)',
+    '✓ Built build/app/outputs/flutter-apk/app-x86_64-release.apk (19.4 MB)',
+    '',
+    '$ flutter test --coverage',
+    '00:03 +12: All tests passed!',
+    'Test coverage: 87.3%',
+    '',
+    'Build completed successfully.',
+  ],
+  [18, 19, 20],
+)
+
+const failedBuildLogs = lines(
+  [
+    '$ flutter pub get',
+    'Resolving dependencies...',
+    '  stripe_sdk 3.0.0',
+    'Got dependencies!',
+    '',
+    '$ flutter test',
+    '00:04 +38: test/stripe_v3/handler_test.dart: StripeV3Handler confirms a payment intent',
+    '00:05 +38 -1: test/stripe_v3/handler_test.dart: StripeV3Handler rejects an expired card [E]',
+    '  Expected: PaymentStatus:<PaymentStatus.declined>',
+    '    Actual: PaymentStatus:<PaymentStatus.pending>',
+    '00:09 +41 -2: test/checkout/checkout_flow_test.dart: Checkout retries after a network timeout [E]',
+    '  TimeoutException after 0:00:05.000000: Future not completed',
+    '00:11 +44 ~1 -2: Some tests failed.',
+    '[oore-tests] 47 tests: 44 passed, 2 failed, 1 skipped',
+    'Build failed: flutter test exited with code 1',
+  ],
+  [7, 8, 9, 10, 11, 12, 14],
+)
 
 function withStepMarkers(
   steps: Array<{
@@ -212,15 +135,13 @@ const runningBuildLogsWithSteps = withStepMarkers([
     name: 'checkout',
     command: 'git checkout a1b2c3d',
     status: 'succeeded',
-    logs: [
-      { sequence: 0, content: 'HEAD is now at a1b2c3d', stream: 'stdout' },
-    ],
+    logs: lines(['HEAD is now at a1b2c3d']),
   },
   {
     name: 'vm-start',
     command: 'Start a clean Tart VM for this build',
     status: 'succeeded',
-    logs: [{ sequence: 0, content: 'VM is ready', stream: 'stdout' }],
+    logs: lines(['VM is ready']),
   },
   {
     name: 'pre_build-1',
@@ -256,18 +177,6 @@ const failedBuildLogsWithSteps = withStepMarkers([
     logs: failedBuildLogs.slice(5),
   },
 ])
-
-/** Log lines, with the lines at `stderrAt` on stderr. */
-function lines(
-  contents: Array<string>,
-  stderrAt: Array<number> = [],
-): Array<BuildLogChunk> {
-  return contents.map((content, sequence) => ({
-    sequence,
-    content,
-    stream: stderrAt.includes(sequence) ? 'stderr' : 'stdout',
-  }))
-}
 
 const deviceTestsFailedLogs = withStepMarkers([
   {
@@ -328,52 +237,33 @@ const failedPublishLogs = withStepMarkers([
     name: 'checkout',
     command: 'git checkout b7c8d9e',
     status: 'succeeded',
-    logs: [
-      { sequence: 0, content: 'HEAD is now at b7c8d9e', stream: 'stdout' },
-    ],
+    logs: lines(['HEAD is now at b7c8d9e']),
   },
   {
     name: 'flutter build appbundle --release',
     command: 'flutter build appbundle --release',
     status: 'succeeded',
-    logs: [
-      {
-        sequence: 0,
-        content: "Running Gradle task 'bundleRelease'...",
-        stream: 'stdout',
-      },
-      {
-        sequence: 1,
-        content:
-          '✓ Built build/app/outputs/bundle/release/app-release.aab (38.2 MB)',
-        stream: 'stdout',
-      },
-    ],
+    logs: lines([
+      "Running Gradle task 'bundleRelease'...",
+      '✓ Built build/app/outputs/bundle/release/app-release.aab (38.2 MB)',
+    ]),
   },
   {
     name: 'artifacts',
     command: 'Upload artifacts',
     status: 'succeeded',
-    logs: [
-      {
-        sequence: 0,
-        content: 'Found 1 artifact(s) to upload',
-        stream: 'stdout',
-      },
-    ],
+    logs: lines(['Found 1 artifact(s) to upload']),
   },
   {
     name: 'publish-play',
     command: 'Upload the App Bundle to Google Play',
     status: 'failed',
-    logs: [
-      {
-        sequence: 0,
-        content:
-          '[oore-publish] Google Play rejected the request (403): The caller does not have permission',
-        stream: 'stderr',
-      },
-    ],
+    logs: lines(
+      [
+        '[oore-publish] Google Play rejected the request (403): The caller does not have permission',
+      ],
+      [0],
+    ),
   },
 ])
 
@@ -485,24 +375,20 @@ export const demoBuildLogs = {
   [BUILD_IDS.running1]: runningBuildLogsWithSteps,
   [BUILD_IDS.running2]: flutterBuildLogs.slice(0, 8),
   [BUILD_IDS.succeeded1]: succeededBuildLogsWithSteps,
-  [BUILD_IDS.succeeded2]: flutterBuildLogs.slice(0, 8).concat([
-    { sequence: 8, content: '$ flutter build apk --debug', stream: 'stdout' },
-    {
-      sequence: 9,
-      content: "Running Gradle task 'assembleDebug'...",
-      stream: 'stdout',
-    },
-    {
-      sequence: 10,
-      content: '✓ Built build/app/outputs/flutter-apk/app-debug.apk (42.6 MB)',
-      stream: 'stdout',
-    },
-    {
-      sequence: 11,
-      content: 'Build completed successfully.',
-      stream: 'stdout',
-    },
-  ]),
+  [BUILD_IDS.succeeded2]: flutterBuildLogs
+    .slice(0, 8)
+    .concat(
+      lines(
+        [
+          '$ flutter build apk --debug',
+          "Running Gradle task 'assembleDebug'...",
+          '✓ Built build/app/outputs/flutter-apk/app-debug.apk (42.6 MB)',
+          'Build completed successfully.',
+        ],
+        [],
+        8,
+      ),
+    ),
   [BUILD_IDS.failed1]: failedBuildLogsWithSteps,
   [BUILD_IDS.deviceTestsFailed]: deviceTestsFailedLogs,
   [BUILD_IDS.failed2]: gradleFailureLogs,

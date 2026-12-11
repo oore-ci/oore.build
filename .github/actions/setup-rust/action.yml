@@ -1,0 +1,65 @@
+name: Setup Rust
+description: Install the pinned Rust toolchain and configure CI build caching
+
+inputs:
+  components:
+    description: Optional comma-separated rustup components to install
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Read pinned Rust toolchain
+      id: rust-toolchain
+      shell: bash
+      run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+    # Self-hosted hosts have no preinstalled toolchain guarantee. Cargo
+    # still reads rust-toolchain.toml, so this only makes sure it exists.
+    - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      with:
+        toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+        components: ${{ inputs.components }}
+
+    # Self-hosted runners reuse a per-runner target directory outside the
+    # workspace (checkout's clean would delete target/), so they skip the
+    # Actions cache round trip and start from the previous build.
+    - name: Use persistent target directory
+      if: runner.environment == 'self-hosted'
+      shell: bash
+      run: |
+        target_dir="$HOME/.cache/oore-ci/cargo-target/$RUNNER_NAME"
+        mkdir -p "$target_dir"
+        # CI builds with CARGO_INCREMENTAL=0; drop any leftover incremental state.
+        rm -rf "$target_dir/debug/incremental"
+        # Run cache maintenance at most once every 24h so every PR does not
+        # pay a full `du -sk` walk on a warm target directory.
+        gc_stamp="$target_dir/.last-gc-check"
+        if [ ! -f "$gc_stamp" ] || [ -z "$(find "$gc_stamp" -mmin -1440 2>/dev/null)" ]; then
+          # Prune stale workspace crate artifacts older than 3 days first
+          # without touching warm third-party dependency caches.
+          if [ -d "$target_dir/debug/deps" ]; then
+            find "$target_dir/debug/deps" -maxdepth 1 -type f -mtime +3 \
+              \( -name 'oore*' -o -name 'liboore*' -o -name 'cli_contract*' -o -name 'pipeline*' -o -name 'openapi_export*' \) \
+              -delete
+          fi
+          # Only wipe the whole directory if it still passes 30 GiB after pruning.
+          if [ "$(du -sk "$target_dir" | cut -f1)" -gt 31457280 ]; then
+            rm -rf "$target_dir"
+            mkdir -p "$target_dir"
+          fi
+          touch "$gc_stamp"
+        fi
+        echo "CARGO_TARGET_DIR=$target_dir" >> "$GITHUB_ENV"
+
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      if: runner.environment == 'github-hosted'
+      with:
+        cache-bin: false
+        cache-on-failure: true
+
+    # The Makefile caps local builds at 4 jobs; CI uses every core.
+    - name: Use all CPU cores
+      shell: bash
+      run: echo "CARGO_BUILD_JOBS=$(getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"

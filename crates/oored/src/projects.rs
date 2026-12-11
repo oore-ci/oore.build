@@ -19,14 +19,12 @@ use crate::integrations::local_git::{
     assert_git_repo, normalize_repo_path, resolve_default_branch,
 };
 use crate::project_rbac::{
-    EffectiveProjectRole, ProjectPermission, effective_member_role, require_project_permission,
-    resolve_effective_project_role,
+    EffectiveProjectRole, ProjectPermission, effective_member_role, resolve_effective_project_role,
 };
 use crate::rbac::check_permission;
-use crate::store::write_audit_log;
 use crate::util::{api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 const PROJECT_SELECT: &str = "SELECT p.*, r.full_name AS repository_full_name, r.avatar_url AS repository_avatar_url, \
     i.provider AS repository_provider FROM projects p \
@@ -434,7 +432,7 @@ pub async fn create_project(
         "repository_id": repository_id,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "project_created",
@@ -616,15 +614,13 @@ pub async fn get_project(
 ) -> ApiResult<ProjectDetailResponse> {
     let pool = state.db.clone();
 
-    let effective = resolve_effective_project_role(
+    let effective = crate::project_rbac::require_project_access(
         &pool,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         &project_id,
-        &auth.0.auth_source,
+        ProjectPermission::Read,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::Read)?;
 
     let project_row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{PROJECT_SELECT} WHERE p.id = ?1"
@@ -713,15 +709,13 @@ pub async fn update_project(
 ) -> ApiResult<CreateProjectResponse> {
     let pool = state.db.clone();
 
-    let effective = resolve_effective_project_role(
+    let effective = crate::project_rbac::require_project_access(
         &pool,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         &project_id,
-        &auth.0.auth_source,
+        ProjectPermission::Write,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::Write)?;
     let current_user_role = project_role_for_response(&effective)?;
 
     // Verify project exists
@@ -818,14 +812,10 @@ pub async fn update_project(
     }
     q = q.bind(&project_id);
 
-    let mut tx = pool.begin().await.map_err(|e| {
-        error!(error = %e, project_id = %project_id, "failed to start project update transaction");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to update project",
-        )
-    })?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(crate::util::map_store_error("Failed to update project"))?;
 
     let source_changed = if let (Some(repository_id), Some(repository_full_name)) = (
         req.repository_id.as_deref(),
@@ -856,14 +846,7 @@ pub async fn update_project(
         .bind(auth.0.token_name())
         .execute(&mut *tx)
         .await
-        .map_err(|e| {
-            error!(error = %e, project_id = %project_id, "failed to audit project source change");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to update project source",
-            )
-        })?;
+        .map_err(crate::util::map_store_error("Failed to update project source"))?;
         result.rows_affected() == 1
     } else {
         false
@@ -878,14 +861,9 @@ pub async fn update_project(
             .bind(&project_id)
             .execute(&mut *tx)
             .await
-            .map_err(|e| {
-                error!(error = %e, project_id = %project_id, "failed to clear repository config cache");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to update project source",
-                )
-            })?;
+            .map_err(crate::util::map_store_error(
+                "Failed to update project source",
+            ))?;
         }
         sqlx::query(
             "INSERT INTO build_events \
@@ -900,14 +878,7 @@ pub async fn update_project(
         .bind(&project_id)
         .execute(&mut *tx)
         .await
-        .map_err(|e| {
-            error!(error = %e, project_id = %project_id, "failed to record source-change build cancellations");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to update project source",
-            )
-        })?;
+        .map_err(crate::util::map_store_error("Failed to update project source"))?;
 
         sqlx::query(
             "UPDATE builds \
@@ -919,14 +890,9 @@ pub async fn update_project(
         .bind(&project_id)
         .execute(&mut *tx)
         .await
-        .map_err(|e| {
-            error!(error = %e, project_id = %project_id, "failed to cancel pending builds during source change");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to update project source",
-            )
-        })?;
+        .map_err(crate::util::map_store_error(
+            "Failed to update project source",
+        ))?;
     }
 
     let update_result = q
@@ -941,20 +907,15 @@ pub async fn update_project(
         ));
     }
 
-    tx.commit().await.map_err(|e| {
-        error!(error = %e, project_id = %project_id, "failed to commit project update");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to update project",
-        )
-    })?;
+    tx.commit()
+        .await
+        .map_err(crate::util::map_store_error("Failed to update project"))?;
 
     let details = serde_json::json!({
         "updated_by": auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "project_updated",
@@ -994,15 +955,13 @@ pub async fn delete_project(
 ) -> ApiResult<OkResponse> {
     let pool = state.db.clone();
 
-    let effective = resolve_effective_project_role(
+    crate::project_rbac::require_project_access(
         &pool,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         &project_id,
-        &auth.0.auth_source,
+        ProjectPermission::Delete,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::Delete)?;
 
     // Use a transaction so the active-build check, terminal-build cleanup,
     // and project delete are atomic (prevents race with concurrent build creation).
@@ -1111,7 +1070,7 @@ pub async fn delete_project(
         "deleted_by": auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "project_deleted",

@@ -33,11 +33,10 @@ use crate::extractors::AuthUser;
 use crate::logs::{load_step_log_rows, require_build_log_read, require_build_permission};
 use crate::project_rbac::ProjectPermission;
 use crate::rbac::check_permission;
-use crate::store::write_audit_log;
 use crate::util::{api_err, map_store_error as store_error, now_unix};
 
 type ApiError2 = (StatusCode, Json<ApiError>);
-type ApiResult<T> = Result<Json<T>, ApiError2>;
+use crate::util::ApiResult;
 
 pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
 const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
@@ -433,7 +432,7 @@ pub async fn update_ai_settings(
         "api_key_changed": req.api_key.is_some(),
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&auth.0.user_id),
         action,
@@ -1395,7 +1394,7 @@ pub async fn explain_build(
             Ok((status, Json(existing)))
         }
         Started::New(job) => {
-            let _ = write_audit_log(
+            crate::store::audit_event(
                 &state.db,
                 Some(&auth.0.user_id),
                 "build_explanation_requested",

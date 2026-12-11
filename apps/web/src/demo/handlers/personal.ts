@@ -1,14 +1,14 @@
 import { demoApi } from './api'
-import { HttpResponse, delay } from 'msw'
+import { HttpResponse } from 'msw'
 import type {
   InboxItem,
   NotificationPreferences,
   ReleaseState,
-  WeeklyDigest,
 } from '@oore/client/models'
 import { getDemoPersonaFromRequest, getDemoProjectRole } from '../personas'
 import { demoState } from '../state'
 import { ago } from '../seed'
+import { demoDelay } from './helpers'
 
 const DAY = 86_400
 const RELEASE_WORDS = new Map<ReleaseState, string>([
@@ -107,60 +107,9 @@ function inboxFor(request: Request): Array<InboxItem> {
   return items.sort((left, right) => right.at - left.at).slice(0, 50)
 }
 
-function digestFor(request: Request): WeeklyDigest {
-  const persona = getDemoPersonaFromRequest(request)
-  const since = ago(7 * DAY)
-  const pinned = new Set(demoState.favoriteProjects[persona.userId] ?? [])
-  const apps = demoState.projects
-    .filter(
-      (project) =>
-        getDemoProjectRole(persona, project.id) &&
-        (pinned.size === 0 || pinned.has(project.id)),
-    )
-    .map((project) => {
-      const builds = demoState.builds.filter(
-        (build) =>
-          build.project_id === project.id && (build.finished_at ?? 0) >= since,
-      )
-      return {
-        project_id: project.id,
-        name: project.name,
-        builds: builds.length,
-        succeeded: builds.filter((build) => build.status === 'succeeded')
-          .length,
-        failed: builds.filter((build) => build.status === 'failed').length,
-        slowest_pipeline: { name: 'iOS release', median_seconds: 754 },
-        releases: demoState.releases
-          .filter(
-            (release) =>
-              release.project_id === project.id && release.updated_at >= since,
-          )
-          .map((release) => ({
-            version: release.version_name ?? '',
-            store: release.store,
-            track: release.track,
-            state: release.state,
-          })),
-      }
-    })
-    .filter((app) => app.builds > 0 || app.releases.length > 0)
-  return {
-    period_start: since,
-    period_end: ago(0),
-    apps,
-    expiring: [
-      {
-        name: 'Profile FlutterShop App Store',
-        project_name: 'FlutterShop',
-        expires_at: ago(-12 * DAY),
-      },
-    ],
-  }
-}
-
 export const personalHandlers = [
   demoApi.getNotificationPreferences(async ({ request }) => {
-    await delay(100)
+    await demoDelay(100)
     const persona = getDemoPersonaFromRequest(request)
     return HttpResponse.json({
       preferences: preferencesFor(persona.userId),
@@ -172,7 +121,7 @@ export const personalHandlers = [
   }),
 
   demoApi.updateNotificationPreferences(async ({ request }) => {
-    await delay(150)
+    await demoDelay(150)
     const persona = getDemoPersonaFromRequest(request)
     const body: NotificationPreferences = await request.json()
     demoState.notificationPreferences.set(persona.userId, body)
@@ -186,22 +135,12 @@ export const personalHandlers = [
   }),
 
   demoApi.getInbox(async ({ request }) => {
-    await delay(120)
+    await demoDelay(120)
     return HttpResponse.json({ items: inboxFor(request) })
   }),
 
-  demoApi.getWeeklyDigest(async ({ request }) => {
-    await delay(150)
-    return HttpResponse.json(digestFor(request))
-  }),
-
-  demoApi.sendWeeklyDigest(async () => {
-    await delay(300)
-    return new HttpResponse(null, { status: 202 })
-  }),
-
   demoApi.addProjectFavorite(async ({ params, request }) => {
-    await delay(100)
+    await demoDelay(100)
     const persona = getDemoPersonaFromRequest(request)
     const projectId = String(params.project_id)
     const pinned = demoState.favoriteProjects[persona.userId] ?? []
@@ -211,7 +150,7 @@ export const personalHandlers = [
   }),
 
   demoApi.removeProjectFavorite(async ({ params, request }) => {
-    await delay(100)
+    await demoDelay(100)
     const persona = getDemoPersonaFromRequest(request)
     demoState.favoriteProjects[persona.userId] = (
       demoState.favoriteProjects[persona.userId] ?? []

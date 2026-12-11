@@ -25,15 +25,11 @@ use crate::AppState;
 use crate::artifact_tokens::ValidatedDownloadToken;
 use crate::extractors::AuthUser;
 use crate::personal::{queue_email, visible_projects};
-use crate::project_rbac::{
-    ProjectPermission, require_pipeline_project_permission, require_project_permission,
-    resolve_effective_project_role,
-};
-use crate::store::write_audit_log;
+use crate::project_rbac::{ProjectPermission, require_pipeline_project_permission};
 use crate::token::{generate_token, hash_token};
 use crate::util::{api_err, html_escape, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 type ApiErr = (StatusCode, Json<ApiError>);
 
 const MAX_GROUP_NAME: usize = 80;
@@ -58,15 +54,8 @@ async fn require_build_permission(
         .await
         .map_err(store_error("Failed to load the build"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
-    let effective = resolve_effective_project_role(
-        &state.db,
-        &auth.0.user_id,
-        &auth.0.role,
-        &project_id,
-        &auth.0.auth_source,
-    )
-    .await?;
-    require_project_permission(&effective, permission)?;
+    crate::project_rbac::require_project_access(&state.db, &auth.0, &project_id, permission)
+        .await?;
     Ok(project_id)
 }
 
@@ -256,7 +245,7 @@ pub async fn create_latest_link(
     .execute(&state.db)
     .await
     .map_err(store_error("Failed to create the latest link"))?;
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&auth.0.user_id),
         "latest_install_link_created",
@@ -307,7 +296,7 @@ pub async fn delete_latest_link(
         .execute(&state.db)
         .await
         .map_err(store_error("Failed to delete the latest link"))?;
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&auth.0.user_id),
         "latest_install_link_deleted",
@@ -620,7 +609,7 @@ async fn save_group(
     tx.commit()
         .await
         .map_err(store_error("Failed to save the tester group"))?;
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&auth.0.user_id),
         if create {
@@ -691,7 +680,7 @@ pub async fn delete_tester_group(
             "Tester group not found",
         ));
     }
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&auth.0.user_id),
         "tester_group_deleted",
@@ -964,7 +953,7 @@ pub async fn send_build_to_group(
             url: format!("/builds/{build_id}"),
         },
     );
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         "build_sent_to_testers",
@@ -1084,7 +1073,7 @@ async fn set_kept(
     .execute(&state.db)
     .await
     .map_err(store_error("Failed to update the build"))?;
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&auth.0.user_id),
         if keep { "build_kept" } else { "build_unkept" },

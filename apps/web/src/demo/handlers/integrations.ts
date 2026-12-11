@@ -1,21 +1,27 @@
 import { demoApi } from './api'
-import { HttpResponse, delay } from 'msw'
+import { HttpResponse } from 'msw'
 import * as z from 'zod'
 import { ago } from '../seed'
 import type { Integration } from '@oore/client/models'
 import { requireDemoInstancePermission } from '../authorization'
 import { demoState } from '../state'
 import {
+  demoDelay,
   demoError,
   demoNotFound,
-  findRepository,
   nowEpoch,
   paginate,
+  parseBody,
 } from './helpers'
+
+const createLocalGitSchema = z.object({
+  repository_path: z.string().optional(),
+  display_name: z.string().optional(),
+})
 
 export const integrationHandlers = [
   demoApi.listOperatorIncidents(async ({ request }) => {
-    await delay(80)
+    await demoDelay(80)
     const resourceId = new URL(request.url).searchParams.get('resource_id')
     const source = demoState.integrations.find(
       (integration) =>
@@ -44,13 +50,8 @@ export const integrationHandlers = [
     })
   }),
 
-  demoApi.markOperatorIncidentRead(async () => {
-    await delay(40)
-    return HttpResponse.json({ ok: true })
-  }),
-
   demoApi.listIntegrations(async ({ request }) => {
-    await delay(150)
+    await demoDelay(150)
     const url = new URL(request.url)
     const provider = url.searchParams.get('provider')
     const query = url.searchParams.get('q')?.toLowerCase()
@@ -99,7 +100,7 @@ export const integrationHandlers = [
   }),
 
   demoApi.getIntegration(async ({ params }) => {
-    await delay(150)
+    await demoDelay(150)
     const integration = demoState.integrations.find((i) => i.id === params.id)
     if (!integration) return demoNotFound('Integration')
     const installations = demoState.installations[integration.id] ?? []
@@ -113,7 +114,7 @@ export const integrationHandlers = [
   }),
 
   demoApi.deleteIntegration(async ({ params, request }) => {
-    await delay(200)
+    await demoDelay(200)
     const forbidden = requireDemoInstancePermission(
       request,
       'integrations:delete',
@@ -139,7 +140,7 @@ export const integrationHandlers = [
   }),
 
   demoApi.listRepositories(async ({ params, request }) => {
-    await delay(150)
+    await demoDelay(150)
     const integration = demoState.integrations.find(
       (candidate) => candidate.id === params.id,
     )
@@ -172,7 +173,7 @@ export const integrationHandlers = [
   }),
 
   demoApi.listSourceRepositories(async ({ request }) => {
-    await delay(150)
+    await demoDelay(150)
     const url = new URL(request.url)
     const query = url.searchParams.get('q')?.toLowerCase()
     const repositories = Object.entries(demoState.repositories)
@@ -209,31 +210,8 @@ export const integrationHandlers = [
     })
   }),
 
-  demoApi.repositoryAvatar(async ({ params }) => {
-    await delay(80)
-    const repository = findRepository(String(params.id))
-    if (!repository) return demoNotFound('Repository')
-    const initials = repository.full_name
-      .split('/')
-      .at(-1)!
-      .replaceAll(/[^a-z0-9]/gi, '')
-      .slice(0, 2)
-      .toUpperCase()
-    return new HttpResponse(
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#e24329"/><text x="32" y="39" text-anchor="middle" font-family="sans-serif" font-size="22" font-weight="700" fill="white">${initials}</text></svg>`,
-      { headers: { 'Content-Type': 'image/svg+xml' } },
-    )
-  }),
-
-  demoApi.listInstallations(async ({ params }) => {
-    await delay(150)
-    return HttpResponse.json({
-      installations: demoState.installations[String(params.id)] ?? [],
-    })
-  }),
-
   demoApi.syncInstallations(async ({ params, request }) => {
-    await delay(300)
+    await demoDelay(300)
     const forbidden = requireDemoInstancePermission(
       request,
       'integrations:write',
@@ -246,7 +224,7 @@ export const integrationHandlers = [
 
   // GitHub App creation — return a no-op URL
   demoApi.githubStart(async ({ request }) => {
-    await delay(200)
+    await demoDelay(200)
     const forbidden = requireDemoInstancePermission(
       request,
       'integrations:write',
@@ -255,19 +233,9 @@ export const integrationHandlers = [
     return HttpResponse.json({ create_url: '#demo-github-app' })
   }),
 
-  demoApi.githubComplete(async ({ request }) => {
-    await delay(300)
-    const forbidden = requireDemoInstancePermission(
-      request,
-      'integrations:write',
-    )
-    if (forbidden) return forbidden
-    return HttpResponse.json({ integration: demoState.integrations[0] })
-  }),
-
   // GitLab integration
   demoApi.gitlabStart(async ({ request }) => {
-    await delay(300)
+    await demoDelay(300)
     const forbidden = requireDemoInstancePermission(
       request,
       'integrations:write',
@@ -277,7 +245,7 @@ export const integrationHandlers = [
   }),
 
   demoApi.gitlabAuthorize(async ({ request }) => {
-    await delay(200)
+    await demoDelay(200)
     const forbidden = requireDemoInstancePermission(
       request,
       'integrations:write',
@@ -289,7 +257,7 @@ export const integrationHandlers = [
   // GitLab access tokens: checking one, replacing one, and the webhook
   // secret a repository needs when Oore signs in with a token.
   demoApi.checkGitlabPersonalToken(async ({ params }) => {
-    await delay(200)
+    await demoDelay(200)
     const integration = demoState.integrations.find(
       (candidate) => candidate.id === params.id,
     )
@@ -301,7 +269,7 @@ export const integrationHandlers = [
   }),
 
   demoApi.replaceGitlabPersonalToken(async ({ params, request }) => {
-    await delay(300)
+    await demoDelay(300)
     const forbidden = requireDemoInstancePermission(
       request,
       'integrations:write',
@@ -322,7 +290,7 @@ export const integrationHandlers = [
   }),
 
   demoApi.rotateGitlabRepositoryWebhookSecret(async ({ params, request }) => {
-    await delay(200)
+    await demoDelay(200)
     const forbidden = requireDemoInstancePermission(
       request,
       'integrations:write',
@@ -335,36 +303,14 @@ export const integrationHandlers = [
     })
   }),
 
-  demoApi.listLocalGitIntegrations(async () => {
-    await delay(120)
-    return HttpResponse.json({
-      integrations: demoState.integrations.filter(
-        (integration) => integration.provider === 'local_git',
-      ),
-      total: demoState.integrations.filter(
-        (integration) => integration.provider === 'local_git',
-      ).length,
-      active_total: demoState.integrations.filter(
-        (integration) =>
-          integration.provider === 'local_git' &&
-          integration.status === 'active',
-      ).length,
-    })
-  }),
-
   demoApi.createLocalGitIntegration(async ({ request }) => {
-    await delay(200)
+    await demoDelay(200)
     const forbidden = requireDemoInstancePermission(
       request,
       'integrations:write',
     )
     if (forbidden) return forbidden
-    const payload = z
-      .object({
-        repository_path: z.string().optional(),
-        display_name: z.string().optional(),
-      })
-      .parse(await request.json())
+    const payload = await parseBody(request, createLocalGitSchema)
     const now = nowEpoch()
     const index =
       demoState.integrations.filter(
@@ -398,61 +344,5 @@ export const integrationHandlers = [
       integration,
       repository,
     })
-  }),
-
-  demoApi.browseLocalGitDirectories(async ({ request }) => {
-    await delay(120)
-    const url = new URL(request.url)
-    const currentPath = url.searchParams.get('path') ?? '/Users/demo'
-    const suggestions = [
-      { label: 'Home', path: '/Users/demo' },
-      { label: 'Desktop', path: '/Users/demo/Desktop' },
-      { label: 'Documents', path: '/Users/demo/Documents' },
-      { label: 'Downloads', path: '/Users/demo/Downloads' },
-      { label: 'Code', path: '/Users/demo/Code' },
-    ]
-
-    return HttpResponse.json({
-      current_path: currentPath,
-      current_is_git_repository: currentPath.endsWith('demo-repo'),
-      parent_path:
-        currentPath === '/Users/demo'
-          ? '/Users'
-          : currentPath.split('/').slice(0, -1).join('/') || '/',
-      suggestions,
-      directories: [
-        {
-          name: 'demo-repo',
-          path: `${currentPath}/demo-repo`,
-          is_git_repository: true,
-        },
-        {
-          name: 'mobile-app',
-          path: `${currentPath}/mobile-app`,
-          is_git_repository: true,
-        },
-        {
-          name: 'playground',
-          path: `${currentPath}/playground`,
-          is_git_repository: false,
-        },
-      ],
-    })
-  }),
-
-  demoApi.deleteLocalGitIntegration(async ({ params, request }) => {
-    await delay(120)
-    const forbidden = requireDemoInstancePermission(
-      request,
-      'integrations:delete',
-    )
-    if (forbidden) return forbidden
-    const id = String(params.id)
-    demoState.integrations = demoState.integrations.filter(
-      (item) => item.id !== id,
-    )
-    delete demoState.repositories[id]
-    delete demoState.installations[id]
-    return HttpResponse.json({ ok: true })
   }),
 ]

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use oore_contract::{ApiError, ListOperatorIncidentsResponse, OperatorIncident};
+use oore_contract::{ListOperatorIncidentsResponse, OperatorIncident};
 use serde::Deserialize;
 use sqlx::{Row, SqlitePool};
 use uuid::Uuid;
@@ -13,7 +13,7 @@ use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
 use crate::util::{api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 pub(crate) struct IncidentInput<'a> {
     pub deduplication_key: &'a str,

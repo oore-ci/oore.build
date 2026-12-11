@@ -1,4 +1,4 @@
-import { HttpResponse, delay } from 'msw'
+import { HttpResponse } from 'msw'
 import * as z from 'zod'
 
 import type { AppStoreConnectKeySummary } from '@oore/client/models'
@@ -10,7 +10,7 @@ import {
   type DemoAppStoreConnectKey,
 } from '../state'
 import { demoApi } from './api'
-import { demoError, demoNotFound } from './helpers'
+import { demoDelay, demoError, demoNotFound } from './helpers'
 
 export { DEMO_SHARED_KEY_ID }
 
@@ -44,7 +44,7 @@ const updateSchema = createSchema.partial()
 
 export const storeCredentialHandlers = [
   demoApi.listAppStoreConnectKeys(async () => {
-    await delay(120)
+    await demoDelay(120)
     return HttpResponse.json({
       keys: demoState.appStoreConnectKeys.map((key) =>
         demoSharedKeySummary(key.id)!,
@@ -53,7 +53,7 @@ export const storeCredentialHandlers = [
   }),
 
   demoApi.createAppStoreConnectKey(async ({ request }) => {
-    await delay(250)
+    await demoDelay(250)
     const forbidden = requireDemoInstancePermission(
       request,
       'instance_settings:write',
@@ -88,7 +88,7 @@ export const storeCredentialHandlers = [
   }),
 
   demoApi.updateAppStoreConnectKey(async ({ params, request }) => {
-    await delay(250)
+    await demoDelay(250)
     const forbidden = requireDemoInstancePermission(
       request,
       'instance_settings:write',
@@ -110,7 +110,7 @@ export const storeCredentialHandlers = [
   }),
 
   demoApi.deleteAppStoreConnectKey(async ({ params, request }) => {
-    await delay(200)
+    await demoDelay(200)
     const forbidden = requireDemoInstancePermission(
       request,
       'instance_settings:write',

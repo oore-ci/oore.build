@@ -1,22 +1,15 @@
 import { demoApi } from './api'
-import { HttpResponse, delay } from 'msw'
+import { HttpResponse } from 'msw'
 import * as z from 'zod'
 import { PIPELINE_IDS, ago } from '../seed'
 import { SIGNING_IDENTITY_IDS } from '../data/signing-identities'
 import { getDemoPersonaFromRequest, getDemoProjectRole } from '../personas'
-import {
-  requireDemoInstancePermission,
-  requireDemoProjectPermission,
-} from '../authorization'
+import { requireDemoProjectPermission } from '../authorization'
 import { demoState } from '../state'
-import { demoExportYaml } from '../pipeline-yaml'
-import { demoImportYaml } from '../pipeline-yaml-import'
 import { parseDemoJsonObject } from '../request'
-import { demoFilesAt, demoPipelineWorkflows } from '../pipeline-workflows'
+import { demoPipelineWorkflows } from '../pipeline-workflows'
 import {
-  DISCOVERED_PATH,
   demoRepositoryConfigFiles,
-  refreshDemoRepositoryConfigFiles,
   withDemoHealth,
 } from '../repository-config-files'
 import {
@@ -25,19 +18,20 @@ import {
   setDemoSharedKeyUsage,
 } from './store-credentials'
 import { demoAppHasAppStoreKey } from './stores'
-import { deleteBuildsFor, pipelineProjectId } from './helpers'
+import {
+  deleteBuildsFor,
+  demoDelay,
+  demoError,
+  demoNotFound,
+  parseBody,
+  pipelineProjectId,
+  requirePipelinePermission,
+  requireProjectRead,
+} from './helpers'
 import type { JsonObject } from '../json'
 import type {
-  BuildPlatform,
   CreatePipelineRequest,
-  ExportPipelineYamlRequest,
-  ImportPipelineYamlRequest,
   Pipeline,
-  PipelineExecutionConfig,
-  PipelinePlanStep,
-  PlanPipelineRequest,
-  PlanPipelineResponse,
-  RegisterIosDeviceRequest,
   UpdatePipelineAndroidSigningRequest,
   UpdatePipelineRequest,
 } from '@oore/client/models'
@@ -147,42 +141,9 @@ const androidSigningRequestSchema =
     }),
   )
 const jsonObjectSchema = z.record(z.string(), z.json())
-const iosDeviceRequestSchema = z.toZod<RegisterIosDeviceRequest>()(
-  z.object({
-    name: z.string(),
-    udid: z.string(),
-    platform: z.string().nullish(),
-  }),
-)
 
 interface IosSigningFixtures {
   [pipelineId: string]: JsonObject | undefined
-}
-
-interface IosDeviceFixtures {
-  [pipelineId: string]: Array<JsonObject> | undefined
-}
-
-function requirePipelinePermission(
-  request: Request,
-  pipelineId: string,
-  permission: string,
-): Response | null {
-  const projectId = pipelineProjectId(pipelineId)
-  if (!projectId) {
-    return HttpResponse.json(
-      { error: 'Pipeline not found', code: 'not_found' },
-      { status: 404 },
-    )
-  }
-  return requireDemoProjectPermission(request, projectId, permission)
-}
-
-function invalidListQuery(message: string): Response {
-  return HttpResponse.json(
-    { error: message, code: 'invalid_input' },
-    { status: 400 },
-  )
 }
 
 function parseIntegerQuery(value: string | null): number | null {
@@ -343,67 +304,24 @@ function appStoreResponse(pipelineId: string) {
   }
 }
 
-function invalidPublishConfig(message: string): Response {
-  return HttpResponse.json(
-    { error: message, code: 'invalid_publish_config' },
-    { status: 400 },
-  )
-}
-
-const iosDevicesByPipeline: IosDeviceFixtures = {
-  [PIPELINE_IDS.shopIos]: [
-    {
-      id: 'iosdev-001',
-      name: "Alex's iPhone 15 Pro",
-      udid: '00008110-000A1234ABCD5678',
-      platform: 'IOS',
-      status: 'registered',
-      added_at: ago(86400 * 14),
-    },
-    {
-      id: 'iosdev-002',
-      name: 'QA iPad Air',
-      udid: '00008103-000B5678EFGH9012',
-      platform: 'IOS',
-      status: 'registered',
-      added_at: ago(86400 * 7),
-    },
-  ],
-  [PIPELINE_IDS.paymentsAll]: [
-    {
-      id: 'iosdev-003',
-      name: "Alex's iPhone 15 Pro",
-      udid: '00008110-000A1234ABCD5678',
-      platform: 'IOS',
-      status: 'registered',
-      added_at: ago(86400 * 10),
-    },
-  ],
-}
-
 export const pipelineHandlers = [
   demoApi.listPipelines(async ({ params, request }) => {
-    await delay(150)
-    const persona = getDemoPersonaFromRequest(request)
-    if (!getDemoProjectRole(persona, String(params.project_id))) {
-      return HttpResponse.json(
-        { error: 'Project not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    await demoDelay(150)
+    const denied = requireProjectRead(request, String(params.project_id))
+    if (denied) return denied
     const url = new URL(request.url)
     const sort = url.searchParams.get('sort') ?? 'created_at'
     if (sort !== 'created_at' && sort !== 'name') {
-      return invalidListQuery('sort must be created_at or name')
+      return demoError('sort must be created_at or name', 'invalid_input')
     }
     const direction = url.searchParams.get('direction') ?? 'desc'
     if (direction !== 'asc' && direction !== 'desc') {
-      return invalidListQuery('direction must be asc or desc')
+      return demoError('direction must be asc or desc', 'invalid_input')
     }
     const requestedLimit = parseIntegerQuery(url.searchParams.get('limit'))
     const requestedOffset = parseIntegerQuery(url.searchParams.get('offset'))
     if (Number.isNaN(requestedLimit) || Number.isNaN(requestedOffset)) {
-      return invalidListQuery('limit and offset must be integers')
+      return demoError('limit and offset must be integers', 'invalid_input')
     }
 
     const search = url.searchParams.get('search')?.trim().toLowerCase()
@@ -437,92 +355,21 @@ export const pipelineHandlers = [
   }),
 
   demoApi.listRepositoryConfigFiles(async ({ params, request }) => {
-    await delay(150)
+    await demoDelay(150)
     const projectId = String(params.project_id)
-    const persona = getDemoPersonaFromRequest(request)
-    if (!getDemoProjectRole(persona, projectId)) {
-      return HttpResponse.json(
-        { error: 'Project not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    const denied = requireProjectRead(request, projectId)
+    if (denied) return denied
     return HttpResponse.json(demoRepositoryConfigFiles(projectId))
   }),
 
-  demoApi.refreshRepositoryConfigFiles(async ({ params, request }) => {
-    await delay(400)
-    const projectId = String(params.project_id)
-    const forbidden = requireDemoProjectPermission(
-      request,
-      projectId,
-      'pipelines:write',
-    )
-    if (forbidden) return forbidden
-    return HttpResponse.json(refreshDemoRepositoryConfigFiles(projectId))
-  }),
-
-  demoApi.discoverRepositoryWorkflows(async ({ params, request }) => {
-    await delay(150)
-    const projectId = String(params.project_id)
-    const persona = getDemoPersonaFromRequest(request)
-    const project = demoState.projects.find((item) => item.id === projectId)
-    if (!project || !getDemoProjectRole(persona, projectId)) {
-      return HttpResponse.json(
-        { error: 'Project not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
-
-    const url = new URL(request.url)
-    const requestedPath = url.searchParams.get('path')?.trim()
-    const defaultBranch = project.default_branch ?? 'main'
-    const reference = url.searchParams.get('ref')?.trim() || defaultBranch
-    const files = demoFilesAt(projectId, reference)
-    if (!files) {
-      return HttpResponse.json(
-        {
-          error: `Branch or commit '${reference}' was not found`,
-          code: 'not_found',
-        },
-        { status: 404 },
-      )
-    }
-    // Like the daemon, list only `.oore*` files unless a path is asked for.
-    const workflows = files.filter((workflow) =>
-      requestedPath
-        ? workflow.path === requestedPath
-        : DISCOVERED_PATH.test(workflow.path),
-    )
-    const integrationId = Object.entries(demoState.repositories).find(
-      ([, repositories]) =>
-        repositories?.some(
-          (repository) => repository.id === project.repository_id,
-        ),
-    )?.[0]
-    const provider = demoState.integrations.find(
-      (integration) => integration.id === integrationId,
-    )?.provider
-
-    return HttpResponse.json({
-      project_id: projectId,
-      provider: provider === 'gitlab' ? 'gitlab' : 'github',
-      reference,
-      workflows,
-      truncated: false,
-    })
-  }),
-
   demoApi.listPipelineWorkflows(async ({ params, request }) => {
-    await delay(200)
+    await demoDelay(200)
     const persona = getDemoPersonaFromRequest(request)
     const pipeline = demoState.pipelines.find(
       (p) => p.id === params.pipeline_id,
     )
     if (!pipeline || !getDemoProjectRole(persona, pipeline.project_id)) {
-      return HttpResponse.json(
-        { error: 'Pipeline not found', code: 'not_found' },
-        { status: 404 },
-      )
+      return demoNotFound('Pipeline')
     }
     const url = new URL(request.url)
     return HttpResponse.json(
@@ -531,16 +378,13 @@ export const pipelineHandlers = [
   }),
 
   demoApi.getPipeline(async ({ params, request }) => {
-    await delay(150)
+    await demoDelay(150)
     const persona = getDemoPersonaFromRequest(request)
     const pipeline = demoState.pipelines.find(
       (p) => p.id === params.pipeline_id,
     )
     if (!pipeline || !getDemoProjectRole(persona, pipeline.project_id)) {
-      return HttpResponse.json(
-        { error: 'Pipeline not found', code: 'not_found' },
-        { status: 404 },
-      )
+      return demoNotFound('Pipeline')
     }
     return HttpResponse.json({
       pipeline: withDemoHealth(pipeline),
@@ -550,14 +394,14 @@ export const pipelineHandlers = [
   }),
 
   demoApi.createPipeline(async ({ params, request }) => {
-    await delay(300)
+    await demoDelay(300)
     const forbidden = requireDemoProjectPermission(
       request,
       String(params.project_id),
       'pipelines:write',
     )
     if (forbidden) return forbidden
-    const body = createPipelineSchema.parse(await request.json())
+    const body = await parseBody(request, createPipelineSchema)
     const pipeline: Pipeline = {
       id: `pipe-demo-new-${crypto.randomUUID().slice(0, 8)}`,
       project_id: String(params.project_id),
@@ -591,23 +435,18 @@ export const pipelineHandlers = [
   }),
 
   demoApi.updatePipeline(async ({ params, request }) => {
-    await delay(200)
+    await demoDelay(200)
     const forbidden = requirePipelinePermission(
       request,
       String(params.pipeline_id),
       'pipelines:write',
     )
     if (forbidden) return forbidden
-    const body = updatePipelineSchema.parse(await request.json())
+    const body = await parseBody(request, updatePipelineSchema)
     const pipeline = demoState.pipelines.find(
       (p) => p.id === params.pipeline_id,
     )
-    if (!pipeline) {
-      return HttpResponse.json(
-        { error: 'Pipeline not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
+    if (!pipeline) return demoNotFound('Pipeline')
     Object.assign(pipeline, body, {
       config_path_explicit: true,
       updated_at: ago(0),
@@ -616,7 +455,7 @@ export const pipelineHandlers = [
   }),
 
   demoApi.deletePipeline(async ({ params, request }) => {
-    await delay(200)
+    await demoDelay(200)
     const forbidden = requirePipelinePermission(
       request,
       String(params.pipeline_id),
@@ -630,61 +469,11 @@ export const pipelineHandlers = [
     deleteBuildsFor((build) => build.pipeline_id === pipelineId)
     delete demoState.androidSigning[pipelineId]
     delete demoState.iosSigning[pipelineId]
-    delete demoState.iosDevices[pipelineId]
     return HttpResponse.json({ ok: true })
   }),
 
-  demoApi.validatePipeline(async ({ request }) => {
-    await delay(200)
-    const forbidden = requireDemoInstancePermission(request, 'pipelines:write')
-    if (forbidden) return forbidden
-    return HttpResponse.json({ valid: true })
-  }),
-
-  demoApi.planPipeline(async ({ request }) => {
-    await delay(150)
-    const forbidden = requireDemoInstancePermission(request, 'pipelines:read')
-    if (forbidden) return forbidden
-    // SAFETY: demo requests come from the app's own typed client.
-    const body = (await request.json()) as PlanPipelineRequest
-    if (body.execution_config) {
-      return HttpResponse.json(
-        demoFormPlan(
-          body.execution_config,
-          body.platforms ?? [],
-          body.build_play_bundle ?? false,
-        ),
-      )
-    }
-    return HttpResponse.json(
-      demoFilePlan(
-        body.repository_yaml ?? '',
-        body.workflow ?? null,
-        body.platforms ?? [],
-      ),
-    )
-  }),
-
-  demoApi.exportPipelineYaml(async ({ request }) => {
-    await delay(150)
-    const forbidden = requireDemoInstancePermission(request, 'pipelines:read')
-    if (forbidden) return forbidden
-    // SAFETY: demo requests come from the app's own typed client.
-    const body = (await request.json()) as ExportPipelineYamlRequest
-    return HttpResponse.json(demoExportYaml(body))
-  }),
-
-  demoApi.importPipelineYaml(async ({ request }) => {
-    await delay(150)
-    const forbidden = requireDemoInstancePermission(request, 'pipelines:read')
-    if (forbidden) return forbidden
-    // SAFETY: demo requests come from the app's own typed client.
-    const body = (await request.json()) as ImportPipelineYamlRequest
-    return HttpResponse.json(demoImportYaml(body))
-  }),
-
   demoApi.getPipelineAndroidSigning(async ({ params }) => {
-    await delay(150)
+    await demoDelay(150)
     const id = String(params.pipeline_id)
     return HttpResponse.json(
       demoState.androidSigning[id] ?? {
@@ -696,11 +485,11 @@ export const pipelineHandlers = [
   }),
 
   demoApi.updatePipelineAndroidSigning(async ({ params, request }) => {
-    await delay(300)
+    await demoDelay(300)
     const id = String(params.pipeline_id)
     const forbidden = requirePipelinePermission(request, id, 'pipelines:write')
     if (forbidden) return forbidden
-    const body = androidSigningRequestSchema.parse(await request.json())
+    const body = await parseBody(request, androidSigningRequestSchema)
     const existing = demoState.androidSigning[id] ?? {}
     const signing: JsonObject = { pipeline_id: id }
     for (const buildType of ['debug', 'release'] as const) {
@@ -714,12 +503,9 @@ export const pipelineHandlers = [
       }
       const picked = pickedIdentity(pipelineProjectId(id), input.identity_id)
       if (picked === null) {
-        return HttpResponse.json(
-          {
-            error: "The signing identity is not in this app's signing library",
-            code: 'invalid_input',
-          },
-          { status: 400 },
+        return demoError(
+          "The signing identity is not in this app's signing library",
+          'invalid_input',
         )
       }
       const profile: JsonObject = {
@@ -741,7 +527,7 @@ export const pipelineHandlers = [
   }),
 
   demoApi.getPipelineIosSigning(async ({ params }) => {
-    await delay(150)
+    await demoDelay(150)
     const id = String(params.pipeline_id)
     const data =
       demoState.iosSigning[id] ??
@@ -769,7 +555,7 @@ export const pipelineHandlers = [
   }),
 
   demoApi.updatePipelineIosSigning(async ({ params, request }) => {
-    await delay(300)
+    await demoDelay(300)
     const id = String(params.pipeline_id)
     const forbidden = requirePipelinePermission(request, id, 'pipelines:write')
     if (forbidden) return forbidden
@@ -793,12 +579,9 @@ export const pipelineHandlers = [
           )
         : { identity: undefined }
     if (picked === null) {
-      return HttpResponse.json(
-        {
-          error: "The signing identity is not in this app's signing library",
-          code: 'invalid_input',
-        },
-        { status: 400 },
+      return demoError(
+        "The signing identity is not in this app's signing library",
+        'invalid_input',
       )
     }
     const merged: JsonObject = {
@@ -837,57 +620,31 @@ export const pipelineHandlers = [
     return HttpResponse.json(iosSigningResponse(merged))
   }),
 
-  demoApi.getPipelinePublishReadiness(async ({ params }) => {
-    await delay(400)
-    const id = String(params.pipeline_id)
-    // The demo shop app shows what Apple refused last time.
-    const items =
-      id === PIPELINE_IDS.shopIos
-        ? [
-            {
-              store: 'app_store' as const,
-              code: 'age_rating',
-              level: 'block' as const,
-              title: 'Age rating questions are unanswered',
-              detail:
-                'Unanswered: messagingAndChat, userGeneratedContent, gambling.',
-              console_url:
-                'https://appstoreconnect.apple.com/apps/6450000001/distribution/info',
-              remembered: false,
-            },
-          ]
-        : []
-    return HttpResponse.json({
-      pipeline_id: id,
-      items,
-      preflight: 'block' as const,
-      checked_at: ago(0),
-    })
-  }),
-
   demoApi.getPipelineAppStorePublish(async ({ params }) => {
-    await delay(120)
+    await demoDelay(120)
     return HttpResponse.json(appStoreResponse(String(params.pipeline_id)))
   }),
 
   demoApi.updatePipelineAppStorePublish(async ({ params, request }) => {
-    await delay(200)
+    await demoDelay(200)
     const id = String(params.pipeline_id)
     const forbidden = requirePipelinePermission(request, id, 'pipelines:write')
     if (forbidden) return forbidden
     const parsed = appStoreConfigSchema.safeParse(await request.json())
     if (!parsed.success) {
-      return invalidPublishConfig(parsed.error.message)
+      return demoError(parsed.error.message, 'invalid_publish_config')
     }
     const current = appStoreResponse(id)
     if (parsed.data.enabled && !current.app_store_export) {
-      return invalidPublishConfig(
+      return demoError(
         'App Store publishing needs iOS signing with the App Store export method.',
+        'invalid_publish_config',
       )
     }
     if (parsed.data.enabled && !current.has_api_key) {
-      return invalidPublishConfig(
+      return demoError(
         "Connect App Store Connect in the app's Stores, or add an API key in iOS signing, before publishing",
+        'invalid_publish_config',
       )
     }
     demoState.appStoreConfigs.set(id, {
@@ -898,7 +655,7 @@ export const pipelineHandlers = [
   }),
 
   demoApi.syncPipelineIosSigning(async ({ params, request }) => {
-    await delay(500)
+    await demoDelay(500)
     const forbidden = requirePipelinePermission(
       request,
       String(params.pipeline_id),
@@ -911,225 +668,4 @@ export const pipelineHandlers = [
       warnings: [],
     })
   }),
-
-  demoApi.listPipelineIosDevices(async ({ params }) => {
-    await delay(150)
-    const id = String(params.pipeline_id)
-    demoState.iosDevices[id] ??= structuredClone(iosDevicesByPipeline[id] ?? [])
-    const devices = demoState.iosDevices[id]
-    return HttpResponse.json({ devices })
-  }),
-
-  demoApi.registerPipelineIosDevice(async ({ params, request }) => {
-    await delay(400)
-    const forbidden = requirePipelinePermission(
-      request,
-      String(params.pipeline_id),
-      'pipelines:write',
-    )
-    if (forbidden) return forbidden
-    const body = iosDeviceRequestSchema.parse(await request.json())
-    const newDevice = {
-      id: `iosdev-new-${Date.now()}`,
-      name: body.name,
-      udid: body.udid,
-      platform: body.platform,
-      status: 'registered',
-      added_at: ago(0),
-    }
-    const id = String(params.pipeline_id)
-    demoState.iosDevices[id] ??= structuredClone(iosDevicesByPipeline[id] ?? [])
-    demoState.iosDevices[id].push(newDevice)
-    return HttpResponse.json({
-      device: newDevice,
-      profile_sync_triggered: true,
-    })
-  }),
 ]
-
-// ── Plan previews ───────────────────────────────────────────────
-
-const DEMO_PLATFORM_BUILDS = {
-  android: 'flutter build apk --release',
-  ios: 'flutter build ios --release --no-codesign',
-  macos: 'flutter build macos --release',
-} satisfies Record<BuildPlatform, string>
-
-/** Mirrors the runner's lowering of form settings (plan_execution_config). */
-function demoFormPlan(
-  config: PipelineExecutionConfig,
-  selected: Array<BuildPlatform>,
-  playBundle: boolean,
-): PlanPipelineResponse {
-  const available = config.platforms
-  if (available.length === 0) {
-    return {
-      valid: false,
-      errors: ['execution_config.platforms must include at least one platform'],
-      notices: [],
-      workflows: [],
-      available_platforms: [],
-    }
-  }
-  const platforms =
-    selected.length > 0
-      ? available.filter((platform) => selected.includes(platform))
-      : available
-  const steps: Array<PipelinePlanStep> = []
-  // Sources match the daemon: `default` for commands Oore adds.
-  const push = (
-    phase: PipelinePlanStep['phase'],
-    run: string,
-    source: string,
-    platform?: BuildPlatform,
-  ) => {
-    const index = steps.filter((step) => step.phase === phase).length
-    steps.push({ name: `${phase}-${index + 1}`, phase, run, source, platform })
-  }
-  const pushUser = (phase: PipelinePlanStep['phase'], runs: Array<string>) =>
-    runs.forEach((run, index) =>
-      push(phase, run, `commands.${phase}[${index}]`),
-    )
-  push('pre_build', 'flutter pub get', 'default')
-  pushUser('pre_build', config.commands.pre_build)
-  for (const platform of platforms) {
-    const args = config.platform_build_args?.[platform] ?? []
-    const override = config.platform_commands?.[platform]
-    push(
-      'build',
-      override || [DEMO_PLATFORM_BUILDS[platform], ...args].join(' '),
-      override ? `platform_commands.${platform}` : 'default',
-      platform,
-    )
-    if (platform === 'android' && playBundle && !override) {
-      push(
-        'build',
-        // `--split-per-abi` is APK-only; the runner drops it too.
-        [
-          'flutter build appbundle --release',
-          ...args.filter((arg) => arg !== '--split-per-abi'),
-        ].join(' '),
-        'default',
-        platform,
-      )
-    }
-  }
-  pushUser('build', config.commands.build)
-  pushUser('post_build', config.commands.post_build)
-  return {
-    valid: true,
-    errors: [],
-    notices: [],
-    workflows: [],
-    available_platforms: available,
-    plan: {
-      platforms,
-      flutter_version: config.flutter_version ?? undefined,
-      steps,
-      env_keys: (config.env ?? []).map((entry) => entry.key),
-      artifact_patterns: config.artifact_patterns,
-      build_number_offset: config.build_number_offset ?? 0,
-      runs_on: config.runs_on ?? [],
-      isolation: config.isolation ?? 'host',
-    },
-  }
-}
-
-const DEMO_WORKFLOWS = {
-  nightly: { platforms: ['android', 'ios'], flavor: 'staging' },
-  release: { platforms: ['android', 'ios'], flavor: 'production' },
-} satisfies Record<string, { platforms: Array<BuildPlatform>; flavor: string }>
-
-/** A canned version 2 plan; the demo has no YAML parser. */
-function demoFilePlan(
-  yaml: string,
-  requested: string | null,
-  selected: Array<BuildPlatform>,
-): PlanPipelineResponse {
-  const workflows = Object.keys(DEMO_WORKFLOWS)
-  if (!/^version:\s*[12]\s*$/m.test(yaml)) {
-    return {
-      valid: false,
-      errors: ['missing field `version`; start the file with `version: 2`'],
-      notices: [],
-      workflows: [],
-      available_platforms: [],
-    }
-  }
-  const name = requested ?? workflows[0]
-  if (!(name in DEMO_WORKFLOWS)) {
-    return {
-      valid: false,
-      errors: [`workflow '${name}' is not defined`],
-      notices: [],
-      version: 2,
-      workflows,
-      available_platforms: [],
-    }
-  }
-  // SAFETY: `name in DEMO_WORKFLOWS` was checked above.
-  const workflow = DEMO_WORKFLOWS[name as keyof typeof DEMO_WORKFLOWS]
-  const available: Array<BuildPlatform> = workflow.platforms
-  const platforms =
-    selected.length > 0
-      ? available.filter((platform) => selected.includes(platform))
-      : available
-  const { flavor } = workflow
-  const steps: Array<PipelinePlanStep> = [
-    {
-      name: 'Get packages',
-      phase: 'pre_build',
-      run: 'flutter pub get',
-      source: 'steps[0]',
-    },
-    {
-      name: 'Test',
-      phase: 'pre_build',
-      run: 'flutter test --machine > build/test-results.json',
-      source: 'steps[1]',
-      test_report: 'build/test-results.json',
-    },
-    ...platforms.map((platform): PipelinePlanStep => ({
-      name: `Build ${platform === 'ios' ? 'iOS' : 'Android'} (${flavor})`,
-      phase: 'build',
-      run:
-        platform === 'ios'
-          ? `flutter build ipa --release --flavor ${flavor} --export-options-plist ios/ExportOptions.plist`
-          : `flutter build appbundle --release --flavor ${flavor}`,
-      source: `targets.${platform}.build`,
-      platform,
-      flavor,
-    })),
-    {
-      name: 'Upload symbols',
-      phase: 'post_build',
-      run: 'sentry-cli debug-files upload --auth-token ${{ secrets.SENTRY_TOKEN }} build/',
-      source: 'steps[3]',
-    },
-  ]
-  return {
-    valid: true,
-    errors: [],
-    notices: [
-      `this file defines workflows [${workflows.join(', ')}], but pipelines cannot select a workflow yet, so every build from this file fails with \`choose one for the pipeline\`; keep one workflow until workflow selection lands`,
-    ],
-    version: 2,
-    workflows,
-    available_platforms: available,
-    plan: {
-      workflow: name,
-      platforms,
-      flutter_version: '3.24.5',
-      steps,
-      env_keys: ['BUILD_FLAVOR', 'SENTRY_DSN'],
-      artifact_patterns: platforms.map((platform) =>
-        platform === 'ios'
-          ? 'build/ios/ipa/*.ipa'
-          : `build/app/outputs/bundle/${flavor}Release/*.aab`,
-      ),
-      build_number_offset: 0,
-      runs_on: [],
-      isolation: 'host',
-    },
-  }
-}

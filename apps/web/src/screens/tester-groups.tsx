@@ -7,7 +7,7 @@ import {
 import { useQuery } from '@tanstack/solid-query'
 import { For } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped, spared } from '../data/cache'
+import { optional, scoped } from '../data/cache'
 import { client } from '../data/client'
 import { useTesterActions } from '../data/tester-actions'
 import {
@@ -39,9 +39,7 @@ export default function TesterGroups() {
     scoped(listTesterGroupsOptions({ client: client() })),
   )
   const people = useQuery(() =>
-    spared(
-      scoped(listUsersOptions({ client: client(), query: { limit: 200 } })),
-    ),
+    optional(listUsersOptions({ client: client(), query: { limit: 200 } })),
   )
   const groups = () => listed.data?.groups ?? []
   const sheet = useSheetDraft<GroupEdit>(actions.save)
@@ -50,16 +48,10 @@ export default function TesterGroups() {
   const save = async () => {
     const now = edit()
     if (!now) return
-    try {
-      const saved = await actions.save.mutate({
-        id: now.id,
-        body: groupBody(now),
-      })
-      sheet.close()
-      overlays.notify(`Saved ${saved.name}`)
-    } catch {
-      // The sheet stays open and says so.
-    }
+    await sheet.submit(
+      () => actions.save.mutate({ id: now.id, body: groupBody(now) }),
+      (saved) => overlays.notify(`Saved ${saved.name}`),
+    )
   }
   const remove = (group: TesterGroup) =>
     runner.confirmAndRun(

@@ -126,7 +126,7 @@ use crate::auth::{
     oidc_config_from_state_file,
 };
 use crate::session::SessionStore;
-use crate::store::{SetupStore, write_audit_log};
+use crate::store::SetupStore;
 use crate::token::{generate_session_token, hash_token};
 use crate::util::{
     api_err, extract_bearer, local_subject_for_email, log_api_err, map_store_error, now_unix,
@@ -181,7 +181,7 @@ pub struct AppState {
 // ── Constants ────────────────────────────────────────────────────
 
 /// Convenience type alias
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 const SETUP_SESSION_TTL_SECS: i64 = 30 * 60;
 
@@ -1052,11 +1052,11 @@ async fn configure_oidc(
     } else if let Some(secret) = req.client_secret {
         // C2: secret will be dropped (and zeroized if using Zeroizing wrapper)
         // at end of scope naturally. The encryption key is already Zeroizing.
-        let encrypted = crypto::encrypt(&secret, &state.encryption_key).map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "encryption_error",
+        let encrypted = crypto::encrypt_api(
+            &secret,
+            &state.encryption_key,
             "Failed to encrypt client secret",
-        ))?;
+        )?;
         sf.oidc_secret = Some(OidcSecretRecord {
             encrypted_client_secret: encrypted,
             stored_at: now,
@@ -1291,13 +1291,11 @@ async fn setup_trusted_proxy_configure(
                     "shared_secret must be 1024 characters or fewer",
                 ));
             }
-            Some(
-                crypto::encrypt(trimmed, &state.encryption_key).map_err(log_api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "encryption_error",
-                    "Failed to save trusted proxy shared secret",
-                ))?,
-            )
+            Some(crypto::encrypt_api(
+                trimmed,
+                &state.encryption_key,
+                "Failed to save trusted proxy shared secret",
+            )?)
         }
     } else {
         None
@@ -1933,7 +1931,7 @@ async fn complete_setup(
                 .await
                 .map_err(map_store_error("Failed to load owner user"))?;
 
-        let _ = write_audit_log(
+        crate::store::audit_event(
             pool,
             Some(&owner_user_id),
             "owner_created",

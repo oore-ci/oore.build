@@ -1,4 +1,4 @@
-import { HttpResponse, delay } from 'msw'
+import { HttpResponse } from 'msw'
 import * as z from 'zod'
 import type {
   BuildFailureHint,
@@ -7,26 +7,17 @@ import type {
 } from '@oore/client/models'
 
 import { demoApi } from './api'
-import { withReleaseContext } from './releases'
 import { requireDemoProjectPermission } from '../authorization'
 import { getDemoPersonaFromRequest, getDemoProjectRole } from '../personas'
 import { BUILD_IDS, PIPELINE_IDS, PROJECT_IDS, ago } from '../seed'
 import { demoState } from '../state'
-import { demoRehearsals } from '../data/rehearsals'
-import { demoNotFound } from './helpers'
+import { demoDelay, demoError, parseBody } from './helpers'
 
 const DAY = 86_400
 
 const freezeSchema = z.object({
   project_id: z.string().nullish(),
   reason: z.string(),
-})
-const recordSchema = z.object({
-  build_id: z.string(),
-  store: z.enum(['google_play', 'app_store']),
-  track: z.string(),
-  version_name: z.string().nullish(),
-  version_code: z.number().nullish(),
 })
 
 /** The freeze that holds an app's releases, for the release handlers. */
@@ -40,12 +31,10 @@ export function demoActiveFreeze(projectId: string): ReleaseFreeze | null {
 }
 
 export function demoFrozenResponse(freeze: ReleaseFreeze) {
-  return HttpResponse.json(
-    {
-      error: `${freeze.project_name ? `${freeze.project_name} is frozen` : 'Releases are frozen'}: ${freeze.reason}. Lift the freeze to continue`,
-      code: 'release_frozen',
-    },
-    { status: 409 },
+  return demoError(
+    `${freeze.project_name ? `${freeze.project_name} is frozen` : 'Releases are frozen'}: ${freeze.reason}. Lift the freeze to continue`,
+    'release_frozen',
+    409,
   )
 }
 
@@ -113,7 +102,7 @@ function demoTrends(days: number): BuildTrendsResponse {
 
 export const releaseFreezeHandlers = [
   demoApi.listReleaseFreezes(async ({ request }) => {
-    await delay(100)
+    await demoDelay(100)
     const persona = getDemoPersonaFromRequest(request)
     return HttpResponse.json({
       freezes: [...demoState.releaseFreezes.values()].filter(
@@ -124,7 +113,7 @@ export const releaseFreezeHandlers = [
   }),
 
   demoApi.setReleaseFreeze(async ({ request }) => {
-    const body = freezeSchema.parse(await request.json())
+    const body = await parseBody(request, freezeSchema)
     if (body.project_id) {
       const forbidden = requireDemoProjectPermission(
         request,
@@ -158,83 +147,15 @@ export const releaseFreezeHandlers = [
     return new HttpResponse(null, { status: 204 })
   }),
 
-  demoApi.createRelease(async ({ request }) => {
-    await delay(200)
-    const body = recordSchema.parse(await request.json())
-    const build = demoState.builds.find((b) => b.id === body.build_id)
-    if (!build) return demoNotFound('Build')
-    const forbidden = requireDemoProjectPermission(
-      request,
-      build.project_id,
-      'projects:write',
-    )
-    if (forbidden) return forbidden
-    const release = {
-      id: `rel-demo-${crypto.randomUUID().slice(0, 8)}`,
-      project_id: build.project_id,
-      build_id: build.id,
-      build_number: build.build_number,
-      artifact_id: null,
-      platform: body.store === 'app_store' ? 'ios' : 'android',
-      store: body.store,
-      track: body.track,
-      package_name: null,
-      version_name: body.version_name ?? null,
-      version_code: body.version_code ?? null,
-      state: 'complete' as const,
-      state_reason: null,
-      origin: 'oore' as const,
-      auto_rollout: false,
-      rollout_fraction: 1,
-      next_fraction: null,
-      next_step_at: null,
-      health: 'unknown' as const,
-      crash_rate: null,
-      crash_rate_threshold: null,
-      policy: { steps: [1], interval_hours: 24, approval: 'none' as const },
-      awaiting_approval: false,
-      created_at: ago(0),
-      updated_at: ago(0),
-    }
-    demoState.releases.push(release)
-    demoState.releaseHistory[release.id] = [
-      {
-        id: `hist-${release.id}`,
-        actor_email: getDemoPersonaFromRequest(request).email,
-        from_state: null,
-        to_state: 'complete',
-        from_fraction: null,
-        to_fraction: 1,
-        reason: 'Uploaded by hand in the store console',
-        at: ago(0),
-      },
-    ]
-    return HttpResponse.json(
-      withReleaseContext(release, getDemoPersonaFromRequest(request)),
-    )
-  }),
-
   demoApi.getBuildFailureHint(async ({ params }) => {
-    await delay(150)
+    await demoDelay(150)
     return HttpResponse.json({
       hint: FAILURE_HINTS.get(String(params.build_id)) ?? null,
     })
   }),
 
-  demoApi.getBuildRehearsal(async ({ params }) => {
-    await delay(150)
-    const buildId = String(params.build_id)
-    return HttpResponse.json(
-      demoRehearsals.get(buildId) ?? {
-        build_id: buildId,
-        checks: [],
-        stores: [],
-      },
-    )
-  }),
-
   demoApi.getBuildTrends(async ({ request }) => {
-    await delay(200)
+    await demoDelay(200)
     const days = Number(new URL(request.url).searchParams.get('days') ?? 30)
     return HttpResponse.json(demoTrends(days))
   }),

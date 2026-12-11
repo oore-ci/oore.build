@@ -36,11 +36,10 @@ use crate::releases::{
     ReleaseChange, ReleaseDeps, ReleaseError, ReleaseStoreClient, StoreChange,
 };
 use crate::signing_identities::JobAppStore;
-use crate::store::write_audit_log;
 use crate::store_readiness;
 use crate::util::{api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 const STORE: &str = "app_store";
 const MAX_GROUPS: usize = 20;
@@ -470,7 +469,7 @@ pub async fn update_pipeline_app_store_publish(
         "phased_release": config.phased_release,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&auth.0.user_id),
         "pipeline_app_store_publish_updated",

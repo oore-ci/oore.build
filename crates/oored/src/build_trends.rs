@@ -7,7 +7,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use oore_contract::{ApiError, BuildTrendsResponse, FlakyTest, SlowerStep, StepResult};
+use oore_contract::{BuildTrendsResponse, FlakyTest, SlowerStep, StepResult};
 use serde::Deserialize;
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 
@@ -15,7 +15,7 @@ use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::util::{api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 const DAY: i64 = 86_400;
 const WINDOWS: [i64; 4] = [7, 14, 30, 90];

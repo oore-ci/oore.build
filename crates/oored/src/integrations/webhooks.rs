@@ -149,14 +149,10 @@ async fn get_webhook_secrets(
              WHERE i.provider = 'gitlab' AND i.status = 'active'"
         }
     };
-    let rows = sqlx::query(query).fetch_all(pool).await.map_err(|e| {
-        error!(error = %e, provider = provider.as_str(), "failed to fetch webhook integrations");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Internal error",
-        )
-    })?;
+    let rows = sqlx::query(query)
+        .fetch_all(pool)
+        .await
+        .map_err(crate::util::map_store_error("Internal error"))?;
 
     let mut decrypted = Vec::with_capacity(rows.len());
     for row in rows {

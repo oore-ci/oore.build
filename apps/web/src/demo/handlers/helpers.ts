@@ -1,4 +1,5 @@
 import { HttpResponse, delay } from 'msw'
+import * as z from 'zod'
 import type {
   ApiTokenSummary,
   Build,
@@ -6,6 +7,8 @@ import type {
   TokenAbility,
   UserRole,
 } from '@oore/client/models'
+import { requireDemoProjectPermission } from '../authorization'
+import { getDemoPersonaFromRequest, getDemoProjectRole } from '../personas'
 import { ago } from '../seed'
 import { demoState } from '../state'
 
@@ -49,6 +52,68 @@ export function pipelineProjectId(pipelineId: string): string | null {
     demoState.pipelines.find((pipeline) => pipeline.id === pipelineId)
       ?.project_id ?? null
   )
+}
+
+export function requireProjectRead(
+  request: Request,
+  projectId: string,
+): Response | null {
+  return getDemoProjectRole(getDemoPersonaFromRequest(request), projectId)
+    ? null
+    : demoNotFound('Project')
+}
+
+export function requirePipelinePermission(
+  request: Request,
+  pipelineId: string,
+  permission: string,
+): Response | null {
+  const projectId = pipelineProjectId(pipelineId)
+  if (!projectId) return demoNotFound('Pipeline')
+  return requireDemoProjectPermission(request, projectId, permission)
+}
+
+export function findVisibleBuild(
+  request: Request,
+  buildId: string,
+): Build | null {
+  const build = demoState.builds.find((candidate) => candidate.id === buildId)
+  if (!build) return null
+  const persona = getDemoPersonaFromRequest(request)
+  return getDemoProjectRole(persona, build.project_id) ? build : null
+}
+
+export function requireBuildPermission(
+  request: Request,
+  buildId: string,
+  permission: string,
+): { build: Build } | { denied: Response } {
+  const build = demoState.builds.find((candidate) => candidate.id === buildId)
+  if (!build) return { denied: demoNotFound('Build') }
+  const denied = requireDemoProjectPermission(
+    request,
+    build.project_id,
+    permission,
+  )
+  return denied ? { denied } : { build }
+}
+
+export function nextBuildNumber(projectId: string, floor = 0): number {
+  return (
+    Math.max(
+      floor,
+      ...demoState.builds
+        .filter((candidate) => candidate.project_id === projectId)
+        .map((candidate) => candidate.build_number),
+    ) + 1
+  )
+}
+
+export async function parseBody<Schema extends z.ZodType>(
+  request: Request,
+  schema: Schema,
+): Promise<z.output<Schema>> {
+  return schema.parse(await request.json())
 }
 
 export function findRepository(

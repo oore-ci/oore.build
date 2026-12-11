@@ -1,17 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-launcher_dir="$(mktemp -d "${TMPDIR:-/tmp}/oore-web-launcher.XXXXXX")"
-trap 'rm -rf -- "$launcher_dir"' EXIT
-launcher="$launcher_dir/oore-web-native"
-bun build --compile --outfile "$launcher" apps/web/tools/oore-web.js
-chmod +x "$launcher"
-if [[ "$(uname -s)" == Darwin ]]; then
-  command -v codesign >/dev/null 2>&1 || {
-    echo 'codesign is required to validate the standalone launcher on macOS.' >&2
-    exit 1
-  }
-  codesign --force --sign - "$launcher"
+if [[ "$#" -gt 1 ]]; then
+  echo "Usage: $0 [launcher-path]" >&2
+  exit 2
+fi
+
+if [[ "$#" -eq 1 ]]; then
+  launcher="$1"
+else
+  launcher_dir="$(mktemp -d "${TMPDIR:-/tmp}/oore-web-launcher.XXXXXX")"
+  trap 'rm -rf -- "$launcher_dir"' EXIT
+  launcher="$launcher_dir/oore-web-native"
+  bun build --compile --outfile "$launcher" apps/web/tools/oore-web.js
+  chmod +x "$launcher"
+  if [[ "$(uname -s)" == Darwin ]]; then
+    command -v codesign >/dev/null 2>&1 || {
+      echo 'codesign is required to validate the standalone launcher on macOS.' >&2
+      exit 1
+    }
+    codesign --force --sign - "$launcher"
+  fi
 fi
 
 "$launcher" validate-config \

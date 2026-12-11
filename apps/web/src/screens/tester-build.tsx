@@ -9,7 +9,7 @@ import { useQuery } from '@tanstack/solid-query'
 import { createMemo, createSignal, For, Show } from 'solid-js'
 import { answer } from '../data/answer'
 import { isGoing, verdict } from '../data/builds'
-import { scoped, spared } from '../data/cache'
+import { optional } from '../data/cache'
 import { client } from '../data/client'
 import { fileSize } from '../data/files'
 import { installDevice } from '../data/installs'
@@ -81,13 +81,11 @@ export function TesterBuild(props: { detail: BuildDetailResponse }) {
   const device = installDevice(navigator.userAgent)
   const going = createMemo(() => isGoing(build()))
   const listed = useQuery(() =>
-    spared(
-      scoped(
-        listArtifactsOptions({
-          client: client(),
-          path: { build_id: build().id },
-        }),
-      ),
+    optional(
+      listArtifactsOptions({
+        client: client(),
+        path: { build_id: build().id },
+      }),
     ),
   )
   const notes = useReleaseNotes(

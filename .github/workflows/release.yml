@@ -47,7 +47,9 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.workflow_sha }}
-          sparse-checkout: tools/require-current-release.sh
+          sparse-checkout: |
+            tools/require-current-release.sh
+            tools/resolve-tag-commit.sh
           sparse-checkout-cone-mode: false
           path: trusted
 
@@ -69,37 +71,8 @@ jobs:
           }
 
           bash trusted/tools/require-current-release.sh "$REQUESTED_RELEASE_TAG"
-
-          read -r object_type object_sha < <(
-            gh api \
-              "repos/$GITHUB_REPOSITORY/git/ref/tags/$REQUESTED_RELEASE_TAG" \
-              --jq '[.object.type, .object.sha] | @tsv'
-          )
-          for _ in 1 2 3 4 5; do
-            case "$object_type" in
-              commit)
-                [[ "$object_sha" =~ ^[0-9a-f]{40}$ ]] || {
-                  echo 'The release tag did not resolve to a valid commit.' >&2
-                  exit 1
-                }
-                printf 'commit=%s\n' "$object_sha" >> "$GITHUB_OUTPUT"
-                exit 0
-                ;;
-              tag)
-                read -r object_type object_sha < <(
-                  gh api \
-                    "repos/$GITHUB_REPOSITORY/git/tags/$object_sha" \
-                    --jq '[.object.type, .object.sha] | @tsv'
-                )
-                ;;
-              *)
-                echo 'The release tag does not point to a commit.' >&2
-                exit 1
-                ;;
-            esac
-          done
-          echo 'The release tag has too many nested tag objects.' >&2
-          exit 1
+          commit="$(bash trusted/tools/resolve-tag-commit.sh "$REQUESTED_RELEASE_TAG")"
+          printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
 
   # Runs beside the Rust builds instead of before them. Nothing is signed or
   # published until it passes, because the release job needs it.
@@ -183,7 +156,10 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.workflow_sha }}
-          sparse-checkout: tools/require-current-release.sh
+          sparse-checkout: |
+            tools/require-current-release.sh
+            tools/resolve-tag-commit.sh
+            tools/deploy-pages-with-retry.sh
           sparse-checkout-cone-mode: false
           path: trusted
 
@@ -216,36 +192,7 @@ jobs:
           set -euo pipefail
           tag="${RELEASE_TAG}"
 
-          resolve_tag_commit() {
-            local object_type object_sha
-            read -r object_type object_sha < <(
-              gh api \
-                "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" \
-                --jq '[.object.type, .object.sha] | @tsv'
-            )
-            for _ in 1 2 3 4 5; do
-              case "$object_type" in
-                commit) printf '%s\n' "$object_sha"; return 0 ;;
-                tag)
-                  read -r object_type object_sha < <(
-                    gh api \
-                      "repos/$GITHUB_REPOSITORY/git/tags/$object_sha" \
-                      --jq '[.object.type, .object.sha] | @tsv'
-                  )
-                  ;;
-                *) return 1 ;;
-              esac
-            done
-            return 1
-          }
-          current_tag_commit="$(resolve_tag_commit)" || {
-            echo 'The release tag does not resolve to a commit.' >&2
-            exit 1
-          }
-          [[ "$current_tag_commit" == "$RELEASE_COMMIT" ]] || {
-            echo 'The release tag moved after source resolution.' >&2
-            exit 1
-          }
+          bash trusted/tools/resolve-tag-commit.sh "$tag" "$RELEASE_COMMIT"
           # A rerun of an older run must not deploy older Pages over newer ones.
           bash trusted/tools/require-current-release.sh "$tag"
           pages_branch="stable"
@@ -267,45 +214,18 @@ jobs:
 
           make build-docs
 
-          deploy_pages() {
-            local target="$1"
-            local attempt log_file delay
-            log_file="$(mktemp)"
-            trap 'rm -f "$log_file"' RETURN
-
-            for attempt in 1 2 3 4; do
-              if make "$target" 2>&1 | tee "$log_file"; then
-                return 0
-              fi
-
-              if ! grep -Eq '(HTTP status|status code:)[[:space:]]*5[0-9]{2}' "$log_file"; then
-                echo "${target} failed with a non-transient error; not retrying."
-                return 1
-              fi
-
-              if [ "$attempt" -eq 4 ]; then
-                echo "${target} still failed after ${attempt} attempts."
-                return 1
-              fi
-
-              delay=$((attempt * 15))
-              echo "${target} hit a transient Cloudflare API error; retrying in ${delay}s (${attempt}/4)."
-              sleep "$delay"
-            done
-          }
-
           # Deploy serially so one release does not burst Cloudflare's Pages API.
-          deploy_pages deploy-docs-dist
-          deploy_pages deploy-web-dist
+          bash trusted/tools/deploy-pages-with-retry.sh deploy-docs-dist
+          bash trusted/tools/deploy-pages-with-retry.sh deploy-web-dist
 
           make build-demo
-          deploy_pages deploy-demo-dist
+          bash trusted/tools/deploy-pages-with-retry.sh deploy-demo-dist
 
           # Stable site publication stays behind the signed-installer job.
           # Alpha and beta need a candidate preview for site acceptance.
           if [ "$pages_branch" != "stable" ]; then
             make build-site
-            deploy_pages deploy-site-dist
+            bash trusted/tools/deploy-pages-with-retry.sh deploy-site-dist
           fi
 
   rust:
@@ -503,31 +423,7 @@ jobs:
             x86_64) launcher=dist/oore-web-x86_64 ;;
             *) echo "Unsupported release runner architecture: $(uname -m)" >&2; exit 1 ;;
           esac
-
-          "$launcher" validate-config \
-            --listen 100.64.10.30:4174 \
-            --backend-url http://100.64.10.20:8787 \
-            --browser-transport-protected \
-            --backend-transport-protected \
-            --dist-dir apps/web/dist
-
-          if "$launcher" validate-config \
-            --listen 100.64.10.30:4174 \
-            --backend-url http://100.64.10.20:8787 \
-            --browser-transport-protected \
-            --dist-dir apps/web/dist; then
-            echo 'Standalone launcher accepted an unprotected remote HTTP backend.' >&2
-            exit 1
-          fi
-
-          if "$launcher" validate-config \
-            --listen 100.64.10.30:4174 \
-            --backend-url http://100.64.10.20:8787 \
-            --backend-transport-protected \
-            --dist-dir apps/web/dist; then
-            echo 'Standalone launcher accepted an unprotected non-loopback listener.' >&2
-            exit 1
-          fi
+          bash tools/validate-standalone-web.sh "$launcher"
 
       - name: Package release tarballs
         run: |
@@ -536,89 +432,42 @@ jobs:
           ver="${tag#v}"
           mkdir -p "dist/releases/$tag"
 
-          stage_arm="dist/stage-arm64"
-          stage_x64="dist/stage-x86_64"
-          stage_cli_arm="dist/stage-cli-darwin-arm64"
-          stage_cli_x64="dist/stage-cli-darwin-x86_64"
-          stage_web_darwin_arm="dist/stage-web-darwin-arm64"
-          stage_web_darwin_x64="dist/stage-web-darwin-x86_64"
-          stage_web_linux_arm="dist/stage-web-linux-arm64"
-          stage_web_linux_x64="dist/stage-web-linux-x86_64"
-          stage_cli_linux_arm="dist/stage-cli-linux-arm64"
-          stage_cli_linux_x64="dist/stage-cli-linux-x86_64"
-          rm -rf "$stage_arm" "$stage_x64" "$stage_cli_arm" "$stage_cli_x64" "$stage_web_darwin_arm" "$stage_web_darwin_x64" "$stage_web_linux_arm" "$stage_web_linux_x64" "$stage_cli_linux_arm" "$stage_cli_linux_x64"
-          mkdir -p "$stage_arm/bin" "$stage_x64/bin"
-          mkdir -p "$stage_cli_arm/bin" "$stage_cli_x64/bin"
-          mkdir -p "$stage_web_darwin_arm/bin" "$stage_web_darwin_x64/bin"
-          mkdir -p "$stage_web_linux_arm/bin" "$stage_web_linux_x64/bin"
-          mkdir -p "$stage_cli_linux_arm/bin" "$stage_cli_linux_x64/bin"
+          stage_bundle() {
+            local dir="$1" web="$2" spec
+            shift 2
+            rm -rf "$dir"
+            mkdir -p "$dir/bin"
+            for spec in "$@"; do
+              install -m 0755 "${spec%%:*}" "$dir/bin/${spec#*:}"
+            done
+            [[ "$web" == true ]] && cp -R apps/web/dist "$dir/web-dist"
+            cp LICENSE "$dir/LICENSE"
+            printf '%s\n' "$ver" > "$dir/VERSION"
+          }
 
-          install -m 0755 "dist/rust/arm64/oored" "$stage_arm/bin/oored"
-          install -m 0755 "dist/rust/arm64/oore"  "$stage_arm/bin/oore"
-          install -m 0755 "dist/oore-web-arm64" "$stage_arm/bin/oore-web"
-          cp -R "apps/web/dist" "$stage_arm/web-dist"
-          cp "LICENSE" "$stage_arm/LICENSE"
-          printf '%s\n' "$ver" > "$stage_arm/VERSION"
-
-          install -m 0755 "dist/rust/x86_64/oored" "$stage_x64/bin/oored"
-          install -m 0755 "dist/rust/x86_64/oore"  "$stage_x64/bin/oore"
-          install -m 0755 "dist/oore-web-x86_64" "$stage_x64/bin/oore-web"
-          cp -R "apps/web/dist" "$stage_x64/web-dist"
-          cp "LICENSE" "$stage_x64/LICENSE"
-          printf '%s\n' "$ver" > "$stage_x64/VERSION"
-
-          install -m 0755 "dist/rust/arm64/oore" "$stage_cli_arm/bin/oore"
-          cp "LICENSE" "$stage_cli_arm/LICENSE"
-          printf '%s\n' "$ver" > "$stage_cli_arm/VERSION"
-
-          install -m 0755 "dist/rust/x86_64/oore" "$stage_cli_x64/bin/oore"
-          cp "LICENSE" "$stage_cli_x64/LICENSE"
-          printf '%s\n' "$ver" > "$stage_cli_x64/VERSION"
-
-          install -m 0755 "dist/oore-web-arm64" "$stage_web_darwin_arm/bin/oore-web"
-          cp -R "apps/web/dist" "$stage_web_darwin_arm/web-dist"
-          cp "LICENSE" "$stage_web_darwin_arm/LICENSE"
-          printf '%s\n' "$ver" > "$stage_web_darwin_arm/VERSION"
-
-          install -m 0755 "dist/oore-web-x86_64" "$stage_web_darwin_x64/bin/oore-web"
-          cp -R "apps/web/dist" "$stage_web_darwin_x64/web-dist"
-          cp "LICENSE" "$stage_web_darwin_x64/LICENSE"
-          printf '%s\n' "$ver" > "$stage_web_darwin_x64/VERSION"
-
-          install -m 0755 "dist/oore-web-linux-arm64" "$stage_web_linux_arm/bin/oore-web"
-          cp -R "apps/web/dist" "$stage_web_linux_arm/web-dist"
-          cp "LICENSE" "$stage_web_linux_arm/LICENSE"
-          printf '%s\n' "$ver" > "$stage_web_linux_arm/VERSION"
-
-          install -m 0755 "dist/oore-web-linux-x86_64" "$stage_web_linux_x64/bin/oore-web"
-          cp -R "apps/web/dist" "$stage_web_linux_x64/web-dist"
-          cp "LICENSE" "$stage_web_linux_x64/LICENSE"
-          printf '%s\n' "$ver" > "$stage_web_linux_x64/VERSION"
-
-          install -m 0755 "dist/rust/linux-arm64/oore" "$stage_cli_linux_arm/bin/oore"
-          cp "LICENSE" "$stage_cli_linux_arm/LICENSE"
-          printf '%s\n' "$ver" > "$stage_cli_linux_arm/VERSION"
-
-          install -m 0755 "dist/rust/linux-x86_64/oore" "$stage_cli_linux_x64/bin/oore"
-          cp "LICENSE" "$stage_cli_linux_x64/LICENSE"
-          printf '%s\n' "$ver" > "$stage_cli_linux_x64/VERSION"
-
-          [[ -x "$stage_arm/bin/oore" && -x "$stage_arm/bin/oored" && -x "$stage_arm/bin/oore-web" ]]
-          [[ -x "$stage_x64/bin/oore" && -x "$stage_x64/bin/oored" && -x "$stage_x64/bin/oore-web" ]]
+          for arch in arm64 x86_64; do
+            stage_bundle "dist/stage-$arch" true \
+              "dist/rust/$arch/oored:oored" "dist/rust/$arch/oore:oore" "dist/oore-web-$arch:oore-web"
+            stage_bundle "dist/stage-cli-darwin-$arch" false "dist/rust/$arch/oore:oore"
+            stage_bundle "dist/stage-web-darwin-$arch" true "dist/oore-web-$arch:oore-web"
+            stage_bundle "dist/stage-web-linux-$arch" true "dist/oore-web-linux-$arch:oore-web"
+            stage_bundle "dist/stage-cli-linux-$arch" false "dist/rust/linux-$arch/oore:oore"
+            [[ -x "dist/stage-$arch/bin/oore" && -x "dist/stage-$arch/bin/oored" && -x "dist/stage-$arch/bin/oore-web" ]]
+          done
 
           make package-release-assets \
             RELEASE_TAG="$tag" \
             RELEASE_OUTPUT="dist/releases/$tag" \
-            RELEASE_FULL_ARM64_STAGE="$stage_arm" \
-            RELEASE_FULL_X86_64_STAGE="$stage_x64" \
-            RELEASE_CLI_ARM64_STAGE="$stage_cli_arm" \
-            RELEASE_CLI_X86_64_STAGE="$stage_cli_x64" \
-            RELEASE_WEB_DARWIN_ARM64_STAGE="$stage_web_darwin_arm" \
-            RELEASE_WEB_DARWIN_X86_64_STAGE="$stage_web_darwin_x64" \
-            RELEASE_WEB_LINUX_ARM64_STAGE="$stage_web_linux_arm" \
-            RELEASE_WEB_LINUX_X86_64_STAGE="$stage_web_linux_x64" \
-            RELEASE_CLI_LINUX_ARM64_STAGE="$stage_cli_linux_arm" \
-            RELEASE_CLI_LINUX_X86_64_STAGE="$stage_cli_linux_x64"
+            RELEASE_FULL_ARM64_STAGE="dist/stage-arm64" \
+            RELEASE_FULL_X86_64_STAGE="dist/stage-x86_64" \
+            RELEASE_CLI_ARM64_STAGE="dist/stage-cli-darwin-arm64" \
+            RELEASE_CLI_X86_64_STAGE="dist/stage-cli-darwin-x86_64" \
+            RELEASE_WEB_DARWIN_ARM64_STAGE="dist/stage-web-darwin-arm64" \
+            RELEASE_WEB_DARWIN_X86_64_STAGE="dist/stage-web-darwin-x86_64" \
+            RELEASE_WEB_LINUX_ARM64_STAGE="dist/stage-web-linux-arm64" \
+            RELEASE_WEB_LINUX_X86_64_STAGE="dist/stage-web-linux-x86_64" \
+            RELEASE_CLI_LINUX_ARM64_STAGE="dist/stage-cli-linux-arm64" \
+            RELEASE_CLI_LINUX_X86_64_STAGE="dist/stage-cli-linux-x86_64"
 
       - name: Generate release notes
         env:
@@ -720,6 +569,15 @@ jobs:
       actions: read
       contents: write
     steps:
+      - name: Check out the trusted release tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: tools/resolve-tag-commit.sh
+          sparse-checkout-cone-mode: false
+          path: trusted
+
       - name: Download signed release assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -769,36 +627,7 @@ jobs:
             return 1
           }
 
-          resolve_tag_commit() {
-            local object_type object_sha
-            read -r object_type object_sha < <(
-              gh api \
-                "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" \
-                --jq '[.object.type, .object.sha] | @tsv'
-            )
-            for _ in 1 2 3 4 5; do
-              case "$object_type" in
-                commit) printf '%s\n' "$object_sha"; return 0 ;;
-                tag)
-                  read -r object_type object_sha < <(
-                    gh api \
-                      "repos/$GITHUB_REPOSITORY/git/tags/$object_sha" \
-                      --jq '[.object.type, .object.sha] | @tsv'
-                  )
-                  ;;
-                *) return 1 ;;
-              esac
-            done
-            return 1
-          }
-          current_tag_commit="$(resolve_tag_commit)" || {
-            echo 'The release tag does not resolve to a commit.' >&2
-            exit 1
-          }
-          [[ "$current_tag_commit" == "$RELEASE_COMMIT" ]] || {
-            echo 'The release tag moved after source resolution.' >&2
-            exit 1
-          }
+          bash trusted/tools/resolve-tag-commit.sh "$tag" "$RELEASE_COMMIT"
 
           require_immutable_release_policy
 
@@ -1085,36 +914,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          resolve_tag_commit() {
-            local object_type object_sha
-            read -r object_type object_sha < <(
-              gh api \
-                "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" \
-                --jq '[.object.type, .object.sha] | @tsv'
-            )
-            for _ in 1 2 3 4 5; do
-              case "$object_type" in
-                commit) printf '%s\n' "$object_sha"; return 0 ;;
-                tag)
-                  read -r object_type object_sha < <(
-                    gh api \
-                      "repos/$GITHUB_REPOSITORY/git/tags/$object_sha" \
-                      --jq '[.object.type, .object.sha] | @tsv'
-                  )
-                  ;;
-                *) return 1 ;;
-              esac
-            done
-            return 1
-          }
-          current_tag_commit="$(resolve_tag_commit)" || {
-            echo 'The release tag does not resolve to a commit.' >&2
-            exit 1
-          }
-          [[ "$current_tag_commit" == "$RELEASE_COMMIT" ]] || {
-            echo 'The release tag moved after source resolution.' >&2
-            exit 1
-          }
+          bash trusted/tools/resolve-tag-commit.sh "$RELEASE_TAG" "$RELEASE_COMMIT"
           # Every channel shares the installer, so only the most recently
           # published release may deploy it.
           bash trusted/tools/require-current-release.sh "$RELEASE_TAG" --most-recent
@@ -1146,7 +946,10 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.workflow_sha }}
-          sparse-checkout: tools/require-current-release.sh
+          sparse-checkout: |
+            tools/require-current-release.sh
+            tools/resolve-tag-commit.sh
+            tools/deploy-pages-with-retry.sh
           sparse-checkout-cone-mode: false
           path: trusted
 
@@ -1180,36 +983,7 @@ jobs:
           WRANGLER: ./node_modules/.bin/wrangler
         run: |
           set -euo pipefail
-          resolve_tag_commit() {
-            local object_type object_sha
-            read -r object_type object_sha < <(
-              gh api \
-                "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" \
-                --jq '[.object.type, .object.sha] | @tsv'
-            )
-            for _ in 1 2 3 4 5; do
-              case "$object_type" in
-                commit) printf '%s\n' "$object_sha"; return 0 ;;
-                tag)
-                  read -r object_type object_sha < <(
-                    gh api \
-                      "repos/$GITHUB_REPOSITORY/git/tags/$object_sha" \
-                      --jq '[.object.type, .object.sha] | @tsv'
-                  )
-                  ;;
-                *) return 1 ;;
-              esac
-            done
-            return 1
-          }
-          current_tag_commit="$(resolve_tag_commit)" || {
-            echo 'The release tag does not resolve to a commit.' >&2
-            exit 1
-          }
-          [[ "$current_tag_commit" == "$RELEASE_COMMIT" ]] || {
-            echo 'The release tag moved after source resolution.' >&2
-            exit 1
-          }
+          bash trusted/tools/resolve-tag-commit.sh "$RELEASE_TAG" "$RELEASE_COMMIT"
           [[ ! -e dist/release-index/SOURCE_COMMIT ]] || {
             echo 'The internal release source marker was not removed.' >&2
             exit 1
@@ -1220,15 +994,4 @@ jobs:
 
           PAGES_COMMIT_HASH="$RELEASE_COMMIT"
           export PAGES_COMMIT_HASH
-          log_file="$(mktemp)"
-          trap 'rm -f "$log_file"' EXIT
-
-          for attempt in 1 2 3 4; do
-            if make deploy-release-index-dist 2>&1 | tee "$log_file"; then
-              exit 0
-            fi
-            if ! grep -Eq '(HTTP status|status code:)[[:space:]]*5[0-9]{2}' "$log_file" || [ "$attempt" -eq 4 ]; then
-              exit 1
-            fi
-            sleep $((attempt * 15))
-          done
+          bash trusted/tools/deploy-pages-with-retry.sh deploy-release-index-dist

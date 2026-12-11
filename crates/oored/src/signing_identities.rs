@@ -36,10 +36,10 @@ use crate::project_rbac::{
     ProjectPermission, require_pipeline_project_permission, require_project_permission,
     resolve_effective_project_role,
 };
-use crate::util::{api_err, log_api_err, now_unix};
+use crate::util::{api_err, now_unix};
 
 type ApiFailure = (StatusCode, Json<ApiError>);
-type ApiResult<T> = Result<Json<T>, ApiFailure>;
+use crate::util::ApiResult;
 
 const MAX_NAME_LEN: usize = 64;
 const MAX_KEYSTORE_BYTES: usize = 1024 * 1024;
@@ -1258,11 +1258,11 @@ async fn snapshot_identity(
 }
 
 fn decrypt_material(encrypted: &str, encryption_key: &[u8]) -> Result<Material, ApiFailure> {
-    let mut plain = crypto::decrypt(encrypted, encryption_key).map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "decryption_error",
+    let mut plain = crypto::decrypt_api(
+        encrypted,
+        encryption_key,
         "Failed to load build signing settings",
-    ))?;
+    )?;
     let material = serde_json::from_str::<Material>(&plain)
         .map_err(|e| store_error("Failed to load build signing settings", e));
     plain.zeroize();

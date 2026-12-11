@@ -19,7 +19,7 @@ use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
 use crate::util::{api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 const SECONDS_PER_DAY: i64 = 86_400;
 const DEFAULT_ACTIVITY_DAYS: i64 = 14;

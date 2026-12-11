@@ -15,8 +15,8 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, ReleaseStore, StoreAppVitals, StoreErrorIssue, StoreVital, StoreVitalKind,
-    StoreVitalPoint, StoreVitalsResponse,
+    ReleaseStore, StoreAppVitals, StoreErrorIssue, StoreVital, StoreVitalKind, StoreVitalPoint,
+    StoreVitalsResponse,
 };
 use oore_google_play::{PlayErrorIssue, PlayVitalsKind, PlayVitalsRate};
 use serde_json::Value;
@@ -31,7 +31,7 @@ use crate::pipeline_publish::load_google_play;
 use crate::secrets::resolve_secret_value;
 use crate::util::{api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 const MONITOR_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const REFRESH_AFTER_SECS: i64 = 6 * 60 * 60;

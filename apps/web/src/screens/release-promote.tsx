@@ -62,21 +62,20 @@ export function usePromotion(release: () => Release) {
     const draft = sheet.draft()
     const buildId = release().build_id
     if (!draft || !to || !buildId) return
-    try {
-      const made = await actions.promote.mutate({
-        buildId,
-        environmentId: to.id,
-        reason: draft.reason,
-      })
-      sheet.close()
-      overlays.notify(
-        made.state === 'pending'
-          ? `Asked to promote to ${to.name}`
-          : `Promoted to ${to.name}`,
-      )
-    } catch {
-      // The sheet stays open and says why.
-    }
+    await sheet.submit(
+      () =>
+        actions.promote.mutate({
+          buildId,
+          environmentId: to.id,
+          reason: draft.reason,
+        }),
+      (made) =>
+        overlays.notify(
+          made.state === 'pending'
+            ? `Asked to promote to ${to.name}`
+            : `Promoted to ${to.name}`,
+        ),
+    )
   }
   const decide = (promotionId: string, approve: boolean) =>
     runner.run(() => actions.decide.mutate({ promotionId, approve }), {

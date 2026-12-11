@@ -19,7 +19,7 @@ import {
 } from '../data/account'
 import { useAccountActions } from '../data/account-actions'
 import { answer } from '../data/answer'
-import { scoped, spared } from '../data/cache'
+import { optional, scoped } from '../data/cache'
 import { client } from '../data/client'
 import { refusal } from '../data/refusal'
 import { session } from '../data/session'
@@ -31,7 +31,7 @@ import { useOtherOores } from './other-oores'
 export default function Account() {
   const me = useQuery(() => scoped(getMeOptions({ client: client() })))
   const reaches = useQuery(() =>
-    spared(scoped(getNotificationPreferencesOptions({ client: client() }))),
+    optional(getNotificationPreferencesOptions({ client: client() })),
   )
   return (
     <Show when={me.data?.user}>

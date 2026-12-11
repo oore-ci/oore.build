@@ -1104,7 +1104,7 @@ fn handle_pipeline_plan(args: PipelinePlanArgs) -> anyhow::Result<()> {
         plans.push(plan);
     }
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&plans)?);
+        cli_contract::print_json(&plans)?;
     } else {
         println!("{} (version {})", args.path.display(), config.version());
         for plan in &plans {
@@ -1776,7 +1776,7 @@ fn recovery_socket_path(override_path: Option<&str>) -> anyhow::Result<PathBuf> 
     })
 }
 
-fn current_effective_uid() -> u32 {
+pub(crate) fn current_effective_uid() -> u32 {
     // SAFETY: `geteuid` has no arguments, pointer requirements, or failure state.
     unsafe { libc::geteuid() }
 }
@@ -2827,7 +2827,7 @@ async fn handle_setup_init(args: SetupInitArgs, quiet: bool) -> anyhow::Result<(
                 "shared_secret_header": TRUSTED_PROXY_SHARED_SECRET_HEADER,
             },
         });
-        println!("{}", serde_json::to_string_pretty(&output)?);
+        cli_contract::print_json(&output)?;
         return Ok(());
     }
 
@@ -3262,7 +3262,7 @@ async fn handle_setup_token(args: SetupTokenArgs, daemon_url: &str) -> anyhow::R
             "database": db_path.display().to_string(),
             "instance_id": instance_id,
         });
-        println!("{}", serde_json::to_string_pretty(&output)?);
+        cli_contract::print_json(&output)?;
     } else {
         let ttl_display = format_ttl_human(&ttl);
         println!("Bootstrap token generated.");
@@ -3453,16 +3453,13 @@ async fn extract_error_message(resp: reqwest::Response) -> String {
     }
 }
 
-async fn fetch_setup_status(
-    client: &reqwest::Client,
+async fn send_daemon_json<T: serde::de::DeserializeOwned>(
+    request: reqwest::RequestBuilder,
     daemon_url: &str,
-) -> anyhow::Result<SetupStatus> {
-    let status_url = format!(
-        "{}/v1/public/setup-status",
-        daemon_url.trim_end_matches('/')
-    );
-    let response = client
-        .get(&status_url)
+    parse_ctx: &str,
+    fail_prefix: &str,
+) -> anyhow::Result<T> {
+    let response = request
         .send()
         .await
         .with_context(|| format!("failed to reach daemon at {daemon_url}"))?;
@@ -3471,16 +3468,32 @@ async fn fetch_setup_status(
         return response
             .json()
             .await
-            .context("failed to parse setup-status response");
+            .with_context(|| format!("failed to parse {parse_ctx}"));
     }
 
     let status = response.status();
     let msg = extract_error_message(response).await;
     anyhow::bail!(
-        "daemon status check failed at {daemon_url} (HTTP {}): {}",
-        status.as_u16(),
-        msg
+        "{fail_prefix} at {daemon_url} (HTTP {}): {msg}",
+        status.as_u16()
     )
+}
+
+async fn fetch_setup_status(
+    client: &reqwest::Client,
+    daemon_url: &str,
+) -> anyhow::Result<SetupStatus> {
+    let url = format!(
+        "{}/v1/public/setup-status",
+        daemon_url.trim_end_matches('/')
+    );
+    send_daemon_json(
+        client.get(&url),
+        daemon_url,
+        "setup-status response",
+        "daemon status check failed",
+    )
+    .await
 }
 
 async fn fetch_user_profile(
@@ -3489,27 +3502,13 @@ async fn fetch_user_profile(
     token: &str,
 ) -> anyhow::Result<UserProfileResponse> {
     let url = format!("{}/v1/users/me", daemon_url.trim_end_matches('/'));
-    let response = client
-        .get(&url)
-        .bearer_auth(token)
-        .send()
-        .await
-        .with_context(|| format!("failed to reach daemon at {daemon_url}"))?;
-
-    if response.status().is_success() {
-        return response
-            .json()
-            .await
-            .context("failed to parse /v1/users/me response");
-    }
-
-    let status = response.status();
-    let msg = extract_error_message(response).await;
-    anyhow::bail!(
-        "token validation failed at {daemon_url} (HTTP {}): {}",
-        status.as_u16(),
-        msg
+    send_daemon_json(
+        client.get(&url).bearer_auth(token),
+        daemon_url,
+        "/v1/users/me response",
+        "token validation failed",
     )
+    .await
 }
 
 async fn fetch_build_list(
@@ -3527,29 +3526,13 @@ async fn fetch_build_list(
     if let Some(limit) = limit {
         query.push(("limit", limit.to_string()));
     }
-
-    let response = client
-        .get(&url)
-        .bearer_auth(token)
-        .query(&query)
-        .send()
-        .await
-        .with_context(|| format!("failed to reach daemon at {daemon_url}"))?;
-
-    if response.status().is_success() {
-        return response
-            .json()
-            .await
-            .context("failed to parse /v1/builds response");
-    }
-
-    let status = response.status();
-    let msg = extract_error_message(response).await;
-    anyhow::bail!(
-        "failed to fetch builds at {daemon_url} (HTTP {}): {}",
-        status.as_u16(),
-        msg
+    send_daemon_json(
+        client.get(&url).bearer_auth(token).query(&query),
+        daemon_url,
+        "/v1/builds response",
+        "failed to fetch builds",
     )
+    .await
 }
 
 async fn fetch_runner_list(
@@ -3558,27 +3541,13 @@ async fn fetch_runner_list(
     token: &str,
 ) -> anyhow::Result<ListRunnersResponse> {
     let url = format!("{}/v1/runners", daemon_url.trim_end_matches('/'));
-    let response = client
-        .get(&url)
-        .bearer_auth(token)
-        .send()
-        .await
-        .with_context(|| format!("failed to reach daemon at {daemon_url}"))?;
-
-    if response.status().is_success() {
-        return response
-            .json()
-            .await
-            .context("failed to parse /v1/runners response");
-    }
-
-    let status = response.status();
-    let msg = extract_error_message(response).await;
-    anyhow::bail!(
-        "failed to fetch runners at {daemon_url} (HTTP {}): {}",
-        status.as_u16(),
-        msg
+    send_daemon_json(
+        client.get(&url).bearer_auth(token),
+        daemon_url,
+        "/v1/runners response",
+        "failed to fetch runners",
     )
+    .await
 }
 
 /// Acquire a session token by generating a bootstrap token and verifying it with the daemon.
@@ -3685,6 +3654,62 @@ async fn fetch_setup_summary(
         .context("failed to parse the saved setup settings")
 }
 
+async fn ensure_setup_session<'a>(
+    session_token: &'a mut Option<String>,
+    client: &reqwest::Client,
+    daemon_url: &str,
+    state_file: Option<&str>,
+    terminal: &Terminal,
+) -> anyhow::Result<&'a str> {
+    if session_token.is_none() {
+        let operation = terminal.operation("Restoring the setup session");
+        match acquire_session(client, daemon_url, state_file).await {
+            Ok(token) => {
+                operation.done("Setup session restored");
+                *session_token = Some(token);
+            }
+            Err(error) => {
+                operation.failed("Setup session could not be restored");
+                return Err(error);
+            }
+        }
+    }
+    session_token.as_deref().context("setup session is missing")
+}
+
+enum SetupStepOutcome<T> {
+    Ok(T),
+    Conflict,
+    Rejected(reqwest::StatusCode, String),
+}
+
+async fn post_setup_step<T: serde::de::DeserializeOwned>(
+    request: reqwest::RequestBuilder,
+    reach_ctx: &str,
+    parse_ctx: &str,
+) -> anyhow::Result<SetupStepOutcome<T>> {
+    let response = request
+        .send()
+        .await
+        .with_context(|| format!("failed to reach daemon for {reach_ctx}"))?;
+    if response.status().is_success() {
+        let body = response
+            .json()
+            .await
+            .with_context(|| format!("failed to parse {parse_ctx}"))?;
+        return Ok(SetupStepOutcome::Ok(body));
+    }
+    let status = response.status();
+    let msg = extract_error_message(response).await;
+    if status == reqwest::StatusCode::CONFLICT {
+        Ok(SetupStepOutcome::Conflict)
+    } else if status == reqwest::StatusCode::UNAUTHORIZED {
+        anyhow::bail!("Session expired or invalid. Please restart setup.");
+    } else {
+        Ok(SetupStepOutcome::Rejected(status, msg))
+    }
+}
+
 async fn handle_setup_oidc_interactive(
     daemon_url: &str,
     state_file: Option<&str>,
@@ -3768,32 +3793,24 @@ async fn handle_setup_oidc_interactive(
         current_state,
         SetupState::BootstrapPending | SetupState::IdpConfigured
     ) {
-        if session_token.is_none() {
-            let operation = terminal.operation("Restoring the setup session");
-            session_token = match acquire_session(&client, daemon_url, state_file).await {
-                Ok(token) => {
-                    operation.done("Setup session restored");
-                    Some(token)
-                }
-                Err(error) => {
-                    operation.failed("Setup session could not be restored");
-                    return Err(error);
-                }
-            };
-        }
-        let token = session_token
-            .as_deref()
-            .context("setup session is missing")?;
+        let token = ensure_setup_session(
+            &mut session_token,
+            &client,
+            daemon_url,
+            state_file,
+            &terminal,
+        )
+        .await?;
         let operation = terminal.operation("Saving the access method");
-        let result = save_setup_preferences(
+        match save_setup_preferences(
             &client,
             daemon_url,
             token,
             RuntimeMode::Remote,
             Some(RemoteAuthMode::Oidc),
         )
-        .await;
-        match result {
+        .await
+        {
             Ok(()) => operation.done("Identity provider access selected"),
             Err(error) => {
                 operation.failed("Access method could not be saved");
@@ -3887,103 +3904,74 @@ async fn handle_setup_oidc_interactive(
             "Enter the issuer and client details from your provider. Leave the secret empty for a public client.\n\nProvider guides: https://docs.oore.build/team/access/oidc",
         )?;
 
-        if session_token.is_none() {
-            let operation = terminal.operation("Restoring the setup session");
-            session_token = match acquire_session(&client, daemon_url, state_file).await {
-                Ok(token) => {
-                    operation.done("Setup session restored");
-                    Some(token)
-                }
-                Err(error) => {
-                    operation.failed("Setup session could not be restored");
-                    return Err(error);
-                }
-            };
-        }
-        let token = session_token.as_ref().context("setup session is missing")?;
+        let token = ensure_setup_session(
+            &mut session_token,
+            &client,
+            daemon_url,
+            state_file,
+            &terminal,
+        )
+        .await?
+        .to_string();
 
         loop {
-            let issuer_url = match terminal
+            let PromptResult::Submitted(issuer_url) = terminal
                 .input("OIDC issuer URL", None, true)
                 .context("failed to read the OIDC issuer URL")?
-            {
-                PromptResult::Submitted(value) => value,
-                PromptResult::Cancelled => return Ok(false),
+            else {
+                return Ok(false);
             };
-
-            let client_id = match terminal
-                .input("OIDC client ID", None, true)
-                .context("failed to read the OIDC client ID")?
-            {
-                PromptResult::Submitted(value) => value,
-                PromptResult::Cancelled => return Ok(false),
+            let PromptResult::Submitted(client_id) =
+                terminal
+                    .input("OIDC client ID", None, true)
+                    .context("failed to read the OIDC client ID")?
+            else {
+                return Ok(false);
             };
-
-            let client_secret = match terminal
+            let PromptResult::Submitted(client_secret) = terminal
                 .password("OIDC client secret (optional)", true)
                 .context("failed to read the OIDC client secret")?
-            {
-                PromptResult::Submitted(value) => value,
-                PromptResult::Cancelled => return Ok(false),
-            };
-
-            let client_secret_opt = if client_secret.is_empty() {
-                None
-            } else {
-                Some(client_secret)
+            else {
+                return Ok(false);
             };
 
             let operation = terminal.operation("Checking identity provider settings");
-            let oidc_url = format!("{}/v1/setup/oidc/configure", daemon_url);
-            let oidc_resp = match client
-                .post(&oidc_url)
-                .bearer_auth(token)
-                .json(&OidcConfigureRequest {
-                    issuer_url,
-                    client_id,
-                    client_secret: client_secret_opt,
-                    clear_client_secret: false,
-                })
-                .send()
-                .await
-                .context("failed to reach daemon for OIDC configuration")
+            let outcome: SetupStepOutcome<OidcConfigureResponse> = match post_setup_step(
+                client
+                    .post(format!("{daemon_url}/v1/setup/oidc/configure"))
+                    .bearer_auth(&token)
+                    .json(&OidcConfigureRequest {
+                        issuer_url,
+                        client_id,
+                        client_secret: (!client_secret.is_empty()).then_some(client_secret),
+                        clear_client_secret: false,
+                    }),
+                "OIDC configuration",
+                "OIDC configure response",
+            )
+            .await
             {
-                Ok(response) => response,
+                Ok(outcome) => outcome,
                 Err(error) => {
                     operation.failed("Identity provider settings could not be checked");
                     return Err(error);
                 }
             };
-
-            if oidc_resp.status().is_success() {
-                let body: OidcConfigureResponse = match oidc_resp
-                    .json()
-                    .await
-                    .context("failed to parse OIDC configure response")
-                {
-                    Ok(body) => body,
-                    Err(error) => {
-                        operation.failed("Identity provider response was invalid");
-                        return Err(error);
-                    }
-                };
-                current_state = SetupState::IdpConfigured;
-                operation.done(format!(
-                    "Identity provider connected: {}",
-                    body.discovered_issuer
-                ));
-                break;
-            } else {
-                let status_code = oidc_resp.status();
-                let msg = extract_error_message(oidc_resp).await;
-                if status_code == reqwest::StatusCode::CONFLICT {
+            match outcome {
+                SetupStepOutcome::Ok(body) => {
+                    current_state = SetupState::IdpConfigured;
+                    operation.done(format!(
+                        "Identity provider connected: {}",
+                        body.discovered_issuer
+                    ));
+                    break;
+                }
+                SetupStepOutcome::Conflict => {
                     operation.done("Identity provider is already configured");
                     current_state = SetupState::IdpConfigured;
                     break;
-                } else if status_code == reqwest::StatusCode::UNAUTHORIZED {
-                    operation.failed("Setup session expired");
-                    anyhow::bail!("Session expired or invalid. Please restart setup.");
-                } else {
+                }
+                SetupStepOutcome::Rejected(_, msg) => {
                     operation.failed("Identity provider rejected the settings");
                     terminal.note("Provider response", &msg)?;
                     let retry = matches!(
@@ -4008,20 +3996,15 @@ async fn handle_setup_oidc_interactive(
     // ── Step 3: Owner OIDC authentication ─────────────────────
 
     if current_state == SetupState::IdpConfigured {
-        if session_token.is_none() {
-            let operation = terminal.operation("Restoring the setup session");
-            session_token = match acquire_session(&client, daemon_url, state_file).await {
-                Ok(token) => {
-                    operation.done("Setup session restored");
-                    Some(token)
-                }
-                Err(error) => {
-                    operation.failed("Setup session could not be restored");
-                    return Err(error);
-                }
-            };
-        }
-        let token = session_token.as_ref().context("setup session is missing")?;
+        let token = ensure_setup_session(
+            &mut session_token,
+            &client,
+            daemon_url,
+            state_file,
+            &terminal,
+        )
+        .await?
+        .to_string();
 
         let listener = callback_listener
             .take()
@@ -4056,147 +4039,115 @@ async fn handle_setup_oidc_interactive(
                 .context("failed to read the identity verification choice")?,
             PromptResult::Submitted(true)
         );
-
         if !confirm {
             terminal.note("Setup paused", "Resume later with `oore setup`.")?;
             return Ok(false);
         }
 
         let operation = terminal.operation("Starting identity verification");
-        let start_url = format!("{}/v1/setup/owner/start-oidc", daemon_url);
-        let start_resp = match client
-            .post(&start_url)
-            .bearer_auth(token)
-            .json(&SetupOidcStartRequest {
-                redirect_uri: TERMINAL_OIDC_REDIRECT_URI.to_string(),
-            })
-            .send()
-            .await
-            .context("failed to reach daemon for OIDC start")
+        let start_outcome: SetupStepOutcome<SetupOidcStartResponse> = match post_setup_step(
+            client
+                .post(format!("{daemon_url}/v1/setup/owner/start-oidc"))
+                .bearer_auth(&token)
+                .json(&SetupOidcStartRequest {
+                    redirect_uri: TERMINAL_OIDC_REDIRECT_URI.to_string(),
+                }),
+            "OIDC start",
+            "OIDC start response",
+        )
+        .await
         {
-            Ok(response) => response,
+            Ok(outcome) => outcome,
             Err(error) => {
                 operation.failed("Identity verification could not start");
                 return Err(error);
             }
         };
 
-        if start_resp.status().is_success() {
-            let start_body: SetupOidcStartResponse = match start_resp
-                .json()
+        match start_outcome {
+            SetupStepOutcome::Ok(start_body) => {
+                operation.done("Identity provider sign-in is ready");
+                if terminal.is_remote_session() {
+                    terminal.note("Open identity provider", &start_body.authorization_url)?;
+                } else if !open_browser(&start_body.authorization_url) {
+                    terminal.note(
+                        "Open identity provider",
+                        format!(
+                            "Oore could not open the browser. Open this URL:\n\n  {}",
+                            start_body.authorization_url
+                        ),
+                    )?;
+                }
+
+                let operation = terminal.operation("Waiting for identity provider sign-in");
+                let callback_result = tokio::time::timeout(
+                    Duration::from_secs(10 * 60),
+                    wait_for_oidc_callback(listener),
+                )
                 .await
-                .context("failed to parse OIDC start response")
-            {
-                Ok(body) => body,
-                Err(error) => {
-                    operation.failed("Identity provider response was invalid");
-                    return Err(error);
-                }
-            };
-            operation.done("Identity provider sign-in is ready");
-
-            if terminal.is_remote_session() {
-                terminal.note("Open identity provider", &start_body.authorization_url)?;
-            } else if !open_browser(&start_body.authorization_url) {
-                terminal.note(
-                    "Open identity provider",
-                    format!(
-                        "Oore could not open the browser. Open this URL:\n\n  {}",
-                        start_body.authorization_url
-                    ),
-                )?;
-            }
-
-            let operation = terminal.operation("Waiting for identity provider sign-in");
-            let callback_result = tokio::time::timeout(
-                Duration::from_secs(10 * 60),
-                wait_for_oidc_callback(listener),
-            )
-            .await
-            .context("identity verification timed out after 10 minutes")
-            .and_then(|result| result);
-            let (code, callback_state) = match callback_result {
-                Ok(callback) => {
-                    operation.done("Identity provider returned to Oore");
-                    callback
-                }
-                Err(error) => {
-                    operation.failed("Identity provider sign-in did not finish");
-                    return Err(error);
-                }
-            };
-
-            let operation = terminal.operation("Verifying the owner identity");
-            let verify_url = format!("{}/v1/setup/owner/verify-oidc", daemon_url);
-            let verify_resp = match client
-                .post(&verify_url)
-                .bearer_auth(token)
-                .json(&SetupOidcVerifyRequest {
-                    code,
-                    state: callback_state,
-                })
-                .send()
-                .await
-                .context("failed to reach daemon for OIDC verification")
-            {
-                Ok(response) => response,
-                Err(error) => {
-                    operation.failed("Owner identity could not be verified");
-                    return Err(error);
-                }
-            };
-
-            if verify_resp.status().is_success() {
-                let body: SetupOidcVerifyResponse = match verify_resp
-                    .json()
-                    .await
-                    .context("failed to parse OIDC verify response")
-                {
-                    Ok(body) => body,
+                .context("identity verification timed out after 10 minutes")
+                .and_then(|result| result);
+                let (code, callback_state) = match callback_result {
+                    Ok(callback) => {
+                        operation.done("Identity provider returned to Oore");
+                        callback
+                    }
                     Err(error) => {
-                        operation.failed("Owner identity response was invalid");
+                        operation.failed("Identity provider sign-in did not finish");
                         return Err(error);
                     }
                 };
-                current_state = SetupState::OwnerCreated;
-                operation.done("Owner identity verified");
-                terminal.note(
-                    "Owner account",
-                    format!(
-                        "Email: {}\nOIDC subject: {}",
-                        body.owner_email, body.oidc_subject
-                    ),
-                )?;
-            } else {
-                let status_code = verify_resp.status();
-                let msg = extract_error_message(verify_resp).await;
-                if status_code == reqwest::StatusCode::CONFLICT {
-                    operation.done("Owner account is already configured");
-                    current_state = SetupState::OwnerCreated;
-                } else if status_code == reqwest::StatusCode::UNAUTHORIZED {
-                    operation.failed("Setup session expired");
-                    anyhow::bail!("Session expired or invalid. Please restart setup.");
-                } else {
-                    operation.failed("Owner identity verification failed");
-                    anyhow::bail!(
-                        "OIDC verification failed (HTTP {}): {}",
-                        status_code.as_u16(),
-                        msg
-                    );
+
+                let operation = terminal.operation("Verifying the owner identity");
+                let verify_outcome: SetupStepOutcome<SetupOidcVerifyResponse> =
+                    match post_setup_step(
+                        client
+                            .post(format!("{daemon_url}/v1/setup/owner/verify-oidc"))
+                            .bearer_auth(&token)
+                            .json(&SetupOidcVerifyRequest {
+                                code,
+                                state: callback_state,
+                            }),
+                        "OIDC verification",
+                        "OIDC verify response",
+                    )
+                    .await
+                    {
+                        Ok(outcome) => outcome,
+                        Err(error) => {
+                            operation.failed("Owner identity could not be verified");
+                            return Err(error);
+                        }
+                    };
+                match verify_outcome {
+                    SetupStepOutcome::Ok(body) => {
+                        current_state = SetupState::OwnerCreated;
+                        operation.done("Owner identity verified");
+                        terminal.note(
+                            "Owner account",
+                            format!(
+                                "Email: {}\nOIDC subject: {}",
+                                body.owner_email, body.oidc_subject
+                            ),
+                        )?;
+                    }
+                    SetupStepOutcome::Conflict => {
+                        operation.done("Owner account is already configured");
+                        current_state = SetupState::OwnerCreated;
+                    }
+                    SetupStepOutcome::Rejected(sc, msg) => {
+                        operation.failed("Owner identity verification failed");
+                        anyhow::bail!("OIDC verification failed (HTTP {}): {msg}", sc.as_u16());
+                    }
                 }
             }
-        } else {
-            let status_code = start_resp.status();
-            let msg = extract_error_message(start_resp).await;
-            if status_code == reqwest::StatusCode::CONFLICT {
+            SetupStepOutcome::Conflict => {
                 operation.done("Owner account is already configured");
                 current_state = SetupState::OwnerCreated;
-            } else if status_code == reqwest::StatusCode::UNAUTHORIZED {
-                operation.failed("Setup session expired");
-                anyhow::bail!("Session expired or invalid. Please restart setup.");
-            } else {
+            }
+            SetupStepOutcome::Rejected(sc, msg) => {
                 operation.failed("Identity verification could not start");
-                anyhow::bail!("OIDC start failed (HTTP {}): {}", status_code.as_u16(), msg);
+                anyhow::bail!("OIDC start failed (HTTP {}): {msg}", sc.as_u16());
             }
         }
     } else if current_state == SetupState::OwnerCreated {
@@ -4209,20 +4160,15 @@ async fn handle_setup_oidc_interactive(
     // ── Step 4: Complete setup ──────────────────────────────────
 
     if current_state == SetupState::OwnerCreated {
-        if session_token.is_none() {
-            let operation = terminal.operation("Restoring the setup session");
-            session_token = match acquire_session(&client, daemon_url, state_file).await {
-                Ok(token) => {
-                    operation.done("Setup session restored");
-                    Some(token)
-                }
-                Err(error) => {
-                    operation.failed("Setup session could not be restored");
-                    return Err(error);
-                }
-            };
-        }
-        let token = session_token.as_ref().unwrap();
+        let token = ensure_setup_session(
+            &mut session_token,
+            &client,
+            daemon_url,
+            state_file,
+            &terminal,
+        )
+        .await?
+        .to_string();
 
         let confirm = matches!(
             terminal
@@ -4230,59 +4176,36 @@ async fn handle_setup_oidc_interactive(
                 .context("failed to read the setup completion choice")?,
             PromptResult::Submitted(true)
         );
-
         if !confirm {
             terminal.note("Setup paused", "Resume later with `oore setup`.")?;
             return Ok(false);
         }
 
         let operation = terminal.operation("Closing the one-time setup flow");
-        let complete_url = format!("{}/v1/setup/complete", daemon_url);
-        let complete_resp = match client
-            .post(&complete_url)
-            .bearer_auth(token)
-            .send()
-            .await
-            .context("failed to reach daemon for setup completion")
+        let complete_outcome: SetupStepOutcome<SetupCompleteResponse> = match post_setup_step(
+            client
+                .post(format!("{daemon_url}/v1/setup/complete"))
+                .bearer_auth(&token),
+            "setup completion",
+            "setup complete response",
+        )
+        .await
         {
-            Ok(response) => response,
+            Ok(outcome) => outcome,
             Err(error) => {
                 operation.failed("Setup could not be finalized");
                 return Err(error);
             }
         };
-
-        if complete_resp.status().is_success() {
-            let body: SetupCompleteResponse = match complete_resp
-                .json()
-                .await
-                .context("failed to parse setup complete response")
-            {
-                Ok(body) => body,
-                Err(error) => {
-                    operation.failed("Setup completion response was invalid");
-                    return Err(error);
-                }
-            };
-            operation.done(format!(
+        match complete_outcome {
+            SetupStepOutcome::Ok(body) => operation.done(format!(
                 "Access setup is complete for instance {}",
                 body.instance_id
-            ));
-        } else {
-            let status_code = complete_resp.status();
-            let msg = extract_error_message(complete_resp).await;
-            if status_code == reqwest::StatusCode::CONFLICT {
-                operation.done("Access setup is already complete");
-            } else if status_code == reqwest::StatusCode::UNAUTHORIZED {
-                operation.failed("Setup session expired");
-                anyhow::bail!("Session expired or invalid. Please restart setup.");
-            } else {
+            )),
+            SetupStepOutcome::Conflict => operation.done("Access setup is already complete"),
+            SetupStepOutcome::Rejected(sc, msg) => {
                 operation.failed("Setup could not be finalized");
-                anyhow::bail!(
-                    "Setup completion failed (HTTP {}): {}",
-                    status_code.as_u16(),
-                    msg
-                );
+                anyhow::bail!("Setup completion failed (HTTP {}): {msg}", sc.as_u16());
             }
         }
     }
@@ -4320,7 +4243,7 @@ async fn handle_login(args: LoginArgs, quiet: bool) -> anyhow::Result<()> {
                 "config_path": config_path,
                 "user": profile.user,
             });
-            println!("{}", serde_json::to_string_pretty(&output)?);
+            cli_contract::print_json(&output)?;
             return Ok(());
         }
 
@@ -4386,7 +4309,7 @@ async fn handle_login(args: LoginArgs, quiet: bool) -> anyhow::Result<()> {
             "expires_at": login_body.expires_at,
             "user": login_body.user,
         });
-        println!("{}", serde_json::to_string_pretty(&output)?);
+        cli_contract::print_json(&output)?;
         return Ok(());
     }
 
@@ -4546,7 +4469,7 @@ async fn handle_status(args: StatusArgs) -> anyhow::Result<()> {
     }
 
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&summary)?);
+        cli_contract::print_json(&summary)?;
         return Ok(());
     }
 
@@ -6060,7 +5983,7 @@ fn run_update_doctor(json: bool) -> anyhow::Result<()> {
     }
     let preflight = oore_contract::runtime_update_preflight::run(&install_root);
     if json {
-        println!("{}", serde_json::to_string_pretty(&preflight)?);
+        cli_contract::print_json(&preflight)?;
     } else {
         println!(
             "oore doctor -- backend update preflight for {}",
@@ -6178,7 +6101,7 @@ fn run_doctor_checks(args: DoctorArgs) -> anyhow::Result<()> {
     };
 
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        cli_contract::print_json(&report)?;
     } else {
         println!("oore doctor -- environment checks");
         for check in &report.checks {

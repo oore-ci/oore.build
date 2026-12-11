@@ -101,53 +101,26 @@ runs:
           exit 1
         }
 
+        # shellcheck source=tools/release-lib.sh
+        source tools/release-lib.sh
+
         tag_version="${OORE_RELEASE_TAG#v}"
         tag_version="${tag_version%%-*}"
-        workspace_version="$(awk '
-          $0 == "[workspace.package]" { inside = 1; next }
-          inside && /^\[/ { exit }
-          inside && /^[[:space:]]*version[[:space:]]*=/ {
-            value = $0
-            sub(/^[^=]*=[[:space:]]*"/, "", value)
-            sub(/"[[:space:]]*$/, "", value)
-            print value
-            exit
-          }
-        ' candidate/Cargo.toml)"
-        [[ "$workspace_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$tag_version" == "$workspace_version" ]] || {
+        workspace_ver="$(workspace_version candidate/Cargo.toml)"
+        [[ "$workspace_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$tag_version" == "$workspace_ver" ]] || {
           echo 'The release tag does not match its workspace package version.' >&2
           exit 1
         }
 
-        temporary="$(mktemp -d)"
-        trap 'rm -rf "$temporary"' EXIT
-        normalize_single_pin() {
-          local source_file="$1"
-          local output_file="$2"
-          awk '
-            /^[[:space:]]*($|#)/ { next }
-            NF >= 2 && $1 == "ssh-ed25519" {
-              count += 1
-              key = $1 " " $2
-              next
-            }
-            { invalid = 1 }
-            END {
-              if (invalid || count != 1) exit 1
-              print key
-            }
-          ' "$source_file" > "$output_file" || return 1
-          ssh-keygen -l -f "$output_file" >/dev/null 2>&1
-        }
-        normalize_single_pin tools/release-signing-key.pub "$temporary/trusted.pub" || {
+        trusted_key="$(normalize_ed25519_key tools/release-signing-key.pub)" || {
           echo 'The trusted workflow must contain exactly one valid Ed25519 release key.' >&2
           exit 1
         }
-        normalize_single_pin candidate/tools/release-signing-key.pub "$temporary/candidate.pub" || {
+        candidate_key="$(normalize_ed25519_key candidate/tools/release-signing-key.pub)" || {
           echo 'The release tag must contain exactly one valid Ed25519 release key.' >&2
           exit 1
         }
-        cmp -s "$temporary/trusted.pub" "$temporary/candidate.pub" || {
+        [[ "$trusted_key" == "$candidate_key" ]] || {
           echo 'The release tag public key does not match the trusted public key.' >&2
           exit 1
         }
@@ -162,6 +135,8 @@ runs:
           echo 'The release-signing environment has no OORE_RELEASE_SIGNING_KEY secret.' >&2
           exit 1
         }
+        # shellcheck source=tools/release-lib.sh
+        source tools/release-lib.sh
         umask 077
         temporary="$(mktemp -d)"
         trap 'rm -rf "$temporary"' EXIT
@@ -170,11 +145,15 @@ runs:
           echo 'The release signing secret is not a readable OpenSSH private key.' >&2
           exit 1
         }
-        awk 'NF >= 2 && $1 == "ssh-ed25519" { print $1 " " $2 }' \
-          "$temporary/derived.pub" > "$temporary/normalized-derived.pub"
-        awk 'NF >= 2 && $1 == "ssh-ed25519" { print $1 " " $2 }' \
-          tools/release-signing-key.pub > "$temporary/normalized-trusted.pub"
-        cmp -s "$temporary/normalized-derived.pub" "$temporary/normalized-trusted.pub" || {
+        derived_key="$(normalize_ed25519_key "$temporary/derived.pub")" || {
+          echo 'The release signing secret does not match the trusted public key.' >&2
+          exit 1
+        }
+        trusted_key="$(normalize_ed25519_key tools/release-signing-key.pub)" || {
+          echo 'The release signing secret does not match the trusted public key.' >&2
+          exit 1
+        }
+        [[ "$derived_key" == "$trusted_key" ]] || {
           echo 'The release signing secret does not match the trusted public key.' >&2
           exit 1
         }

@@ -8,7 +8,7 @@ import { getMcpOauthRequestOptions } from '@oore/client/solid-query'
 import { useSearchParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
 import { createSignal, onSettled, Show } from 'solid-js'
-import { scoped, spared } from '../data/cache'
+import { optional } from '../data/cache'
 import { client } from '../data/client'
 import { useAppDecision } from '../data/grant-actions'
 import { askedFor, outcome, safeReturn } from '../data/grants'
@@ -50,13 +50,11 @@ export default function Connect() {
 
 function Asked(props: { request: string }) {
   const asked = useQuery(() =>
-    spared(
-      scoped(
-        getMcpOauthRequestOptions({
-          client: client(),
-          path: { request: props.request },
-        }),
-      ),
+    optional(
+      getMcpOauthRequestOptions({
+        client: client(),
+        path: { request: props.request },
+      }),
     ),
   )
   const [decision, setDecision] = createSignal<{

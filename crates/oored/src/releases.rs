@@ -31,10 +31,9 @@ use crate::project_rbac::{
     require_project_permission, resolve_effective_project_role,
 };
 use crate::scheduler::{ReleaseEvent, ReleaseEventKind, Scheduler};
-use crate::store::write_audit_log;
 use crate::util::{api_err, map_store_error as store_err, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -709,7 +708,7 @@ async fn audit(
     actor: &ReleaseActor,
     details: serde_json::Value,
 ) {
-    if let Err(error) = write_audit_log(
+    crate::store::audit_event(
         pool,
         actor.user_id(),
         action,
@@ -717,10 +716,7 @@ async fn audit(
         Some(release_id),
         Some(&details.to_string()),
     )
-    .await
-    {
-        warn!(release_id, error = %error, "failed to write release audit log");
-    }
+    .await;
 }
 
 fn validate_fraction(fraction: f64) -> Result<(), ReleaseError> {

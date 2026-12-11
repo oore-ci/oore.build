@@ -14,14 +14,11 @@ use sqlx::Row;
 
 use crate::AppState;
 use crate::extractors::AuthUser;
-use crate::project_rbac::{
-    ProjectPermission, require_project_permission, resolve_effective_project_role,
-};
+use crate::project_rbac::ProjectPermission;
 use crate::rbac::check_permission;
-use crate::store::write_audit_log;
 use crate::util::{api_err, log_api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 const RETENTION_PERMISSION_RESOURCE: &str = "instance_settings";
 
 // ── Helpers ──────────────────────────────────────────────────────
@@ -73,15 +70,7 @@ async fn project_pool_with_permission(
 ) -> Result<sqlx::SqlitePool, (StatusCode, Json<ApiError>)> {
     let pool = state.db.clone();
 
-    let effective = resolve_effective_project_role(
-        &pool,
-        &auth.0.user_id,
-        &auth.0.role,
-        project_id,
-        &auth.0.auth_source,
-    )
-    .await?;
-    require_project_permission(&effective, permission)?;
+    crate::project_rbac::require_project_access(&pool, &auth.0, project_id, permission).await?;
 
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)")
         .bind(project_id)
@@ -281,7 +270,7 @@ pub async fn update_retention_policy(
     }))
     .ok();
 
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         "update_retention_policy",
@@ -408,7 +397,7 @@ pub async fn update_project_retention(
         "Failed to update project retention override",
     ))?;
 
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "update_project_retention",
@@ -440,7 +429,7 @@ pub async fn delete_project_retention(
             "Failed to delete project retention override",
         ))?;
 
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "delete_project_retention",

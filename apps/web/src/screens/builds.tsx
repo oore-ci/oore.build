@@ -3,7 +3,7 @@ import { getBuildInsightsOptions } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
 import { answer } from '../data/answer'
 import { workload } from '../data/builds'
-import { scoped, spared } from '../data/cache'
+import { optional } from '../data/cache'
 import { client } from '../data/client'
 import { Page, Tabs } from '../kit'
 import { BuildList, type BuildFilter } from './build-list'
@@ -21,10 +21,8 @@ const SHOWS = ['all', 'going', 'failed', 'mine'] as const
 
 export default function Builds() {
   const insights = useQuery(() =>
-    spared(
-      scoped(
-        getBuildInsightsOptions({ client: client(), query: { days: 90 } }),
-      ),
+    optional(
+      getBuildInsightsOptions({ client: client(), query: { days: 90 } }),
     ),
   )
   const narrowed = useBuildsFilter()

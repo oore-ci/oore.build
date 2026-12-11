@@ -18,18 +18,10 @@ next="$1"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
+# shellcheck source=tools/release-lib.sh
+source "$ROOT_DIR/tools/release-lib.sh"
 
-current="$(awk '
-  $0 == "[workspace.package]" { inside = 1; next }
-  inside && /^\[/ { exit }
-  inside && /^[[:space:]]*version[[:space:]]*=/ {
-    value = $0
-    sub(/^[^=]*=[[:space:]]*"/, "", value)
-    sub(/"[[:space:]]*$/, "", value)
-    print value
-    exit
-  }
-' Cargo.toml)"
+current="$(workspace_version Cargo.toml)"
 [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
   echo "Cargo.toml has no valid workspace package version." >&2
   exit 1

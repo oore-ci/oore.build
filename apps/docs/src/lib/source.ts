@@ -12,6 +12,7 @@ import path from 'node:path'
 
 import { openAPICategoryPages } from '@/lib/openapi-categories'
 import { openapi } from '@/lib/openapi'
+import { isRecord } from '@/lib/shared'
 
 type AuthoredPageData = CollectionEntry<'docs'>['data'] & {
   _raw: CollectionEntry<'docs'>
@@ -63,6 +64,31 @@ function generatedFolder(root: Root, folder: string): Folder {
   }
 }
 
+function resolveOperation(
+  props: {
+    operations?: Array<{ method: string; path: string }>
+    payload?: { bundled?: unknown }
+  },
+  url: string,
+) {
+  const item = props.operations?.[0]
+  const document = props.payload?.bundled
+  if (
+    props.operations?.length !== 1 ||
+    !item ||
+    !isRecord(document) ||
+    !isRecord(document.paths)
+  ) {
+    throw new Error(`Generated operation data is incomplete: ${url}`)
+  }
+  const pathItem = document.paths[item.path]
+  const operation = isRecord(pathItem) ? pathItem[item.method] : undefined
+  if (!isRecord(operation)) {
+    throw new Error(`Generated operation path is incomplete: ${url}`)
+  }
+  return { document, item, operation }
+}
+
 function operationNavigation(page: Item, storage: ContentStorage) {
   if (!page.$ref) {
     throw new Error(`Generated operation navigation has no source: ${page.url}`)
@@ -72,33 +98,15 @@ function operationNavigation(page: Item, storage: ContentStorage) {
     throw new Error(`Generated operation source is missing: ${page.url}`)
   }
 
-  const data = file.data as Record<string, unknown>
-  const getProps = data.getOpenAPIPageProps
+  const getProps = (file.data as Record<string, unknown>).getOpenAPIPageProps
   if (typeof getProps !== 'function') {
     throw new Error(`Generated operation data is incomplete: ${page.url}`)
   }
-  const props = getProps() as {
-    operations?: Array<{ method: string; path: string }>
-    payload?: { bundled?: unknown }
-  }
-  const operationItem = props.operations?.[0]
-  const document = props.payload?.bundled
+  const { document, operation } = resolveOperation(
+    getProps() as Parameters<typeof resolveOperation>[0],
+    page.url,
+  )
   if (
-    props.operations?.length !== 1 ||
-    !operationItem ||
-    !isRecord(document) ||
-    !isRecord(document.paths)
-  ) {
-    throw new Error(`Generated operation data is incomplete: ${page.url}`)
-  }
-
-  const pathItem = document.paths[operationItem.path]
-  if (!isRecord(pathItem)) {
-    throw new Error(`Generated operation path is incomplete: ${page.url}`)
-  }
-  const operation = pathItem[operationItem.method]
-  if (
-    !isRecord(operation) ||
     !Array.isArray(operation.tags) ||
     operation.tags.length !== 1 ||
     typeof operation.tags[0] !== 'string'
@@ -245,28 +253,14 @@ export function isAuthoredPage(
   return page.type === 'docs'
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
 export function openAPIOperationDetails(page: DocsPage) {
   if (page.type !== 'openapiOperations') return
 
-  const props = page.data.getOpenAPIPageProps()
-  const item = props.operations?.[0]
-  const paths = (
-    props.payload.bundled as {
-      paths?: Record<string, unknown>
-    }
-  ).paths
-  const pathItem = item ? paths?.[item.path] : undefined
-  const operation =
-    item && isRecord(pathItem) ? pathItem[item.method] : undefined
-
+  const { item, operation } = resolveOperation(
+    page.data.getOpenAPIPageProps(),
+    page.url,
+  )
   if (
-    !item ||
-    props.operations?.length !== 1 ||
-    !isRecord(operation) ||
     typeof operation.operationId !== 'string' ||
     operation.operationId.trim() === ''
   ) {

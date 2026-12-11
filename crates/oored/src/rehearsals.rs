@@ -20,14 +20,12 @@ use tracing::{error, info};
 
 use crate::AppState;
 use crate::extractors::AuthUser;
-use crate::project_rbac::{
-    ProjectPermission, require_project_permission, resolve_effective_project_role,
-};
+use crate::project_rbac::ProjectPermission;
 use crate::runners::{RunnerAuth, require_active_job_signing_grant};
 use crate::util::{api_err, now_unix};
 
 type ApiFailure = (StatusCode, Json<ApiError>);
-type ApiResult<T> = Result<Json<T>, ApiFailure>;
+use crate::util::ApiResult;
 
 const MAX_CHECKS: usize = 50;
 const MAX_TITLE_CHARS: usize = 200;
@@ -324,15 +322,13 @@ pub async fn get_build_rehearsal(
         .await
         .map_err(store_failure)?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
-    let effective = resolve_effective_project_role(
+    crate::project_rbac::require_project_access(
         &state.db,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         &project_id,
-        &auth.0.auth_source,
+        ProjectPermission::Read,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::Read)?;
     let (checks, stores) = load_checks(&state.db, &build_id)
         .await
         .map_err(store_failure)?;

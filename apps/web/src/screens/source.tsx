@@ -10,7 +10,7 @@ import { useNavigate, useSearchParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
 import { createMemo, createSignal, For, onSettled, Show } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped, spared } from '../data/cache'
+import { optional, scoped } from '../data/cache'
 import { client } from '../data/client'
 import { links } from '../data/links'
 import { session } from '../data/session'
@@ -50,20 +50,16 @@ function useSourceData(id: string) {
   )
   // A broken source cannot list its repositories; the page still opens.
   const listed = useQuery(() =>
-    spared(
-      scoped(
-        listRepositoriesOptions({
-          client: client(),
-          path: { id },
-          query: { limit: SHOWN },
-        }),
-      ),
+    optional(
+      listRepositoriesOptions({
+        client: client(),
+        path: { id },
+        query: { limit: SHOWN },
+      }),
     ),
   )
   const network = useQuery(() =>
-    spared(
-      scoped(getExternalAccessNetworkSettingsOptions({ client: client() })),
-    ),
+    optional(getExternalAccessNetworkSettingsOptions({ client: client() })),
   )
   const data = createMemo(() => {
     const foundData = found.data
@@ -151,16 +147,10 @@ function SourcePage(props: { data: SourceData }) {
   const replace = async () => {
     const typed = sheet.draft()?.token.trim()
     if (!typed) return
-    try {
-      const said = await actions.replace.mutate({
-        id: source().id,
-        token: typed,
-      })
-      sheet.close()
-      overlays.notify(tokenSaid(said.status))
-    } catch {
-      // The sheet stays open and says so.
-    }
+    await sheet.submit(
+      () => actions.replace.mutate({ id: source().id, token: typed }),
+      (said) => overlays.notify(tokenSaid(said.status)),
+    )
   }
   const disconnect = () =>
     runner.confirmAndRun(

@@ -14,7 +14,7 @@ import { useBuildActions } from '../data/build-actions'
 import { useBuildLog } from '../data/build-log'
 import { inWords, isGoing, verdict } from '../data/builds'
 import { installDevice, installFor } from '../data/installs'
-import { scoped, spared, when } from '../data/cache'
+import { optional, scoped, when } from '../data/cache'
 import { client } from '../data/client'
 import { copyText, fileSize, saveText } from '../data/files'
 import { links } from '../data/links'
@@ -166,13 +166,11 @@ function Files(props: { files: Array<Artifact> }) {
 
 function Released(props: { buildId: string }) {
   const listed = useQuery(() =>
-    spared(
-      scoped(
-        listReleasesOptions({
-          client: client(),
-          query: { build_id: props.buildId },
-        }),
-      ),
+    optional(
+      listReleasesOptions({
+        client: client(),
+        query: { build_id: props.buildId },
+      }),
     ),
   )
   const releases = () => answer(listed)?.releases ?? []
@@ -199,13 +197,11 @@ function BuildPage(props: { detail: BuildDetailResponse }) {
     build().status === 'failed' || build().status === 'timed_out'
 
   const files = useQuery(() =>
-    spared(scoped(listArtifactsOptions({ client: client(), path: path() }))),
+    optional(listArtifactsOptions({ client: client(), path: path() })),
   )
   const hint = useQuery(() =>
     when(
-      spared(
-        scoped(getBuildFailureHintOptions({ client: client(), path: path() })),
-      ),
+      optional(getBuildFailureHintOptions({ client: client(), path: path() })),
       stopped(),
     ),
   )
@@ -264,14 +260,10 @@ function BuildPage(props: { detail: BuildDetailResponse }) {
   const reject = async () => {
     const draft = rejectSheet.draft()
     if (!draft) return
-    try {
-      await actions.reject.mutate(draft.reason)
-    } catch {
-      // The sheet stays open and says that it failed.
-      return
-    }
-    rejectSheet.close()
-    overlays.notify('Rejected')
+    await rejectSheet.submit(
+      () => actions.reject.mutate(draft.reason),
+      () => overlays.notify('Rejected'),
+    )
   }
 
   const explanation = () => answer(why.found, stopped())

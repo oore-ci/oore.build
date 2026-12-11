@@ -25,15 +25,12 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::app_store_connect::AppStoreConnect;
 use crate::extractors::AuthUser;
-use crate::project_rbac::{
-    ProjectPermission, require_project_permission, resolve_effective_project_role,
-};
+use crate::project_rbac::{ProjectPermission, require_project_permission};
 use crate::secrets::{resolve_secret_value, secret_name_visible, visible_secret_version};
-use crate::store::write_audit_log;
 use crate::util::{api_err, now_unix};
 
 type ApiFailure = (StatusCode, Json<ApiError>);
-type ApiResult<T> = Result<Json<T>, ApiFailure>;
+use crate::util::ApiResult;
 
 const GOOGLE_PLAY: &str = "google_play";
 const APP_STORE: &str = "app_store";
@@ -119,15 +116,13 @@ async fn require_project(
     project_id: &str,
     permission: ProjectPermission,
 ) -> Result<(), ApiFailure> {
-    let role = resolve_effective_project_role(
+    let role = crate::project_rbac::require_project_access(
         &state.db,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         project_id,
-        &auth.0.auth_source,
+        ProjectPermission::Read,
     )
     .await?;
-    require_project_permission(&role, ProjectPermission::Read)?;
     let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM projects WHERE id = ?1")
         .bind(project_id)
         .fetch_optional(&state.db)
@@ -325,7 +320,7 @@ async fn audit(
     details: serde_json::Value,
 ) {
     let details = details.to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&auth.0.user_id),
         action,

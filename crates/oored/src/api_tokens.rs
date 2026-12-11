@@ -887,37 +887,22 @@ mod tests {
     use serde_json::{Value, json};
 
     struct Daemon {
-        base: String,
+        inner: crate::store::test_db::TestDaemon,
         admin: String,
-        pool: SqlitePool,
-        client: reqwest::Client,
-        _dir: tempfile::TempDir,
+    }
+
+    impl std::ops::Deref for Daemon {
+        type Target = crate::store::test_db::TestDaemon;
+        fn deref(&self) -> &Self::Target {
+            &self.inner
+        }
     }
 
     impl Daemon {
-        async fn get(&self, token: &str, path: &str) -> (u16, Value) {
-            let response = self
-                .client
-                .get(format!("{}{path}", self.base))
-                .bearer_auth(token)
-                .send()
-                .await
-                .unwrap();
-            let status = response.status().as_u16();
-            (status, response.json().await.unwrap_or(Value::Null))
-        }
-
         async fn send(&self, method: &str, token: &str, path: &str, body: Value) -> (u16, Value) {
-            let url = format!("{}{path}", self.base);
-            let request = match method {
-                "POST" => self.client.post(url),
-                "PUT" => self.client.put(url),
-                "DELETE" => self.client.delete(url),
-                _ => unreachable!(),
-            };
-            let response = request.bearer_auth(token).json(&body).send().await.unwrap();
-            let status = response.status().as_u16();
-            (status, response.json().await.unwrap_or(Value::Null))
+            self.inner
+                .request(method, Some(token), path, Some(body))
+                .await
         }
 
         async fn token(&self, body: Value) -> Value {
@@ -928,12 +913,7 @@ mod tests {
     }
 
     async fn daemon() -> Daemon {
-        let dir = tempfile::tempdir().unwrap();
-        let store = crate::store::SetupStore::connect(dir.path().join("data/oore.db"))
-            .await
-            .unwrap();
-        let pool = store.pool().clone();
-        for statement in [
+        let inner = crate::store::test_db::TestDaemon::start(&[
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('adm', 'admin@example.com', 'adm', 'admin', 0, 0)",
             "INSERT INTO projects (id, name, created_by, created_at, updated_at) \
@@ -944,19 +924,10 @@ mod tests {
                queued_at, created_at, updated_at) \
              VALUES ('b1', 'p1', 'pl1', 1, 'running', 'manual', 0, 0, 0), \
                     ('b2', 'p2', 'pl2', 1, 'running', 'manual', 0, 0, 0)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
-        let sessions = crate::session::SessionStore::new(pool.clone());
-        let admin = sessions.create_session("adm", 3600).await.unwrap();
-        let base = crate::store::test_db::spawn_router(store, vec![7u8; 32]).await;
-        Daemon {
-            base,
-            admin,
-            pool,
-            client: reqwest::Client::new(),
-            _dir: dir,
-        }
+        ])
+        .await;
+        let admin = inner.session("adm").await;
+        Daemon { inner, admin }
     }
 
     fn ids(list: &Value, key: &str) -> Vec<String> {

@@ -21,39 +21,8 @@ case "$CHANNEL" in
     ;;
 esac
 
-semver_gt() {
-  # Return 0 when $1 > $2, else 1.
-  local v1="$1"
-  local v2="$2"
-  [[ -n "$v1" ]] || v1="0.0.0"
-  [[ -n "$v2" ]] || v2="0.0.0"
-
-  local a b c x y z
-  IFS=. read -r a b c <<<"$v1"
-  IFS=. read -r x y z <<<"$v2"
-
-  [[ -n "$a" ]] || a=0
-  [[ -n "$b" ]] || b=0
-  [[ -n "$c" ]] || c=0
-  [[ -n "$x" ]] || x=0
-  [[ -n "$y" ]] || y=0
-  [[ -n "$z" ]] || z=0
-
-  if (( a > x )); then return 0; fi
-  if (( a < x )); then return 1; fi
-  if (( b > y )); then return 0; fi
-  if (( b < y )); then return 1; fi
-  if (( c > z )); then return 0; fi
-  return 1
-}
-
-read_workspace_version() {
-  awk -F'"' '
-    /^\[workspace\.package\]/ { in_section=1; next }
-    in_section && /^[[:space:]]*version[[:space:]]*=/ { print $2; exit }
-    in_section && /^\[/ { in_section=0 }
-  ' Cargo.toml
-}
+# shellcheck source=tools/release-lib.sh
+source "$ROOT_DIR/tools/release-lib.sh"
 
 summary() {
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
@@ -99,16 +68,6 @@ existing_tag_for_commit() {
   printf '%s\n' "$match"
 }
 
-latest_prod_version() {
-  local latest_prod_tag latest_prod_ver
-  latest_prod_tag="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -v -- '-' | head -n1 || true)"
-  latest_prod_ver="${latest_prod_tag#v}"
-  if [[ -z "$latest_prod_tag" ]]; then
-    latest_prod_ver="0.0.0"
-  fi
-  printf '%s\n' "$latest_prod_ver"
-}
-
 message="$(git log -1 --pretty=%B || true)"
 if echo "$message" | grep -q "\\[CI SKIP\\]"; then
   summary "[autotag:$CHANNEL] skipped a CI-generated commit. No tag."
@@ -125,13 +84,13 @@ else
 fi
 TARGET_SHA="$(git rev-parse HEAD)"
 
-cargo_ver="$(read_workspace_version)"
+cargo_ver="$(workspace_version Cargo.toml)"
 if [[ ! "$cargo_ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "Failed to read a valid workspace.package.version from Cargo.toml" >&2
   exit 1
 fi
 
-latest_prod_ver="$(latest_prod_version)"
+latest_prod_ver="$(latest_stable_version)"
 
 if [[ "$CHANNEL" == stable ]]; then
   replay_tag="$(existing_tag_for_commit "v$cargo_ver")"
@@ -162,20 +121,7 @@ if [[ "$CHANNEL" == "stable" ]]; then
 fi
 
 # alpha/beta
-base="$cargo_ver"
-
-prev="$(git tag -l "v$base-$CHANNEL.*" --sort=-v:refname | head -n1 || true)"
-if [[ -n "$prev" ]]; then
-  n="$(echo "$prev" | awk -F. '{print $NF}')"
-  case "$n" in
-    ''|*[!0-9]*) n=0 ;;
-  esac
-  next_n="$((n + 1))"
-else
-  next_n="1"
-fi
-
-tag="v${base}-${CHANNEL}.${next_n}"
+tag="$(next_prerelease_tag "$cargo_ver" "$CHANNEL")"
 if git show-ref --tags --quiet "refs/tags/$tag"; then
   echo "[autotag:$CHANNEL] $tag already exists on a different commit." >&2
   exit 1

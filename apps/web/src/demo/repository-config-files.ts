@@ -102,13 +102,6 @@ export function demoRepositoryConfigFiles(
   }
 }
 
-export function refreshDemoRepositoryConfigFiles(
-  projectId: string,
-): RepositoryConfigFilesResponse {
-  scannedAt.set(projectId, ago(0))
-  return demoRepositoryConfigFiles(projectId)
-}
-
 function demoHealth(pipeline: Pipeline): PipelineHealth | undefined {
   const branch = defaultBranch(pipeline.project_id)
   const discovered = demoState.repositoryWorkflows[pipeline.project_id]

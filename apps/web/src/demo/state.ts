@@ -12,7 +12,6 @@ import type {
   BuildExplanation,
   BuildFeedback,
   BuildLogChunk,
-  BuildShare,
   BuildTestResultsResponse,
   DeviceLoginRequestSummary,
   DeviceRegistration,
@@ -23,7 +22,6 @@ import type {
   Integration,
   IntegrationInstallation,
   IntegrationRepository,
-  LatestInstallLink,
   McpOAuthRequestSummary,
   NotificationChannel,
   NotificationDelivery,
@@ -31,7 +29,6 @@ import type {
   Pipeline,
   PipelineWorkflowSettings,
   Project,
-  ProjectRetentionOverride,
   ProjectRole,
   ReleaseFreeze,
   ReleaseHistoryEntry,
@@ -195,8 +192,6 @@ export interface DemoState {
   buildLogs: Partial<Record<string, Array<BuildLogChunk>>>
   buildTests: Partial<Record<string, BuildTestResultsResponse>>
   buildFeedback: Partial<Record<string, Array<BuildFeedback>>>
-  /** Uploaded screenshot bytes by feedback id; seeded ones are drawn. */
-  feedbackScreenshots: Partial<Record<string, Uint8Array<ArrayBuffer>>>
   artifacts: Partial<Record<string, Array<Artifact>>>
   releases: Array<DemoRelease>
   releaseHistory: Partial<Record<string, Array<ReleaseHistoryEntry>>>
@@ -224,21 +219,16 @@ export interface DemoState {
   oidc: DemoOidcSettings
   retentionPolicy: RetentionPolicy
   lastCleanup: RetentionCleanupSummary | null
-  projectRetentionOverrides: Partial<Record<string, ProjectRetentionOverride>>
   setupStatus: SetupStatus
   /** The owner first setup has created, once it has. */
   setupOwnerEmail: string | null
   androidSigning: Partial<Record<string, JsonObject>>
   iosSigning: Partial<Record<string, JsonObject>>
-  iosDevices: Partial<Record<string, Array<JsonObject>>>
   /** Project signing libraries; `used_by` is derived when listed. */
   signingIdentities: Array<SigningIdentity>
   /** Per-workflow settings by pipeline id. */
   workflowSettings: Partial<Record<string, Array<PipelineWorkflowSettings>>>
   testerGroups: Map<string, TesterGroup>
-  buildShares: Map<string, Array<BuildShare>>
-  latestInstallLinks: Map<string, Array<LatestInstallLink>>
-  keptBuilds: Set<string>
   deviceRegistrations: Map<string, DemoDeviceRegistrationEntry>
   notificationPreferences: Map<string, NotificationPreferences>
   appStoreConfigs: Map<
@@ -397,6 +387,7 @@ function demoWorkflowFile(
   path: string,
   platforms: Array<'android' | 'ios'>,
   workflows: Array<string> = [],
+  execution: Partial<NonNullable<RepositoryWorkflowPreview['execution']>> = {},
 ): RepositoryWorkflowPreview {
   return {
     path,
@@ -412,6 +403,7 @@ function demoWorkflowFile(
       platform_commands: {},
       env_keys: [],
       artifact_patterns: ['build/app/outputs/flutter-apk/*.apk'],
+      ...execution,
     },
   }
 }
@@ -672,9 +664,34 @@ function makeMcpOAuthRequests(): Array<DemoMcpOAuthRequest> {
   ]
 }
 
+function demoApiToken(
+  seed: Pick<
+    ApiTokenSummary,
+    | 'id'
+    | 'name'
+    | 'prefix'
+    | 'role'
+    | 'created_by'
+    | 'created_by_email'
+    | 'created_at'
+    | 'last_used_at'
+    | 'abilities'
+  > &
+    Partial<ApiTokenSummary>,
+): ApiTokenSummary {
+  return {
+    expires_at: null,
+    is_expired: false,
+    is_revoked: false,
+    abilities_chosen: true,
+    project_ids: [],
+    ...seed,
+  }
+}
+
 function makeApiTokens(): Array<ApiTokenSummary> {
   return [
-    {
+    demoApiToken({
       id: 'token-demo-mcp-001',
       name: 'Example Chat (MCP)',
       prefix: 'oore_chat7e21',
@@ -684,13 +701,9 @@ function makeApiTokens(): Array<ApiTokenSummary> {
       created_at: ago(86400 * 2),
       expires_at: ago(-86400 * 88),
       last_used_at: ago(60 * 25),
-      is_expired: false,
-      is_revoked: false,
       abilities: ['read', 'build'],
-      abilities_chosen: true,
-      project_ids: [],
-    },
-    {
+    }),
+    demoApiToken({
       id: 'token-demo-svc-001',
       name: 'GitHub Actions',
       prefix: 'oore_gha7c02f',
@@ -702,13 +715,10 @@ function makeApiTokens(): Array<ApiTokenSummary> {
       created_at: ago(86400 * 4 + 3600 * 2),
       expires_at: ago(-86400 * 86),
       last_used_at: ago(60 * 25),
-      is_expired: false,
-      is_revoked: false,
       abilities: ['read', 'build'],
-      abilities_chosen: true,
       project_ids: [PROJECT_IDS.flutterShop],
-    },
-    {
+    }),
+    demoApiToken({
       id: 'token-demo-001',
       name: 'Production deploys',
       prefix: 'oore_prod4a1c',
@@ -716,15 +726,11 @@ function makeApiTokens(): Array<ApiTokenSummary> {
       created_by: USER_IDS.owner,
       created_by_email: 'demo+owner@oore.build',
       created_at: ago(86400 * 48),
-      expires_at: null,
       last_used_at: ago(60 * 8),
-      is_expired: false,
-      is_revoked: false,
       abilities: ['read', 'build', 'release_operate', 'manage'],
       abilities_chosen: false,
-      project_ids: [],
-    },
-    {
+    }),
+    demoApiToken({
       id: 'token-demo-002',
       name: 'Release automation',
       prefix: 'oore_rel8b20e',
@@ -734,14 +740,11 @@ function makeApiTokens(): Array<ApiTokenSummary> {
       created_at: ago(86400 * 21),
       expires_at: ago(-86400 * 30),
       last_used_at: ago(3600 * 3),
-      is_expired: false,
-      is_revoked: false,
       abilities: ['read', 'build', 'release_operate', 'release_manage'],
-      abilities_chosen: true,
       approval_abilities: ['release_manage'],
       project_ids: [PROJECT_IDS.flutterShop],
-    },
-    {
+    }),
+    demoApiToken({
       id: 'token-demo-003',
       name: 'Local CLI',
       prefix: 'oore_cli53f9d',
@@ -749,16 +752,11 @@ function makeApiTokens(): Array<ApiTokenSummary> {
       created_by: USER_IDS.developer,
       created_by_email: 'demo+developer@oore.build',
       created_at: ago(86400 * 7),
-      expires_at: null,
       last_used_at: ago(3600 * 18),
-      is_expired: false,
-      is_revoked: false,
       abilities: ['read', 'build'],
-      abilities_chosen: true,
       approval_abilities: ['build'],
-      project_ids: [],
-    },
-    {
+    }),
+    demoApiToken({
       id: 'token-demo-004',
       name: 'Old build agent',
       prefix: 'oore_old0c77a',
@@ -769,12 +767,10 @@ function makeApiTokens(): Array<ApiTokenSummary> {
       expires_at: ago(86400 * 30),
       last_used_at: ago(86400 * 31),
       is_expired: true,
-      is_revoked: false,
       abilities: ['read', 'build', 'release_operate', 'manage'],
       abilities_chosen: false,
-      project_ids: [],
-    },
-    {
+    }),
+    demoApiToken({
       id: 'token-demo-005',
       name: 'Retired integration',
       prefix: 'oore_ret19e4b',
@@ -782,14 +778,11 @@ function makeApiTokens(): Array<ApiTokenSummary> {
       created_by: USER_IDS.owner,
       created_by_email: 'demo+owner@oore.build',
       created_at: ago(86400 * 180),
-      expires_at: null,
       last_used_at: ago(86400 * 90),
-      is_expired: false,
       is_revoked: true,
       abilities: ['read'],
       abilities_chosen: false,
-      project_ids: [],
-    },
+    }),
   ]
 }
 
@@ -868,6 +861,46 @@ export function createDemoState(
     ]
   }
 
+  const GIB = 1024 ** 3
+  const demoRunner = (
+    id: string,
+    name: string,
+    status: Runner['status'],
+    seenAgo: number,
+    registeredBy: string,
+    createdDaysAgo: number,
+    cpuPercent: number,
+    memUsedGb: number,
+    memTotalGb: number,
+    diskFreeGb: number,
+    cacheGb: number,
+    diskPressure?: Runner['disk_pressure'],
+  ): Runner => {
+    const runner: Runner = {
+      id,
+      name,
+      status,
+      capabilities: { os: 'macOS', arch: 'arm64', xcode: '15.4' },
+      labels: ['arm64', 'macos', 'macos-14', 'xcode-15'],
+      custom_labels: [],
+      metrics: {
+        cpu_percent: cpuPercent,
+        memory_used_bytes: memUsedGb * GIB,
+        memory_total_bytes: memTotalGb * GIB,
+        disk_free_bytes: diskFreeGb * GIB,
+        disk_total_bytes: 494 * GIB,
+        cache_bytes: cacheGb * GIB,
+        collected_at: ago(seenAgo),
+      },
+      last_heartbeat_at: ago(seenAgo),
+      registered_by: registeredBy,
+      created_at: ago(86400 * createdDaysAgo),
+      updated_at: ago(seenAgo),
+    }
+    if (diskPressure) runner.disk_pressure = diskPressure
+    return runner
+  }
+
   // A Complete profile install enrolls this Mac as the first runner.
   const runners: Array<Runner> =
     scenario === 'setup'
@@ -881,49 +914,33 @@ export function createDemoState(
           }))
         : [
             ...clone(demoRunners),
-            {
-              id: 'runner-demo-busy-003',
-              name: 'mac-studio-busy',
-              status: 'busy',
-              capabilities: { os: 'macOS', arch: 'arm64', xcode: '15.4' },
-              labels: ['arm64', 'macos', 'macos-14', 'xcode-15'],
-              custom_labels: [],
-              metrics: {
-                cpu_percent: 97,
-                memory_used_bytes: 27 * 1024 ** 3,
-                memory_total_bytes: 32 * 1024 ** 3,
-                disk_free_bytes: 14 * 1024 ** 3,
-                disk_total_bytes: 494 * 1024 ** 3,
-                cache_bytes: 61 * 1024 ** 3,
-                collected_at: ago(8),
-              },
-              disk_pressure: 'warning',
-              last_heartbeat_at: ago(8),
-              registered_by: USER_IDS.admin,
-              created_at: ago(86400 * 30),
-              updated_at: ago(8),
-            },
-            {
-              id: 'runner-demo-draining-004',
-              name: 'mac-mini-draining',
-              status: 'draining',
-              capabilities: { os: 'macOS', arch: 'arm64', xcode: '15.4' },
-              labels: ['arm64', 'macos', 'macos-14', 'xcode-15'],
-              custom_labels: [],
-              metrics: {
-                cpu_percent: 12,
-                memory_used_bytes: 6 * 1024 ** 3,
-                memory_total_bytes: 16 * 1024 ** 3,
-                disk_free_bytes: 188 * 1024 ** 3,
-                disk_total_bytes: 494 * 1024 ** 3,
-                cache_bytes: 44 * 1024 ** 3,
-                collected_at: ago(20),
-              },
-              last_heartbeat_at: ago(20),
-              registered_by: USER_IDS.owner,
-              created_at: ago(86400 * 25),
-              updated_at: ago(20),
-            },
+            demoRunner(
+              'runner-demo-busy-003',
+              'mac-studio-busy',
+              'busy',
+              8,
+              USER_IDS.admin,
+              30,
+              97,
+              27,
+              32,
+              14,
+              61,
+              'warning',
+            ),
+            demoRunner(
+              'runner-demo-draining-004',
+              'mac-mini-draining',
+              'draining',
+              20,
+              USER_IDS.owner,
+              25,
+              12,
+              6,
+              16,
+              188,
+              44,
+            ),
           ]
 
   const notificationChannels: Array<NotificationChannel> = empty
@@ -993,7 +1010,6 @@ export function createDemoState(
   const PLAY_EMAIL = 'oore-publisher@oore-demo.iam.gserviceaccount.com'
   const NOT_INVITED = 'build.oore.demo.payments'
   const testerGroups = new Map<string, TesterGroup>()
-  const buildShares = new Map<string, Array<BuildShare>>()
   const appStoreConfigs = new Map<
     string,
     { config: AppStorePublishConfig; updated_at: number }
@@ -1021,26 +1037,6 @@ export function createDemoState(
       created_at: ago(DAY * 12),
       updated_at: ago(DAY * 12),
     })
-    buildShares.set(BUILD_IDS.succeeded1, [
-      {
-        id: 'share-demo-001',
-        build_id: BUILD_IDS.succeeded1,
-        group_id: 'tg-demo-qa',
-        group_name: 'QA team',
-        message: 'Check the new checkout and saved addresses.',
-        sent_by_email: 'demo+developer@oore.build',
-        sent_at: ago(7200),
-        recipients: members([
-          USER_IDS.qaViewer,
-          USER_IDS.developer,
-          USER_IDS.admin,
-        ]).map((recipient, index) => ({
-          ...recipient,
-          installed_at: index < 2 ? ago(6000 - index * 1500) : null,
-          no_access: false,
-        })),
-      },
-    ])
     appStoreConfigs.set(PIPELINE_IDS.paymentsAll, {
       config: {
         enabled: true,
@@ -1170,29 +1166,12 @@ export function createDemoState(
       ? {}
       : {
           [EXTRA_PROJECT_IDS.workflowOnly]: [
-            {
-              path: '.oore/release.yaml',
-              valid: true,
-              errors: [],
-              execution: {
-                platforms: ['android', 'ios'],
-                flutter_version: '3.24.3',
-                commands: {
-                  pre_build: ['flutter pub get'],
-                  build: [],
-                  post_build: [],
-                },
-                isolation: 'host',
-                platform_build_args: { android: [], ios: [], macos: [] },
-                platform_commands: {},
-                env_keys: [],
-                artifact_patterns: [
-                  'build/app/outputs/**/*.apk',
-                  'build/ios/**/*.ipa',
-                ],
-              },
-              workflows: [],
-            },
+            demoWorkflowFile('.oore/release.yaml', ['android', 'ios'], [], {
+              artifact_patterns: [
+                'build/app/outputs/**/*.apk',
+                'build/ios/**/*.ipa',
+              ],
+            }),
             {
               path: '.oore/invalid.yaml',
               valid: false,
@@ -1204,21 +1183,12 @@ export function createDemoState(
           ],
           // A root `.oore.<name>.yaml` beside a version 1 file in `.oore/`.
           [PROJECT_IDS.flutterShop]: [
-            {
-              path: '.oore.release.yaml',
-              valid: true,
-              errors: [],
-              workflows: ['beta', 'production'],
-              execution: {
-                platforms: ['android', 'ios'],
-                flutter_version: '3.24.3',
-                commands: {
-                  pre_build: ['flutter pub get'],
-                  build: [],
-                  post_build: [],
-                },
+            demoWorkflowFile(
+              '.oore.release.yaml',
+              ['android', 'ios'],
+              ['beta', 'production'],
+              {
                 isolation: 'vm',
-                platform_build_args: { android: [], ios: [], macos: [] },
                 platform_commands: {
                   android: 'flutter build appbundle --release',
                   ios: 'flutter build ipa --release',
@@ -1229,27 +1199,8 @@ export function createDemoState(
                   'build/ios/ipa/*.ipa',
                 ],
               },
-            },
-            {
-              path: '.oore/android-release.yaml',
-              valid: true,
-              errors: [],
-              workflows: [],
-              execution: {
-                platforms: ['android'],
-                flutter_version: '3.24.3',
-                commands: {
-                  pre_build: ['flutter pub get'],
-                  build: [],
-                  post_build: [],
-                },
-                isolation: 'host',
-                platform_build_args: { android: [], ios: [], macos: [] },
-                platform_commands: {},
-                env_keys: [],
-                artifact_patterns: ['build/app/outputs/flutter-apk/*.apk'],
-              },
-            },
+            ),
+            demoWorkflowFile('.oore/android-release.yaml', ['android']),
             // No pipeline builds from these yet: Found in repository lists them.
             demoWorkflowFile('.oore.nightly.yaml', ['android', 'ios']),
             demoWorkflowFile(
@@ -1260,43 +1211,27 @@ export function createDemoState(
           ],
           // Only found when its path is typed: discovery lists `.oore*` files.
           [PROJECT_IDS.internalAdmin]: [
-            {
-              path: 'ci/oore.yaml',
-              valid: true,
-              errors: [],
-              workflows: ['debug', 'staging'],
-              execution: {
-                platforms: ['android'],
+            demoWorkflowFile(
+              'ci/oore.yaml',
+              ['android'],
+              ['debug', 'staging'],
+              {
                 flutter_version: null,
-                commands: {
-                  pre_build: ['flutter pub get'],
-                  build: [],
-                  post_build: [],
-                },
-                isolation: 'host',
-                platform_build_args: { android: [], ios: [], macos: [] },
                 platform_commands: { android: 'flutter build apk --debug' },
-                env_keys: [],
-                artifact_patterns: ['build/app/outputs/flutter-apk/*.apk'],
               },
-            },
+            ),
           ],
           [PROJECT_IDS.nativePayments]: [
-            {
-              path: '.oore/release.yaml',
-              valid: true,
-              errors: [],
-              workflows: ['adhoc', 'release', 'nightly'],
-              execution: {
-                platforms: ['android', 'ios'],
-                flutter_version: '3.24.3',
+            demoWorkflowFile(
+              '.oore/release.yaml',
+              ['android', 'ios'],
+              ['adhoc', 'release', 'nightly'],
+              {
                 commands: {
                   pre_build: ['flutter pub get', 'flutter analyze'],
                   build: [],
                   post_build: ['flutter test'],
                 },
-                isolation: 'host',
-                platform_build_args: { android: [], ios: [], macos: [] },
                 platform_commands: {
                   android: 'flutter build apk --release',
                   ios: 'flutter build ipa --release',
@@ -1307,7 +1242,7 @@ export function createDemoState(
                   'build/ios/ipa/*.ipa',
                 ],
               },
-            },
+            ),
           ],
         },
     repositoryWorkflowBranches: empty
@@ -1316,26 +1251,16 @@ export function createDemoState(
           // The iOS file was committed to develop and not merged yet.
           [PROJECT_IDS.flutterShop]: {
             develop: [
-              {
-                path: '.oore/ios-release.yaml',
-                valid: true,
-                errors: [],
-                workflows: ['testflight', 'app-store'],
-                execution: {
-                  platforms: ['ios'],
-                  flutter_version: '3.24.3',
-                  commands: {
-                    pre_build: ['flutter pub get'],
-                    build: [],
-                    post_build: [],
-                  },
+              demoWorkflowFile(
+                '.oore/ios-release.yaml',
+                ['ios'],
+                ['testflight', 'app-store'],
+                {
                   isolation: 'vm',
-                  platform_build_args: { android: [], ios: [], macos: [] },
                   platform_commands: { ios: 'flutter build ipa --release' },
-                  env_keys: [],
                   artifact_patterns: ['build/ios/ipa/*.ipa'],
                 },
-              },
+              ),
             ],
           },
         },
@@ -1349,7 +1274,6 @@ export function createDemoState(
     buildLogs: empty ? {} : clone(demoBuildLogs),
     buildTests: empty ? {} : clone(demoBuildTests),
     buildFeedback: empty ? {} : clone(demoBuildFeedback),
-    feedbackScreenshots: {},
     artifacts,
     runners,
     integrations: empty ? [] : clone(demoIntegrations),
@@ -1396,7 +1320,6 @@ export function createDemoState(
           },
     retentionPolicy: clone(demoRetentionPolicy),
     lastCleanup: clone(demoLastCleanup),
-    projectRetentionOverrides: {},
     setupStatus:
       scenario === 'setup'
         ? {
@@ -1418,13 +1341,9 @@ export function createDemoState(
     setupOwnerEmail: scenario === 'setup' ? null : DEMO_USER_EMAIL,
     androidSigning: empty ? {} : clone(demoAndroidSigning),
     iosSigning: {},
-    iosDevices: {},
     signingIdentities: empty ? [] : clone(demoSigningIdentities),
     workflowSettings: empty ? {} : clone(demoWorkflowSettings),
     testerGroups,
-    buildShares,
-    latestInstallLinks: new Map(),
-    keptBuilds: new Set(),
     deviceRegistrations: new Map(),
     notificationPreferences: new Map(),
     appStoreConfigs,

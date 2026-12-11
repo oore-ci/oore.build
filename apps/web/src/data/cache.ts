@@ -129,3 +129,10 @@ export function spared<TData>(
     },
   }
 }
+
+/** Shorthand for `spared(scoped(generated))` for optional data sources. */
+export function optional<TData, TKey extends QueryKey>(
+  generated: GeneratedOptions<TData, TKey>,
+): ScopedOptions<TData | null> {
+  return spared(scoped(generated))
+}

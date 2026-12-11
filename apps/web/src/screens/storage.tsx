@@ -12,7 +12,7 @@ import {
 import { useQuery } from '@tanstack/solid-query'
 import { createMemo, Show } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped, spared } from '../data/cache'
+import { optional, scoped } from '../data/cache'
 import { client } from '../data/client'
 import {
   INTERVALS,
@@ -191,7 +191,7 @@ export default function Storage() {
     scoped(getRetentionPolicyOptions({ client: client() })),
   )
   const cleaned = useQuery(() =>
-    spared(scoped(getRetentionLastCleanupOptions({ client: client() }))),
+    optional(getRetentionLastCleanupOptions({ client: client() })),
   )
   return (
     <Show when={location.data}>

@@ -21,10 +21,9 @@ use super::{delete_integration_records, row_to_integration};
 use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
-use crate::store::write_audit_log;
 use crate::util::{api_err, log_api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 const MAX_BROWSE_DIRECTORY_ENTRIES: usize = 300;
 
 pub(crate) fn normalize_repo_path(
@@ -528,7 +527,7 @@ pub async fn create_local_git_integration(
         "created_by": auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "integration_created",
@@ -647,7 +646,7 @@ pub async fn delete_local_git_integration(
         "deleted_by": auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "integration_deleted",

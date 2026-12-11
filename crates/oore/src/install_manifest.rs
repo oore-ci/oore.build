@@ -224,7 +224,7 @@ impl InstallManifest {
     }
 
     pub(crate) fn load(path: &Path) -> anyhow::Result<Self> {
-        Self::load_for_uid(path, current_effective_uid())
+        Self::load_for_uid(path, crate::current_effective_uid())
     }
 
     pub(crate) fn validate(&self) -> anyhow::Result<()> {
@@ -313,7 +313,7 @@ impl InstallManifest {
         persisted
             .sync_all()
             .context("failed to sync the published installation manifest")?;
-        validate_manifest_metadata(&persisted.metadata()?, current_effective_uid())?;
+        validate_manifest_metadata(&persisted.metadata()?, crate::current_effective_uid())?;
         File::open(parent)
             .with_context(|| format!("failed to open manifest directory {}", parent.display()))?
             .sync_all()
@@ -450,7 +450,7 @@ fn validate_parent_directory(parent: &Path) -> anyhow::Result<()> {
         parent.display()
     );
     anyhow::ensure!(
-        metadata.uid() == current_effective_uid(),
+        metadata.uid() == crate::current_effective_uid(),
         "manifest parent has an unexpected owner: {}",
         parent.display()
     );
@@ -467,7 +467,7 @@ fn validate_parent_directory(parent: &Path) -> anyhow::Result<()> {
 pub(crate) fn ensure_private_manifest_file(path: &Path) -> anyhow::Result<()> {
     let metadata = fs::symlink_metadata(path)
         .with_context(|| format!("failed to inspect installation manifest {}", path.display()))?;
-    validate_manifest_metadata(&metadata, current_effective_uid())
+    validate_manifest_metadata(&metadata, crate::current_effective_uid())
 }
 
 fn validate_manifest_metadata(metadata: &fs::Metadata, expected_uid: u32) -> anyhow::Result<()> {
@@ -491,11 +491,6 @@ fn all_unique(values: &[String]) -> bool {
         .iter()
         .enumerate()
         .all(|(index, value)| !values[..index].contains(value))
-}
-
-fn current_effective_uid() -> u32 {
-    // SAFETY: `geteuid` has no arguments, pointer requirements, or failure state.
-    unsafe { libc::geteuid() }
 }
 
 #[cfg(test)]
@@ -676,7 +671,8 @@ mod tests {
         assert!(
             format!(
                 "{:#}",
-                InstallManifest::load_for_uid(&path, current_effective_uid() + 1).unwrap_err()
+                InstallManifest::load_for_uid(&path, crate::current_effective_uid() + 1)
+                    .unwrap_err()
             )
             .contains("unexpected owner")
         );

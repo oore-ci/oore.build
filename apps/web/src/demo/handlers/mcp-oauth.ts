@@ -1,4 +1,4 @@
-import { HttpResponse, delay } from 'msw'
+import { HttpResponse } from 'msw'
 import * as z from 'zod'
 import type { UserRole } from '@oore/client/models'
 import { demoApi } from './api'
@@ -8,6 +8,7 @@ import { ago } from '../seed'
 import { demoState, type DemoMcpOAuthRequest } from '../state'
 import {
   checkAbilityEscalation,
+  demoDelay,
   demoError,
   grantableAbilities,
   issueDemoToken,
@@ -73,7 +74,7 @@ const ISSUER = 'https://oore.example.com'
 
 export const mcpOAuthHandlers = [
   demoApi.getMcpOauthRequest(async ({ params, request }) => {
-    await delay(150)
+    await demoDelay(150)
     const forbidden = requireDemoInstancePermission(request, 'api_tokens:write')
     if (forbidden) return forbidden
     const found = findRequest(String(params.request))
@@ -84,7 +85,7 @@ export const mcpOAuthHandlers = [
   }),
 
   demoApi.approveMcpOauthRequest(async ({ params, request }) => {
-    await delay(250)
+    await demoDelay(250)
     const forbidden = requireDemoInstancePermission(request, 'api_tokens:write')
     if (forbidden) return forbidden
     const persona = getDemoPersonaFromRequest(request)
@@ -121,7 +122,7 @@ export const mcpOAuthHandlers = [
   }),
 
   demoApi.denyMcpOauthRequest(async ({ params, request }) => {
-    await delay(200)
+    await demoDelay(200)
     const forbidden = requireDemoInstancePermission(request, 'api_tokens:write')
     if (forbidden) return forbidden
     const found = findRequest(String(params.request))

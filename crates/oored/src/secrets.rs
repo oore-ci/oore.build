@@ -18,17 +18,13 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::crypto;
 use crate::extractors::AuthUser;
-use crate::project_rbac::{
-    ProjectPermission, require_pipeline_project_permission, require_project_permission,
-    resolve_effective_project_role,
-};
+use crate::project_rbac::{ProjectPermission, require_pipeline_project_permission};
 use crate::rbac::check_permission;
 use crate::runners::{RunnerAuth, require_active_job_signing_grant};
-use crate::store::write_audit_log;
-use crate::util::{api_err, is_unique_violation, log_api_err, now_unix};
+use crate::util::{api_err, is_unique_violation, now_unix};
 
 type ApiFailure = (StatusCode, Json<ApiError>);
-type ApiResult<T> = Result<Json<T>, ApiFailure>;
+use crate::util::ApiResult;
 
 /// The scope a request addresses, resolved from its route.
 #[derive(Debug, Clone)]
@@ -156,7 +152,7 @@ async fn audit(
         "actor": &auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         action,
@@ -187,11 +183,11 @@ async fn create_for_target(
         return Err(secret_exists(&name));
     }
 
-    let encrypted = crypto::encrypt(&req.value, &state.encryption_key).map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "encryption_error",
+    let encrypted = crypto::encrypt_api(
+        &req.value,
+        &state.encryption_key,
         "Failed to encrypt secret",
-    ))?;
+    )?;
     insert_secret(&state.db, &target, &name, &encrypted, &auth.0.user_id).await?;
 
     audit(&state.db, auth, "secret_created", &target, &name).await;
@@ -246,11 +242,11 @@ async fn rotate_for_target(
     req: RotateSecretRequest,
 ) -> ApiResult<SecretResponse> {
     validate_value(&req.value)?;
-    let encrypted = crypto::encrypt(&req.value, &state.encryption_key).map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "encryption_error",
+    let encrypted = crypto::encrypt_api(
+        &req.value,
+        &state.encryption_key,
         "Failed to encrypt secret",
-    ))?;
+    )?;
     let result = sqlx::query(
         "UPDATE secrets SET value_encrypted = ?5, updated_by = ?6, updated_at = ?7 \
          WHERE scope = ?1 AND project_id IS ?2 AND pipeline_id IS ?3 AND name = ?4",
@@ -407,15 +403,8 @@ async fn project_target(
     project_id: String,
     permission: ProjectPermission,
 ) -> Result<SecretTarget, ApiFailure> {
-    let effective = resolve_effective_project_role(
-        &state.db,
-        &auth.0.user_id,
-        &auth.0.role,
-        &project_id,
-        &auth.0.auth_source,
-    )
-    .await?;
-    require_project_permission(&effective, permission)?;
+    crate::project_rbac::require_project_access(&state.db, &auth.0, &project_id, permission)
+        .await?;
     let exists: Option<String> = sqlx::query_scalar("SELECT id FROM projects WHERE id = ?1")
         .bind(&project_id)
         .fetch_optional(&state.db)

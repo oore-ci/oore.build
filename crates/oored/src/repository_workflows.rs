@@ -14,17 +14,14 @@ use oore_contract::{
 };
 use serde::Deserialize;
 use sqlx::Row;
-use tracing::error;
 
 use crate::AppState;
 use crate::crypto;
 use crate::extractors::AuthUser;
-use crate::project_rbac::{
-    ProjectPermission, require_project_permission, resolve_effective_project_role,
-};
+use crate::project_rbac::ProjectPermission;
 use crate::util::{api_err, log_api_err, map_store_error};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 const MAX_WORKFLOW_FILES: usize = 16;
 const MAX_WORKFLOW_BYTES: usize = 128 * 1024;
@@ -818,14 +815,7 @@ pub(crate) async fn load_project_source(
     .bind(project_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, project_id, "failed to load project source");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load the project source",
-        )
-    })?
+    .map_err(crate::util::map_store_error("Failed to load the project source"))?
     .ok_or_else(|| {
         api_err(
             StatusCode::NOT_FOUND,
@@ -1065,15 +1055,13 @@ pub async fn discover_repository_workflows(
     Query(query): Query<DiscoverRepositoryWorkflowsQuery>,
 ) -> ApiResult<DiscoverRepositoryWorkflowsResponse> {
     let pool = state.db.clone();
-    let effective = resolve_effective_project_role(
+    crate::project_rbac::require_project_access(
         &pool,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         &project_id,
-        &auth.0.auth_source,
+        ProjectPermission::ManagePipelines,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::ManagePipelines)?;
 
     let source = load_project_source(&pool, &project_id).await?;
     let reference = match query.reference.as_deref() {
@@ -1201,15 +1189,13 @@ pub async fn detect_project_app(
     Path(project_id): Path<String>,
 ) -> ApiResult<ProjectAppDetection> {
     let pool = state.db.clone();
-    let effective = resolve_effective_project_role(
+    crate::project_rbac::require_project_access(
         &pool,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         &project_id,
-        &auth.0.auth_source,
+        ProjectPermission::ManagePipelines,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::ManagePipelines)?;
 
     let source = load_project_source(&pool, &project_id).await?;
     let reference = source.default_reference.clone().ok_or_else(|| {

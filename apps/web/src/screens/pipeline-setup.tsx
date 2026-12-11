@@ -21,7 +21,7 @@ import {
   appleSigningRequest,
   DISTRIBUTIONS,
 } from '../data/apple-signing'
-import { scoped, spared, when } from '../data/cache'
+import { optional, when } from '../data/cache'
 import { client } from '../data/client'
 import { usePipelineActions } from '../data/pipeline-actions'
 import {
@@ -115,74 +115,60 @@ export function PipelineSetup(props: {
 
   const ios = useQuery(() =>
     when(
-      spared(
-        scoped(
-          getPipelineIosSigningOptions({ client: client(), path: path() }),
-        ),
+      optional(
+        getPipelineIosSigningOptions({ client: client(), path: path() }),
       ),
       builds('ios'),
     ),
   )
   const android = useQuery(() =>
     when(
-      spared(
-        scoped(
-          getPipelineAndroidSigningOptions({ client: client(), path: path() }),
-        ),
+      optional(
+        getPipelineAndroidSigningOptions({ client: client(), path: path() }),
       ),
       builds('android'),
     ),
   )
   const appStore = useQuery(() =>
     when(
-      spared(
-        scoped(
-          getPipelineAppStorePublishOptions({ client: client(), path: path() }),
-        ),
+      optional(
+        getPipelineAppStorePublishOptions({ client: client(), path: path() }),
       ),
       builds('ios'),
     ),
   )
   const play = useQuery(() =>
     when(
-      spared(
-        scoped(
-          getPipelineGooglePlayPublishOptions({
-            client: client(),
-            path: path(),
-          }),
-        ),
+      optional(
+        getPipelineGooglePlayPublishOptions({
+          client: client(),
+          path: path(),
+        }),
       ),
       builds('android'),
     ),
   )
   const secrets = useQuery(() =>
-    spared(
-      scoped(listPipelineSecretsOptions({ client: client(), path: path() })),
-    ),
+    optional(listPipelineSecretsOptions({ client: client(), path: path() })),
   )
   const library = useQuery(() =>
     when(
-      spared(
-        scoped(
-          listSigningIdentitiesOptions({
-            client: client(),
-            path: { project_id: props.project.id },
-          }),
-        ),
+      optional(
+        listSigningIdentitiesOptions({
+          client: client(),
+          path: { project_id: props.project.id },
+        }),
       ),
       props.edits,
     ),
   )
   const stores = useQuery(() =>
     when(
-      spared(
-        scoped(
-          getProjectStoresOptions({
-            client: client(),
-            path: { project_id: props.project.id },
-          }),
-        ),
+      optional(
+        getProjectStoresOptions({
+          client: client(),
+          path: { project_id: props.project.id },
+        }),
       ),
       props.edits && (builds('android') || builds('ios')),
     ),
@@ -323,13 +309,10 @@ export function PipelineSetup(props: {
       return
     }
     sheet.setMissing(undefined)
-    try {
-      await send(now)
-      sheet.close()
-      overlays.notify('Saved')
-    } catch {
-      // The sheet stays open and says so.
-    }
+    await sheet.submit(
+      () => send(now),
+      () => overlays.notify('Saved'),
+    )
   }
   const saving = () =>
     actions.setIos.isPending ||

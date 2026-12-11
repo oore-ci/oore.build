@@ -27,17 +27,10 @@ case "$(uname -m)" in
   *) fail "unsupported architecture $(uname -m)" ;;
 esac
 
-version="$(awk '
-  $0 == "[workspace.package]" { inside = 1; next }
-  inside && /^\[/ { exit }
-  inside && /^[[:space:]]*version[[:space:]]*=/ {
-    value = $0
-    sub(/^[^=]*=[[:space:]]*"/, "", value)
-    sub(/"[[:space:]]*$/, "", value)
-    print value
-    exit
-  }
-' Cargo.toml)"
+# shellcheck source=tools/release-lib.sh
+source "$ROOT_DIR/tools/release-lib.sh"
+
+version="$(workspace_version Cargo.toml)"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "unexpected workspace version: $version"
 
 log "Building oore $version..."

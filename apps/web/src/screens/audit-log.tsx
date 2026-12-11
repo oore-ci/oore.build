@@ -15,7 +15,7 @@ import {
   describeAuditEntry,
   groupAuditEntries,
 } from '../data/audit-log'
-import { scoped, spared } from '../data/cache'
+import { optional, scoped } from '../data/cache'
 import { client } from '../data/client'
 import { links } from '../data/links'
 import { Bad, Empty, Page, Row, Section, Tabs } from '../kit'
@@ -108,16 +108,14 @@ const KINDS = ['all', 'builds', 'settings', 'access'] as const
 export default function AuditLog() {
   const [kind, setKind] = useTabParam(KINDS, 'all', 'kind')
   const activity = useQuery(() =>
-    spared(
-      scoped(
-        getAuditLogActivityOptions({
-          client: client(),
-          query: {
-            days: DAYS,
-            utc_offset_minutes: -new Date().getTimezoneOffset(),
-          },
-        }),
-      ),
+    optional(
+      getAuditLogActivityOptions({
+        client: client(),
+        query: {
+          days: DAYS,
+          utc_offset_minutes: -new Date().getTimezoneOffset(),
+        },
+      }),
     ),
   )
   return (

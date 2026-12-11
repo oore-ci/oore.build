@@ -568,7 +568,7 @@ pub(crate) fn launchd_job_exists(label: &str) -> anyhow::Result<bool> {
     ) {
         return Ok(true);
     }
-    let domain = format!("gui/{}", current_effective_uid());
+    let domain = format!("gui/{}", crate::current_effective_uid());
     Ok(matches!(
         launchd_job_state_for_label(&domain, label)?,
         LaunchdJobState::Loaded { .. }
@@ -1091,65 +1091,115 @@ fn render_launch_daemon(definition: &ServiceDefinition) -> String {
     )
 }
 
-fn validate_legacy_daemon_definition(root: &Path, owner: &ServiceOwner) -> anyhow::Result<()> {
-    let path = InstallService::Daemon.definition();
-    let metadata = fs::symlink_metadata(&path)
-        .with_context(|| format!("failed to inspect {}", path.display()))?;
+struct LegacyPlistPolicy<'a> {
+    label: &'a str,
+    context: &'a str,
+    required_keys: &'a [&'a str],
+    allowed_keys: &'a [&'a str],
+    expected_uid: u32,
+    expected_gid: Option<u32>,
+    allowed_modes: &'a [u32],
+    expected_user: Option<&'a str>,
+    expected_working_dir: Option<&'a Path>,
+    require_run_at_load_and_keep_alive: bool,
+    require_session_create: bool,
+    expected_log: PathBuf,
+}
+
+fn validate_legacy_plist_base(
+    path: &Path,
+    metadata: Option<&fs::Metadata>,
+    policy: &LegacyPlistPolicy<'_>,
+) -> anyhow::Result<(Value, Vec<String>)> {
+    let owned_meta;
+    let metadata = match metadata {
+        Some(meta) => meta,
+        None => {
+            owned_meta = fs::symlink_metadata(path)
+                .with_context(|| format!("failed to inspect {}", path.display()))?;
+            &owned_meta
+        }
+    };
+    let mode = metadata.permissions().mode() & 0o777;
     anyhow::ensure!(
         metadata.file_type().is_file()
             && !metadata.file_type().is_symlink()
-            && metadata.uid() == 0
-            && metadata.gid() == 0
-            && metadata.permissions().mode() & 0o777 == 0o600,
-        "legacy daemon definition has unexpected ownership, type, or permissions"
+            && metadata.uid() == policy.expected_uid
+            && policy.expected_gid.is_none_or(|gid| metadata.gid() == gid)
+            && policy.allowed_modes.contains(&mode),
+        "{} has unexpected ownership, type, or permissions",
+        policy.context
     );
 
-    let document = read_plist_document(&path)?;
+    let document = read_plist_document(path)?;
     validate_dictionary_keys(
         &document,
-        &[
-            "Label",
-            "UserName",
-            "ProgramArguments",
-            "WorkingDirectory",
-            "EnvironmentVariables",
-            "RunAtLoad",
-            "KeepAlive",
-            "StandardOutPath",
-            "StandardErrorPath",
-        ],
-        &[
-            "Label",
-            "UserName",
-            "ProgramArguments",
-            "WorkingDirectory",
-            "EnvironmentVariables",
-            "RunAtLoad",
-            "KeepAlive",
-            "StandardOutPath",
-            "StandardErrorPath",
-        ],
-        "legacy daemon definition",
+        policy.required_keys,
+        policy.allowed_keys,
+        policy.context,
     )?;
+    let policy_ok = document.get("Label").and_then(Value::as_str) == Some(policy.label)
+        && policy
+            .expected_user
+            .is_none_or(|u| document.get("UserName").and_then(Value::as_str) == Some(u))
+        && policy.expected_working_dir.is_none_or(|wd| {
+            document.get("WorkingDirectory").and_then(Value::as_str)
+                == Some(wd.to_string_lossy().as_ref())
+        })
+        && (!policy.require_run_at_load_and_keep_alive
+            || (document.get("RunAtLoad").and_then(Value::as_bool) == Some(true)
+                && document.get("KeepAlive").and_then(Value::as_bool) == Some(true)))
+        && (!policy.require_session_create
+            || document.get("SessionCreate").and_then(Value::as_bool) == Some(true));
     anyhow::ensure!(
-        document.get("Label").and_then(Value::as_str) == Some(InstallService::Daemon.label())
-            && document.get("UserName").and_then(Value::as_str) == Some(owner.name.as_str())
-            && document.get("WorkingDirectory").and_then(Value::as_str)
-                == Some(root.to_string_lossy().as_ref())
-            && document.get("RunAtLoad").and_then(Value::as_bool) == Some(true)
-            && document.get("KeepAlive").and_then(Value::as_bool) == Some(true),
-        "legacy daemon definition does not match the v0.1.41 launch policy"
+        policy_ok,
+        "{} does not match the v0.1.41 launch policy",
+        policy.context
     );
-    let expected_log = service_log_path(root, InstallService::Daemon);
     anyhow::ensure!(
         ["StandardOutPath", "StandardErrorPath"]
             .into_iter()
             .all(|key| document.get(key).and_then(Value::as_str)
-                == Some(expected_log.to_string_lossy().as_ref())),
-        "legacy daemon definition writes to an unexpected log path"
+                == Some(policy.expected_log.to_string_lossy().as_ref())),
+        "{} writes to an unexpected log path",
+        policy.context
     );
 
     let arguments = plist_arguments(&document)?;
+    Ok((document, arguments))
+}
+
+fn validate_legacy_daemon_definition(root: &Path, owner: &ServiceOwner) -> anyhow::Result<()> {
+    const KEYS: &[&str] = &[
+        "Label",
+        "UserName",
+        "ProgramArguments",
+        "WorkingDirectory",
+        "EnvironmentVariables",
+        "RunAtLoad",
+        "KeepAlive",
+        "StandardOutPath",
+        "StandardErrorPath",
+    ];
+    let (document, arguments) = validate_legacy_plist_base(
+        &InstallService::Daemon.definition(),
+        None,
+        &LegacyPlistPolicy {
+            label: InstallService::Daemon.label(),
+            context: "legacy daemon definition",
+            required_keys: KEYS,
+            allowed_keys: KEYS,
+            expected_uid: 0,
+            expected_gid: Some(0),
+            allowed_modes: &[0o600],
+            expected_user: Some(owner.name.as_str()),
+            expected_working_dir: Some(root),
+            require_run_at_load_and_keep_alive: true,
+            require_session_create: false,
+            expected_log: service_log_path(root, InstallService::Daemon),
+        },
+    )?;
+
     anyhow::ensure!(
         arguments.len() == 4
             && paths_refer_to_same_file(Path::new(&arguments[0]), &root.join("bin/oored"))
@@ -1190,61 +1240,35 @@ fn validate_legacy_daemon_definition(root: &Path, owner: &ServiceOwner) -> anyho
 }
 
 fn validate_legacy_runner_definition(root: &Path, owner: &ServiceOwner) -> anyhow::Result<()> {
-    let path = InstallService::Runner.definition();
-    let metadata = fs::symlink_metadata(&path)
-        .with_context(|| format!("failed to inspect {}", path.display()))?;
-    anyhow::ensure!(
-        metadata.file_type().is_file()
-            && !metadata.file_type().is_symlink()
-            && metadata.uid() == 0
-            && metadata.gid() == 0
-            && metadata.permissions().mode() & 0o777 == 0o644,
-        "legacy runner definition has unexpected ownership, type, or permissions"
-    );
-
-    let document = read_plist_document(&path)?;
-    validate_dictionary_keys(
-        &document,
-        &[
-            "Label",
-            "ProgramArguments",
-            "EnvironmentVariables",
-            "WorkingDirectory",
-            "RunAtLoad",
-            "KeepAlive",
-            "StandardOutPath",
-            "StandardErrorPath",
-        ],
-        &[
-            "Label",
-            "ProgramArguments",
-            "EnvironmentVariables",
-            "WorkingDirectory",
-            "RunAtLoad",
-            "KeepAlive",
-            "StandardOutPath",
-            "StandardErrorPath",
-        ],
-        "legacy runner definition",
+    const KEYS: &[&str] = &[
+        "Label",
+        "ProgramArguments",
+        "EnvironmentVariables",
+        "WorkingDirectory",
+        "RunAtLoad",
+        "KeepAlive",
+        "StandardOutPath",
+        "StandardErrorPath",
+    ];
+    let (document, arguments) = validate_legacy_plist_base(
+        &InstallService::Runner.definition(),
+        None,
+        &LegacyPlistPolicy {
+            label: InstallService::Runner.label(),
+            context: "legacy runner definition",
+            required_keys: KEYS,
+            allowed_keys: KEYS,
+            expected_uid: 0,
+            expected_gid: Some(0),
+            allowed_modes: &[0o644],
+            expected_user: None,
+            expected_working_dir: Some(root),
+            require_run_at_load_and_keep_alive: true,
+            require_session_create: false,
+            expected_log: service_log_path(root, InstallService::Runner),
+        },
     )?;
-    anyhow::ensure!(
-        document.get("Label").and_then(Value::as_str) == Some(InstallService::Runner.label())
-            && document.get("WorkingDirectory").and_then(Value::as_str)
-                == Some(root.to_string_lossy().as_ref())
-            && document.get("RunAtLoad").and_then(Value::as_bool) == Some(true)
-            && document.get("KeepAlive").and_then(Value::as_bool) == Some(true),
-        "legacy runner definition does not match the v0.1.41 launch policy"
-    );
-    let expected_log = service_log_path(root, InstallService::Runner);
-    anyhow::ensure!(
-        ["StandardOutPath", "StandardErrorPath"]
-            .into_iter()
-            .all(|key| document.get(key).and_then(Value::as_str)
-                == Some(expected_log.to_string_lossy().as_ref())),
-        "legacy runner definition writes to an unexpected log path"
-    );
 
-    let arguments = plist_arguments(&document)?;
     anyhow::ensure!(
         arguments.len() == 13
             && arguments[0] == "/bin/launchctl"
@@ -1296,61 +1320,35 @@ fn legacy_updater_definition() -> PathBuf {
 }
 
 fn validate_legacy_updater_definition(root: &Path, owner: &ServiceOwner) -> anyhow::Result<()> {
-    let path = legacy_updater_definition();
-    let metadata = fs::symlink_metadata(&path)
-        .with_context(|| format!("failed to inspect {}", path.display()))?;
-    anyhow::ensure!(
-        metadata.file_type().is_file()
-            && !metadata.file_type().is_symlink()
-            && metadata.uid() == 0
-            && metadata.gid() == 0
-            && metadata.permissions().mode() & 0o777 == 0o600,
-        "legacy updater definition has unexpected ownership, type, or permissions"
-    );
-
-    let document = read_plist_document(&path)?;
-    validate_dictionary_keys(
-        &document,
-        &[
-            "Label",
-            "UserName",
-            "SessionCreate",
-            "ProgramArguments",
-            "EnvironmentVariables",
-            "WorkingDirectory",
-            "StandardOutPath",
-            "StandardErrorPath",
-        ],
-        &[
-            "Label",
-            "UserName",
-            "SessionCreate",
-            "ProgramArguments",
-            "EnvironmentVariables",
-            "WorkingDirectory",
-            "StandardOutPath",
-            "StandardErrorPath",
-        ],
-        "legacy updater definition",
+    const KEYS: &[&str] = &[
+        "Label",
+        "UserName",
+        "SessionCreate",
+        "ProgramArguments",
+        "EnvironmentVariables",
+        "WorkingDirectory",
+        "StandardOutPath",
+        "StandardErrorPath",
+    ];
+    let (document, arguments) = validate_legacy_plist_base(
+        &legacy_updater_definition(),
+        None,
+        &LegacyPlistPolicy {
+            label: LEGACY_UPDATER_LABEL,
+            context: "legacy updater definition",
+            required_keys: KEYS,
+            allowed_keys: KEYS,
+            expected_uid: 0,
+            expected_gid: Some(0),
+            allowed_modes: &[0o600],
+            expected_user: Some(owner.name.as_str()),
+            expected_working_dir: Some(root),
+            require_run_at_load_and_keep_alive: false,
+            require_session_create: true,
+            expected_log: root.join("logs/runtime-update.log"),
+        },
     )?;
-    anyhow::ensure!(
-        document.get("Label").and_then(Value::as_str) == Some(LEGACY_UPDATER_LABEL)
-            && document.get("UserName").and_then(Value::as_str) == Some(owner.name.as_str())
-            && document.get("SessionCreate").and_then(Value::as_bool) == Some(true)
-            && document.get("WorkingDirectory").and_then(Value::as_str)
-                == Some(root.to_string_lossy().as_ref()),
-        "legacy updater definition does not match the v0.1.41 launch policy"
-    );
-    let expected_log = root.join("logs/runtime-update.log");
-    anyhow::ensure!(
-        ["StandardOutPath", "StandardErrorPath"]
-            .into_iter()
-            .all(|key| document.get(key).and_then(Value::as_str)
-                == Some(expected_log.to_string_lossy().as_ref())),
-        "legacy updater definition writes to an unexpected log path"
-    );
 
-    let arguments = plist_arguments(&document)?;
     anyhow::ensure!(
         arguments.len() == 4
             && paths_refer_to_same_file(Path::new(&arguments[0]), &root.join("bin/oore"))
@@ -1492,52 +1490,40 @@ fn validate_legacy_web_definition(
     path: &Path,
     metadata: &fs::Metadata,
 ) -> anyhow::Result<()> {
-    let mode = metadata.permissions().mode() & 0o777;
-    anyhow::ensure!(
-        metadata.file_type().is_file()
-            && !metadata.file_type().is_symlink()
-            && metadata.uid() == owner.uid
-            && matches!(mode, 0o600 | 0o644),
-        "legacy web definition has unexpected ownership, type, or permissions"
-    );
-    let document = read_plist_document(path)?;
-    validate_dictionary_keys(
-        &document,
-        &[
-            "Label",
-            "ProgramArguments",
-            "RunAtLoad",
-            "KeepAlive",
-            "StandardOutPath",
-            "StandardErrorPath",
-        ],
-        &[
-            "Label",
-            "ProgramArguments",
-            "EnvironmentVariables",
-            "RunAtLoad",
-            "KeepAlive",
-            "StandardOutPath",
-            "StandardErrorPath",
-        ],
-        "legacy web definition",
+    let (document, arguments) = validate_legacy_plist_base(
+        path,
+        Some(metadata),
+        &LegacyPlistPolicy {
+            label: InstallService::Web.label(),
+            context: "legacy web definition",
+            required_keys: &[
+                "Label",
+                "ProgramArguments",
+                "RunAtLoad",
+                "KeepAlive",
+                "StandardOutPath",
+                "StandardErrorPath",
+            ],
+            allowed_keys: &[
+                "Label",
+                "ProgramArguments",
+                "EnvironmentVariables",
+                "RunAtLoad",
+                "KeepAlive",
+                "StandardOutPath",
+                "StandardErrorPath",
+            ],
+            expected_uid: owner.uid,
+            expected_gid: None,
+            allowed_modes: &[0o600, 0o644],
+            expected_user: None,
+            expected_working_dir: None,
+            require_run_at_load_and_keep_alive: true,
+            require_session_create: false,
+            expected_log: service_log_path(root, InstallService::Web),
+        },
     )?;
-    anyhow::ensure!(
-        document.get("Label").and_then(Value::as_str) == Some(InstallService::Web.label())
-            && document.get("RunAtLoad").and_then(Value::as_bool) == Some(true)
-            && document.get("KeepAlive").and_then(Value::as_bool) == Some(true),
-        "legacy web definition does not match the v0.1.41 launch policy"
-    );
-    let expected_log = service_log_path(root, InstallService::Web);
-    anyhow::ensure!(
-        ["StandardOutPath", "StandardErrorPath"]
-            .into_iter()
-            .all(|key| document.get(key).and_then(Value::as_str)
-                == Some(expected_log.to_string_lossy().as_ref())),
-        "legacy web definition writes to an unexpected log path"
-    );
 
-    let arguments = plist_arguments(&document)?;
     anyhow::ensure!(
         arguments.len() >= 7
             && paths_refer_to_same_file(Path::new(&arguments[0]), &root.join("bin/oore-web"))
@@ -2661,7 +2647,7 @@ fn validate_install_root(root: &Path) -> anyhow::Result<PathBuf> {
         "install root is writable by another account"
     );
     anyhow::ensure!(
-        metadata.uid() == current_effective_uid(),
+        metadata.uid() == crate::current_effective_uid(),
         "run Oore as the account that owns {} without sudo",
         root.display()
     );
@@ -3156,11 +3142,6 @@ fn is_loopback_host(host: &str) -> bool {
             .trim_matches(['[', ']'])
             .parse::<IpAddr>()
             .is_ok_and(|address| address.is_loopback())
-}
-
-fn current_effective_uid() -> u32 {
-    // SAFETY: `geteuid` has no pointer arguments or failure state.
-    unsafe { libc::geteuid() }
 }
 
 fn require_macos() -> anyhow::Result<()> {

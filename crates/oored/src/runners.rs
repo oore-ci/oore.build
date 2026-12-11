@@ -14,7 +14,7 @@ use oore_contract::{
 };
 use serde::Deserialize;
 use sqlx::{QueryBuilder, Row, Sqlite};
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::AppState;
@@ -24,11 +24,10 @@ use crate::builds::{
 use crate::extractors::AuthUser;
 use crate::incidents::{self, IncidentInput};
 use crate::rbac::check_permission;
-use crate::store::write_audit_log;
 use crate::token::{generate_token, hash_token};
 use crate::util::{api_err, extract_bearer, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 /// Resolve the pipeline for a currently assigned job. Signing bundles are
 /// available only while the build is assigned or running; requeue and terminal
@@ -45,14 +44,9 @@ pub(crate) async fn require_active_job_signing_grant(
     .bind(job_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, job_id = %job_id, "failed to load active runner assignment");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to authorize runner job",
-        )
-    })?
+    .map_err(crate::util::map_store_error(
+        "Failed to authorize runner job",
+    ))?
     .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
 
     let status: String = row.get("status");
@@ -249,7 +243,7 @@ pub async fn register_runner(
         "registered_by": auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         "runner_registered",
@@ -316,14 +310,7 @@ pub async fn runner_heartbeat(
         .bind(&runner_id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, runner_id = %runner_id, "failed to load runner for heartbeat");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to update runner",
-            )
-        })?
+        .map_err(crate::util::map_store_error("Failed to update runner"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Runner not found"))?;
     let runner_name: String = previous.get("name");
     let previous_pressure = previous
@@ -361,14 +348,11 @@ pub async fn runner_heartbeat(
     }
     update.push(" WHERE id = ").push_bind(&runner_id);
 
-    let result = update.build().execute(pool).await.map_err(|e| {
-        error!(error = %e, runner_id = %runner_id, "failed to update runner heartbeat");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to update runner",
-        )
-    })?;
+    let result = update
+        .build()
+        .execute(pool)
+        .await
+        .map_err(crate::util::map_store_error("Failed to update runner"))?;
 
     if result.rows_affected() == 0 {
         return Err(api_err(
@@ -396,28 +380,14 @@ pub async fn runner_heartbeat(
         .and_then(serde_json::Value::as_i64);
     let cache_purge_requested_at = settle_cache_purge_request(pool, &runner_id, purged_at)
         .await
-        .map_err(|e| {
-            error!(error = %e, runner_id = %runner_id, "failed to read runner cache purge request");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to update runner",
-            )
-        })?;
+        .map_err(crate::util::map_store_error("Failed to update runner"))?;
 
     let max_concurrent_builds: i64 =
         sqlx::query_scalar("SELECT max_concurrent_builds FROM runners WHERE id = ?1")
             .bind(&runner_id)
             .fetch_one(pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, runner_id = %runner_id, "failed to read runner build limit");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to update runner",
-                )
-            })?;
+            .map_err(crate::util::map_store_error("Failed to update runner"))?;
 
     Ok(Json(RunnerHeartbeatResponse {
         cache_purge_requested_at,
@@ -465,18 +435,13 @@ pub async fn purge_runner_caches(
     .bind(&runner_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, runner_id = %runner_id, "failed to request runner cache purge");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to request cache purge",
-        )
-    })?
+    .map_err(crate::util::map_store_error(
+        "Failed to request cache purge",
+    ))?
     .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Runner not found"))?;
 
     let details = serde_json::json!({ "requested_by": auth.0.email }).to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         "runner_cache_purge_requested",
@@ -621,14 +586,7 @@ pub(crate) async fn claim_eligible_direct_runner_build(
     .bind(runner_id)
     .execute(&mut *tx)
     .await
-    .map_err(|e| {
-        error!(error = %e, build_id = %build_id, "failed to schedule eligible build");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to claim build",
-        )
-    })?;
+    .map_err(crate::util::map_store_error("Failed to claim build"))?;
 
     if result.rows_affected() == 0 {
         tx.rollback().await.ok();
@@ -646,14 +604,7 @@ pub(crate) async fn claim_eligible_direct_runner_build(
     .bind(now)
     .execute(&mut *tx)
     .await
-    .map_err(|e| {
-        error!(error = %e, build_id = %build_id, "failed to record runner claim event");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to claim build",
-        )
-    })?;
+    .map_err(crate::util::map_store_error("Failed to claim build"))?;
 
     let assigned = sqlx::query(
         "UPDATE builds SET status = 'assigned', runner_id = ?1, ran_on_runner_id = ?1, signing_token_hash = ?2, updated_at = ?3 \
@@ -665,14 +616,7 @@ pub(crate) async fn claim_eligible_direct_runner_build(
     .bind(build_id)
     .execute(&mut *tx)
     .await
-    .map_err(|e| {
-        error!(error = %e, build_id = %build_id, "failed to assign claimed build");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to claim build",
-        )
-    })?;
+    .map_err(crate::util::map_store_error("Failed to claim build"))?;
     if assigned.rows_affected() != 1 {
         tx.rollback().await.ok();
         return Ok(false);
@@ -688,23 +632,11 @@ pub(crate) async fn claim_eligible_direct_runner_build(
     .bind(now)
     .execute(&mut *tx)
     .await
-    .map_err(|e| {
-        error!(error = %e, build_id = %build_id, "failed to record runner assignment event");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to claim build",
-        )
-    })?;
+    .map_err(crate::util::map_store_error("Failed to claim build"))?;
 
-    tx.commit().await.map_err(|e| {
-        error!(error = %e, build_id = %build_id, "failed to commit runner claim");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to claim build",
-        )
-    })?;
+    tx.commit()
+        .await
+        .map_err(crate::util::map_store_error("Failed to claim build"))?;
     Ok(true)
 }
 
@@ -734,14 +666,10 @@ async fn fail_credential_blocked_builds(
         let repair_url: String = row.get("repair_url");
         let reason = format!("Source credentials require action. Repair: {repair_url}");
         let now = now_unix();
-        let mut tx = pool.begin().await.map_err(|error| {
-            error!(%error, build_id, "failed to start credential preflight failure");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fail build",
-            )
-        })?;
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(crate::util::map_store_error("Failed to fail build"))?;
         let result = sqlx::query(
             "UPDATE builds SET status = 'failed', finished_at = ?1, updated_at = ?1 \
              WHERE id = ?2 AND status = 'queued'",
@@ -750,14 +678,7 @@ async fn fail_credential_blocked_builds(
         .bind(&build_id)
         .execute(&mut *tx)
         .await
-        .map_err(|error| {
-            error!(%error, build_id, "failed source credential build preflight");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fail build",
-            )
-        })?;
+        .map_err(crate::util::map_store_error("Failed to fail build"))?;
         if result.rows_affected() == 1 {
             sqlx::query(
                 "INSERT INTO build_events \
@@ -770,23 +691,11 @@ async fn fail_credential_blocked_builds(
             .bind(now)
             .execute(&mut *tx)
             .await
-            .map_err(|error| {
-                error!(%error, build_id, "failed to record credential preflight event");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to fail build",
-                )
-            })?;
+            .map_err(crate::util::map_store_error("Failed to fail build"))?;
         }
-        tx.commit().await.map_err(|error| {
-            error!(%error, build_id, "failed to commit credential preflight failure");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fail build",
-            )
-        })?;
+        tx.commit()
+            .await
+            .map_err(crate::util::map_store_error("Failed to fail build"))?;
     }
     Ok(())
 }
@@ -942,14 +851,7 @@ pub async fn claim_job(
         "The runner restarted or moved on without reporting this build's result",
     )
     .await
-    .map_err(|e| {
-        error!(error = %e, runner_id = %runner_id, "failed to release builds held by runner");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to claim build",
-        )
-    })?;
+    .map_err(crate::util::map_store_error("Failed to claim build"))?;
 
     fail_credential_blocked_builds(pool).await?;
 
@@ -984,14 +886,7 @@ pub async fn claim_job(
     .bind(&build_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, project_id = %project_id, "failed to resolve runner checkout source");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to resolve checkout",
-        )
-    })?;
+    .map_err(crate::util::map_store_error("Failed to resolve checkout"))?;
     if let Some(source) = source_row
         && source.get::<String, _>("provider") == "gitlab"
         && let Some(snapshot) = config_snapshot.as_object_mut()
@@ -1015,14 +910,7 @@ pub async fn claim_job(
             .bind(&runner_id)
             .fetch_optional(pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, runner_id = %runner_id, "failed to load runner labels");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to claim build",
-                )
-            })?;
+            .map_err(crate::util::map_store_error("Failed to claim build"))?;
     if let Some(snapshot) = config_snapshot.as_object_mut() {
         snapshot.insert(
             "runner_labels".to_string(),
@@ -1262,14 +1150,9 @@ pub async fn report_build_identity(
     }
     let updated = store_build_identity(&state.db, &job_id, &runner_id, &req)
         .await
-        .map_err(|e| {
-            error!(error = %e, build_id = %job_id, "failed to store build identity");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to store build identity",
-            )
-        })?;
+        .map_err(crate::util::map_store_error(
+            "Failed to store build identity",
+        ))?;
     if !updated {
         return Err(api_err(
             StatusCode::FORBIDDEN,
@@ -1339,14 +1222,7 @@ pub async fn get_runner(
         .bind(&runner_id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, runner_id = %runner_id, "failed to fetch runner");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to fetch runner",
-            )
-        })?
+        .map_err(crate::util::map_store_error("Failed to fetch runner"))?
         .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Runner not found"))?;
 
     Ok(Json(UpdateRunnerResponse {
@@ -1506,14 +1382,7 @@ pub async fn update_runner(
     .bind(&runner_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, runner_id = %runner_id, "failed to fetch runner");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to fetch runner",
-        )
-    })?
+    .map_err(crate::util::map_store_error("Failed to fetch runner"))?
     .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Runner not found"))?;
 
     let previous_name: String = existing.get("name");
@@ -1538,14 +1407,7 @@ pub async fn update_runner(
             .bind(&runner_id)
             .execute(pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, runner_id = %runner_id, "failed to rename runner");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to update runner",
-                )
-            })?;
+            .map_err(crate::util::map_store_error("Failed to update runner"))?;
 
         let details = serde_json::json!({
             "previous_name": previous_name,
@@ -1553,7 +1415,7 @@ pub async fn update_runner(
             "updated_by": auth.0.email,
         })
         .to_string();
-        let _ = write_audit_log(
+        crate::store::audit_event(
             pool,
             Some(&auth.0.user_id),
             "runner_renamed",
@@ -1588,14 +1450,7 @@ pub async fn update_runner(
         .bind(&runner_id)
         .execute(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, runner_id = %runner_id, "failed to update runner labels");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to update runner",
-            )
-        })?;
+        .map_err(crate::util::map_store_error("Failed to update runner"))?;
 
         let details = serde_json::json!({
             "previous_labels": previous_labels,
@@ -1603,7 +1458,7 @@ pub async fn update_runner(
             "updated_by": auth.0.email,
         })
         .to_string();
-        let _ = write_audit_log(
+        crate::store::audit_event(
             pool,
             Some(&auth.0.user_id),
             "runner_labels_updated",
@@ -1624,14 +1479,7 @@ pub async fn update_runner(
             .bind(&runner_id)
             .execute(pool)
             .await
-            .map_err(|e| {
-                error!(error = %e, runner_id = %runner_id, "failed to update runner build limit");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to update runner",
-                )
-            })?;
+            .map_err(crate::util::map_store_error("Failed to update runner"))?;
 
         let details = serde_json::json!({
             "previous_max_concurrent_builds": previous_max,
@@ -1639,7 +1487,7 @@ pub async fn update_runner(
             "updated_by": auth.0.email,
         })
         .to_string();
-        let _ = write_audit_log(
+        crate::store::audit_event(
             pool,
             Some(&auth.0.user_id),
             "runner_concurrency_updated",
@@ -1654,14 +1502,7 @@ pub async fn update_runner(
         .bind(&runner_id)
         .fetch_one(pool)
         .await
-        .map_err(|e| {
-            error!(error = %e, runner_id = %runner_id, "failed to reload runner");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load runner",
-            )
-        })?;
+        .map_err(crate::util::map_store_error("Failed to load runner"))?;
 
     Ok(Json(UpdateRunnerResponse {
         runner: row_to_runner(&row),
@@ -1677,14 +1518,10 @@ pub async fn delete_runner(
     check_permission(&state.enforcer, &auth.0.role, "runners", "delete").await?;
 
     let pool = &state.db;
-    let mut transaction = pool.begin().await.map_err(|error| {
-        error!(%error, runner_id = %runner_id, "failed to begin runner delete transaction");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to delete runner",
-        )
-    })?;
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(crate::util::map_store_error("Failed to delete runner"))?;
     let runner_actor = format!("runner:{runner_id}");
     let deleted = sqlx::query(
         "DELETE FROM runners \
@@ -1699,14 +1536,7 @@ pub async fn delete_runner(
     .bind(&runner_actor)
     .execute(&mut *transaction)
     .await
-    .map_err(|error| {
-        error!(%error, runner_id = %runner_id, "failed to delete runner");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to delete runner",
-        )
-    })?;
+    .map_err(crate::util::map_store_error("Failed to delete runner"))?;
 
     if deleted.rows_affected() == 0 {
         let existing = sqlx::query(
@@ -1719,14 +1549,7 @@ pub async fn delete_runner(
         .bind(&runner_actor)
         .fetch_optional(&mut *transaction)
         .await
-        .map_err(|error| {
-            error!(%error, runner_id = %runner_id, "failed to inspect runner after delete refusal");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to delete runner",
-            )
-        })?;
+        .map_err(crate::util::map_store_error("Failed to delete runner"))?;
         transaction.rollback().await.ok();
 
         let Some(existing) = existing else {
@@ -1776,22 +1599,11 @@ pub async fn delete_runner(
     .bind(auth.0.token_name())
     .execute(&mut *transaction)
     .await
-    .map_err(|error| {
-        error!(%error, runner_id = %runner_id, "failed to audit runner deletion");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to delete runner",
-        )
-    })?;
-    transaction.commit().await.map_err(|error| {
-        error!(%error, runner_id = %runner_id, "failed to commit runner deletion");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to delete runner",
-        )
-    })?;
+    .map_err(crate::util::map_store_error("Failed to delete runner"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(crate::util::map_store_error("Failed to delete runner"))?;
 
     if let Err(error) = incidents::resolve_incident(pool, &format!("runner-disk:{runner_id}")).await
     {

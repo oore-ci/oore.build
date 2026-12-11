@@ -11,9 +11,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use oore_contract::{
-    ApiError, CreateDeviceRegistrationRequest, DeviceRegistration, DeviceRegistrationState,
-};
+use oore_contract::{CreateDeviceRegistrationRequest, DeviceRegistration, DeviceRegistrationState};
 use sqlx::{Row, SqlitePool};
 use tracing::{error, info, warn};
 use uuid::Uuid;
@@ -21,11 +19,10 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::project_rbac::{ProjectPermission, require_pipeline_project_permission};
-use crate::store::write_audit_log;
 use crate::token::{generate_token, hash_token};
 use crate::util::{api_err, html_escape, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 const REGISTRATION_TTL_SECS: i64 = 30 * 60;
 const MAX_DEVICE_NAME: usize = 50;
@@ -401,7 +398,7 @@ pub async fn callback(
         Ok(_) => {
             info!(registration_id = %id, %pipeline_id, "iPhone registered from the install page");
             finish(&state.db, &id, "registered", Some(&device.udid), None).await;
-            let _ = write_audit_log(
+            crate::store::audit_event(
                 &state.db,
                 Some(&user_id),
                 "ios_device_self_registered",

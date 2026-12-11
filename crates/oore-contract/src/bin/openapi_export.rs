@@ -2990,174 +2990,140 @@ mod operations {
 
     // ── Secrets ──
 
-    /// List instance secrets
-    ///
-    /// Returns secret names and timestamps. Values are never returned. Requires instance settings read access.
-    #[utoipa::path(get, path = "/v1/secrets", tag = "Secrets",
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Secret names", body = ListSecretsResponse),
-            (status = 403, description = "Permission denied", body = ApiError),
-        )
-    )]
-    pub(super) fn list_instance_secrets() {}
+    macro_rules! scoped_secret_ops {
+        (
+            list = ($list_fn:ident, $list_summary:literal, $list_desc:literal),
+            create = ($create_fn:ident, $create_summary:literal, $create_desc:literal),
+            rotate = ($rotate_fn:ident, $rotate_summary:literal, $rotate_desc:literal),
+            delete = ($delete_fn:ident, $delete_summary:literal),
+            base = $base:literal
+            $(, parent = ($parent_param:literal, $parent_desc:literal))?
+        ) => {
+            #[doc = $list_summary]
+            #[doc = ""]
+            #[doc = $list_desc]
+            #[utoipa::path(get, path = $base, tag = "Secrets",
+                $(params(($parent_param = String, Path, description = $parent_desc)),)?
+                security(("bearer_auth" = [])),
+                responses(
+                    (status = 200, description = "Secret names", body = ListSecretsResponse),
+                    (status = 403, description = "Permission denied", body = ApiError),
+                )
+            )]
+            pub(super) fn $list_fn() {}
 
-    /// Create instance secret
-    ///
-    /// Stores an encrypted value. The response never contains it. Requires instance settings write access.
-    #[utoipa::path(post, path = "/v1/secrets", tag = "Secrets",
-        request_body = CreateSecretRequest,
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 201, description = "Secret created", body = SecretResponse),
-            (status = 400, description = "Invalid name or value", body = ApiError),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 409, description = "A secret with this name already exists in this scope", body = ApiError),
-        )
-    )]
-    pub(super) fn create_instance_secret() {}
+            #[doc = $create_summary]
+            #[doc = ""]
+            #[doc = $create_desc]
+            #[utoipa::path(post, path = $base, tag = "Secrets",
+                $(params(($parent_param = String, Path, description = $parent_desc)),)?
+                request_body = CreateSecretRequest,
+                security(("bearer_auth" = [])),
+                responses(
+                    (status = 201, description = "Secret created", body = SecretResponse),
+                    (status = 400, description = "Invalid name or value", body = ApiError),
+                    (status = 403, description = "Permission denied", body = ApiError),
+                    (status = 409, description = "A secret with this name already exists in this scope", body = ApiError),
+                )
+            )]
+            pub(super) fn $create_fn() {}
 
-    /// Rotate instance secret
-    ///
-    /// Replaces the stored value. Requires instance settings write access.
-    #[utoipa::path(put, path = "/v1/secrets/{name}", tag = "Secrets",
-        params(("name" = String, Path, description = "Secret name")),
-        request_body = RotateSecretRequest,
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Secret rotated", body = SecretResponse),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 404, description = "Secret not found", body = ApiError),
-        )
-    )]
-    pub(super) fn rotate_instance_secret() {}
+            #[doc = $rotate_summary]
+            #[doc = ""]
+            #[doc = $rotate_desc]
+            #[utoipa::path(put, path = concat!($base, "/{name}"), tag = "Secrets",
+                params(
+                    $(($parent_param = String, Path, description = $parent_desc),)?
+                    ("name" = String, Path, description = "Secret name")
+                ),
+                request_body = RotateSecretRequest,
+                security(("bearer_auth" = [])),
+                responses(
+                    (status = 200, description = "Secret rotated", body = SecretResponse),
+                    (status = 403, description = "Permission denied", body = ApiError),
+                    (status = 404, description = "Secret not found", body = ApiError),
+                )
+            )]
+            pub(super) fn $rotate_fn() {}
 
-    /// Delete instance secret
-    #[utoipa::path(delete, path = "/v1/secrets/{name}", tag = "Secrets",
-        params(("name" = String, Path, description = "Secret name"), ("force" = Option<bool>, Query, description = "Delete even when Google Play publishing uses the secret")),
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Secret deleted", body = OkResponse),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 404, description = "Secret not found", body = ApiError),
-            (status = 409, description = "A pipeline uses the secret as its Google Play service account", body = ApiError),
-        )
-    )]
-    pub(super) fn delete_instance_secret() {}
+            #[doc = $delete_summary]
+            #[utoipa::path(delete, path = concat!($base, "/{name}"), tag = "Secrets",
+                params(
+                    $(($parent_param = String, Path, description = $parent_desc),)?
+                    ("name" = String, Path, description = "Secret name"),
+                    ("force" = Option<bool>, Query, description = "Delete even when Google Play publishing uses the secret")
+                ),
+                security(("bearer_auth" = [])),
+                responses(
+                    (status = 200, description = "Secret deleted", body = OkResponse),
+                    (status = 403, description = "Permission denied", body = ApiError),
+                    (status = 404, description = "Secret not found", body = ApiError),
+                    (status = 409, description = "A pipeline uses the secret as its Google Play service account", body = ApiError),
+                )
+            )]
+            pub(super) fn $delete_fn() {}
+        };
+    }
 
-    /// List project secrets
-    ///
-    /// Returns secret names and timestamps. Values are never returned. Requires project read access.
-    #[utoipa::path(get, path = "/v1/projects/{project_id}/secrets", tag = "Secrets",
-        params(("project_id" = String, Path, description = "Project ID")),
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Secret names", body = ListSecretsResponse),
-            (status = 403, description = "Permission denied", body = ApiError),
-        )
-    )]
-    pub(super) fn list_project_secrets() {}
-
-    /// Create project secret
-    ///
-    /// Stores an encrypted value. The response never contains it. Requires the manage pipelines project permission.
-    #[utoipa::path(post, path = "/v1/projects/{project_id}/secrets", tag = "Secrets",
-        params(("project_id" = String, Path, description = "Project ID")),
-        request_body = CreateSecretRequest,
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 201, description = "Secret created", body = SecretResponse),
-            (status = 400, description = "Invalid name or value", body = ApiError),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 409, description = "A secret with this name already exists in this scope", body = ApiError),
-        )
-    )]
-    pub(super) fn create_project_secret() {}
-
-    /// Rotate project secret
-    ///
-    /// Replaces the stored value. Requires the manage pipelines project permission.
-    #[utoipa::path(put, path = "/v1/projects/{project_id}/secrets/{name}", tag = "Secrets",
-        params(("project_id" = String, Path, description = "Project ID"), ("name" = String, Path, description = "Secret name")),
-        request_body = RotateSecretRequest,
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Secret rotated", body = SecretResponse),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 404, description = "Secret not found", body = ApiError),
-        )
-    )]
-    pub(super) fn rotate_project_secret() {}
-
-    /// Delete project secret
-    #[utoipa::path(delete, path = "/v1/projects/{project_id}/secrets/{name}", tag = "Secrets",
-        params(("project_id" = String, Path, description = "Project ID"), ("name" = String, Path, description = "Secret name"), ("force" = Option<bool>, Query, description = "Delete even when Google Play publishing uses the secret")),
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Secret deleted", body = OkResponse),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 404, description = "Secret not found", body = ApiError),
-            (status = 409, description = "A pipeline uses the secret as its Google Play service account", body = ApiError),
-        )
-    )]
-    pub(super) fn delete_project_secret() {}
-
-    /// List pipeline secrets
-    ///
-    /// Returns secret names and timestamps. Values are never returned. Requires project read access.
-    #[utoipa::path(get, path = "/v1/pipelines/{pipeline_id}/secrets", tag = "Secrets",
-        params(("pipeline_id" = String, Path, description = "Pipeline ID")),
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Secret names", body = ListSecretsResponse),
-            (status = 403, description = "Permission denied", body = ApiError),
-        )
-    )]
-    pub(super) fn list_pipeline_secrets() {}
-
-    /// Create pipeline secret
-    ///
-    /// Stores an encrypted value. The response never contains it. Requires the manage pipelines project permission.
-    #[utoipa::path(post, path = "/v1/pipelines/{pipeline_id}/secrets", tag = "Secrets",
-        params(("pipeline_id" = String, Path, description = "Pipeline ID")),
-        request_body = CreateSecretRequest,
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 201, description = "Secret created", body = SecretResponse),
-            (status = 400, description = "Invalid name or value", body = ApiError),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 409, description = "A secret with this name already exists in this scope", body = ApiError),
-        )
-    )]
-    pub(super) fn create_pipeline_secret() {}
-
-    /// Rotate pipeline secret
-    ///
-    /// Replaces the stored value. Requires the manage pipelines project permission.
-    #[utoipa::path(put, path = "/v1/pipelines/{pipeline_id}/secrets/{name}", tag = "Secrets",
-        params(("pipeline_id" = String, Path, description = "Pipeline ID"), ("name" = String, Path, description = "Secret name")),
-        request_body = RotateSecretRequest,
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Secret rotated", body = SecretResponse),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 404, description = "Secret not found", body = ApiError),
-        )
-    )]
-    pub(super) fn rotate_pipeline_secret() {}
-
-    /// Delete pipeline secret
-    #[utoipa::path(delete, path = "/v1/pipelines/{pipeline_id}/secrets/{name}", tag = "Secrets",
-        params(("pipeline_id" = String, Path, description = "Pipeline ID"), ("name" = String, Path, description = "Secret name"), ("force" = Option<bool>, Query, description = "Delete even when Google Play publishing uses the secret")),
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Secret deleted", body = OkResponse),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 404, description = "Secret not found", body = ApiError),
-            (status = 409, description = "A pipeline uses the secret as its Google Play service account", body = ApiError),
-        )
-    )]
-    pub(super) fn delete_pipeline_secret() {}
+    scoped_secret_ops!(
+        list = (
+            list_instance_secrets,
+            "List instance secrets",
+            "Returns secret names and timestamps. Values are never returned. Requires instance settings read access."
+        ),
+        create = (
+            create_instance_secret,
+            "Create instance secret",
+            "Stores an encrypted value. The response never contains it. Requires instance settings write access."
+        ),
+        rotate = (
+            rotate_instance_secret,
+            "Rotate instance secret",
+            "Replaces the stored value. Requires instance settings write access."
+        ),
+        delete = (delete_instance_secret, "Delete instance secret"),
+        base = "/v1/secrets"
+    );
+    scoped_secret_ops!(
+        list = (
+            list_project_secrets,
+            "List project secrets",
+            "Returns secret names and timestamps. Values are never returned. Requires project read access."
+        ),
+        create = (
+            create_project_secret,
+            "Create project secret",
+            "Stores an encrypted value. The response never contains it. Requires the manage pipelines project permission."
+        ),
+        rotate = (
+            rotate_project_secret,
+            "Rotate project secret",
+            "Replaces the stored value. Requires the manage pipelines project permission."
+        ),
+        delete = (delete_project_secret, "Delete project secret"),
+        base = "/v1/projects/{project_id}/secrets",
+        parent = ("project_id", "Project ID")
+    );
+    scoped_secret_ops!(
+        list = (
+            list_pipeline_secrets,
+            "List pipeline secrets",
+            "Returns secret names and timestamps. Values are never returned. Requires project read access."
+        ),
+        create = (
+            create_pipeline_secret,
+            "Create pipeline secret",
+            "Stores an encrypted value. The response never contains it. Requires the manage pipelines project permission."
+        ),
+        rotate = (
+            rotate_pipeline_secret,
+            "Rotate pipeline secret",
+            "Replaces the stored value. Requires the manage pipelines project permission."
+        ),
+        delete = (delete_pipeline_secret, "Delete pipeline secret"),
+        base = "/v1/pipelines/{pipeline_id}/secrets",
+        parent = ("pipeline_id", "Pipeline ID")
+    );
 
     // ── Pipeline Signing (Android) ──
 
@@ -3852,285 +3818,128 @@ mod operations {
     )]
     pub(super) fn get_release() {}
 
-    /// Raise rollout
-    ///
-    /// Raises the rollout to `fraction`, or to the next policy step. Raising to 1 completes the release. Requires maintainer. Writes history, an audit log entry, and a release event.
-    #[utoipa::path(post, path = "/v1/releases/{release_id}/raise", tag = "Releases",
-        params(
-            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
-            ("release_id" = String, Path, description = "Release ID")),
-        request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `fraction` is accepted by raise only"),
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Updated release", body = Release),
-            (status = 400, description = "Invalid input", body = ApiError),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 404, description = "Not found", body = ApiError),
-            (status = 409, description = "Not allowed in the current state", body = ApiError),
-            (status = 502, description = "The store rejected the change", body = ApiError),
-        )
-    )]
-    pub(super) fn raise_release() {}
+    macro_rules! release_action_op {
+        ($fn_name:ident, $action:literal, $summary:literal, $desc:literal, $body_desc:literal) => {
+            #[doc = $summary]
+            #[doc = ""]
+            #[doc = $desc]
+            #[utoipa::path(post, path = concat!("/v1/releases/{release_id}/", $action), tag = "Releases",
+                params(
+                    ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
+                    ("release_id" = String, Path, description = "Release ID")),
+                request_body(content = Option<ReleaseActionRequest>, description = $body_desc),
+                security(("bearer_auth" = [])),
+                responses(
+                    (status = 200, description = "Updated release", body = Release),
+                    (status = 400, description = "Invalid input", body = ApiError),
+                    (status = 403, description = "Permission denied", body = ApiError),
+                    (status = 404, description = "Not found", body = ApiError),
+                    (status = 409, description = "Not allowed in the current state", body = ApiError),
+                    (status = 502, description = "The store rejected the change", body = ApiError),
+                )
+            )]
+            pub(super) fn $fn_name() {}
+        };
+    }
 
-    /// Pause rollout
-    ///
-    /// Stops scheduled steps. Requires developer or maintainer. Writes history, an audit log entry, and a release event.
-    #[utoipa::path(post, path = "/v1/releases/{release_id}/pause", tag = "Releases",
-        params(
-            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
-            ("release_id" = String, Path, description = "Release ID")),
-        request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `fraction` is accepted by raise only"),
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Updated release", body = Release),
-            (status = 400, description = "Invalid input", body = ApiError),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 404, description = "Not found", body = ApiError),
-            (status = 409, description = "Not allowed in the current state", body = ApiError),
-            (status = 502, description = "The store rejected the change", body = ApiError),
-        )
-    )]
-    pub(super) fn pause_release() {}
-
-    /// Resume rollout
-    ///
-    /// Resumes a paused or halted release; the next step is one interval away. Requires maintainer. Writes history, an audit log entry, and a release event.
-    #[utoipa::path(post, path = "/v1/releases/{release_id}/resume", tag = "Releases",
-        params(
-            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
-            ("release_id" = String, Path, description = "Release ID")),
-        request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `fraction` is accepted by raise only"),
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Updated release", body = Release),
-            (status = 400, description = "Invalid input", body = ApiError),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 404, description = "Not found", body = ApiError),
-            (status = 409, description = "Not allowed in the current state", body = ApiError),
-            (status = 502, description = "The store rejected the change", body = ApiError),
-        )
-    )]
-    pub(super) fn resume_release() {}
-
-    /// Halt rollout
-    ///
-    /// Halts the rollout at the store. A halted release never advances until resumed. Requires developer or maintainer. Writes history, an audit log entry, and a release event.
-    #[utoipa::path(post, path = "/v1/releases/{release_id}/halt", tag = "Releases",
-        params(
-            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
-            ("release_id" = String, Path, description = "Release ID")),
-        request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `fraction` is accepted by raise only"),
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Updated release", body = Release),
-            (status = 400, description = "Invalid input", body = ApiError),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 404, description = "Not found", body = ApiError),
-            (status = 409, description = "Not allowed in the current state", body = ApiError),
-            (status = 502, description = "The store rejected the change", body = ApiError),
-        )
-    )]
-    pub(super) fn halt_release() {}
-
-    /// Complete rollout
-    ///
-    /// Rolls out to 100%. Requires maintainer. Writes history, an audit log entry, and a release event.
-    #[utoipa::path(post, path = "/v1/releases/{release_id}/complete", tag = "Releases",
-        params(
-            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
-            ("release_id" = String, Path, description = "Release ID")),
-        request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `fraction` is accepted by raise only"),
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Updated release", body = Release),
-            (status = 400, description = "Invalid input", body = ApiError),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 404, description = "Not found", body = ApiError),
-            (status = 409, description = "Not allowed in the current state", body = ApiError),
-            (status = 502, description = "The store rejected the change", body = ApiError),
-        )
-    )]
-    pub(super) fn complete_release() {}
-
-    /// Approve release
-    ///
-    /// Records the maintainer approval required by the release policy. Writes history, an audit log entry, and a release event.
-    #[utoipa::path(post, path = "/v1/releases/{release_id}/approve", tag = "Releases",
-        params(
-            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
-            ("release_id" = String, Path, description = "Release ID")),
-        request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `fraction` is accepted by raise only"),
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Updated release", body = Release),
-            (status = 400, description = "Invalid input", body = ApiError),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 404, description = "Not found", body = ApiError),
-            (status = 409, description = "Not allowed in the current state", body = ApiError),
-            (status = 502, description = "The store rejected the change", body = ApiError),
-        )
-    )]
-    pub(super) fn approve_release() {}
-
-    /// Check the store again
-    ///
-    /// Reads App Store Connect on the next monitor pass, for a blocked release or one waiting on Apple. Requires developer or maintainer. Writes history and an audit log entry.
-    #[utoipa::path(post, path = "/v1/releases/{release_id}/retry", tag = "Releases",
-        params(
-            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
-            ("release_id" = String, Path, description = "Release ID")),
-        request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `policy` is accepted by attach_schedule only"),
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Updated release", body = Release),
-            (status = 400, description = "Invalid input", body = ApiError),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 404, description = "Not found", body = ApiError),
-            (status = 409, description = "Not allowed in the current state", body = ApiError),
-            (status = 502, description = "The store rejected the change", body = ApiError),
-        )
-    )]
-    pub(super) fn retry_release() {}
-
-    /// Release the approved version now
-    ///
-    /// Asks App Store Connect to release a version App Review approved and that waits for a manual or scheduled release. Requires maintainer. Writes history and an audit log entry.
-    #[utoipa::path(post, path = "/v1/releases/{release_id}/release_now", tag = "Releases",
-        params(
-            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
-            ("release_id" = String, Path, description = "Release ID")),
-        request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `policy` is accepted by attach_schedule only"),
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Updated release", body = Release),
-            (status = 400, description = "Invalid input", body = ApiError),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 404, description = "Not found", body = ApiError),
-            (status = 409, description = "Not allowed in the current state", body = ApiError),
-            (status = 502, description = "The store rejected the change", body = ApiError),
-        )
-    )]
-    pub(super) fn release_now_release() {}
-
-    /// Resubmit for review
-    ///
-    /// Submits a rejected App Store version for App Review again, with the build it has. Requires maintainer. Writes history and an audit log entry.
-    #[utoipa::path(post, path = "/v1/releases/{release_id}/resubmit", tag = "Releases",
-        params(
-            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
-            ("release_id" = String, Path, description = "Release ID")),
-        request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `policy` is accepted by attach_schedule only"),
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Updated release", body = Release),
-            (status = 400, description = "Invalid input", body = ApiError),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 404, description = "Not found", body = ApiError),
-            (status = 409, description = "Not allowed in the current state", body = ApiError),
-            (status = 502, description = "The store rejected the change", body = ApiError),
-        )
-    )]
-    pub(super) fn resubmit_release() {}
-
-    /// Pull from review
-    ///
-    /// Takes the App Store version out of App Review, waiting or in review, or approved and not yet released. Requires maintainer. Writes history and an audit log entry.
-    #[utoipa::path(post, path = "/v1/releases/{release_id}/pull_from_review", tag = "Releases",
-        params(
-            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
-            ("release_id" = String, Path, description = "Release ID")),
-        request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `policy` is accepted by attach_schedule only"),
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Updated release", body = Release),
-            (status = 400, description = "Invalid input", body = ApiError),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 404, description = "Not found", body = ApiError),
-            (status = 409, description = "Not allowed in the current state", body = ApiError),
-            (status = 502, description = "The store rejected the change", body = ApiError),
-        )
-    )]
-    pub(super) fn pull_from_review_release() {}
-
-    /// Mark sent for review
-    ///
-    /// Records that a Play release held in Play Console was sent for review there. Requires maintainer. Writes history and an audit log entry.
-    #[utoipa::path(post, path = "/v1/releases/{release_id}/mark_sent_for_review", tag = "Releases",
-        params(
-            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
-            ("release_id" = String, Path, description = "Release ID")),
-        request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `policy` is accepted by attach_schedule only"),
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Updated release", body = Release),
-            (status = 400, description = "Invalid input", body = ApiError),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 404, description = "Not found", body = ApiError),
-            (status = 409, description = "Not allowed in the current state", body = ApiError),
-            (status = 502, description = "The store rejected the change", body = ApiError),
-        )
-    )]
-    pub(super) fn mark_sent_for_review_release() {}
-
-    /// Mark rejected
-    ///
-    /// Records that Google Play rejected a release Play Console held for review. Requires maintainer. Writes history and an audit log entry.
-    #[utoipa::path(post, path = "/v1/releases/{release_id}/mark_rejected", tag = "Releases",
-        params(
-            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
-            ("release_id" = String, Path, description = "Release ID")),
-        request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `policy` is accepted by attach_schedule only"),
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Updated release", body = Release),
-            (status = 400, description = "Invalid input", body = ApiError),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 404, description = "Not found", body = ApiError),
-            (status = 409, description = "Not allowed in the current state", body = ApiError),
-            (status = 502, description = "The store rejected the change", body = ApiError),
-        )
-    )]
-    pub(super) fn mark_rejected_release() {}
-
-    /// Attach a rollout schedule
-    ///
-    /// Hands a Play rollout's steps to Oore with `policy`, also for a release made outside Oore. Requires maintainer. Writes history and an audit log entry.
-    #[utoipa::path(post, path = "/v1/releases/{release_id}/attach_schedule", tag = "Releases",
-        params(
-            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
-            ("release_id" = String, Path, description = "Release ID")),
-        request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `policy` is accepted by attach_schedule only"),
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Updated release", body = Release),
-            (status = 400, description = "Invalid input", body = ApiError),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 404, description = "Not found", body = ApiError),
-            (status = 409, description = "Not allowed in the current state", body = ApiError),
-            (status = 502, description = "The store rejected the change", body = ApiError),
-        )
-    )]
-    pub(super) fn attach_schedule_release() {}
-
-    /// Detach the rollout schedule
-    ///
-    /// Stops Oore stepping the rollout; it stays where it is until changed. Requires maintainer. Writes history and an audit log entry.
-    #[utoipa::path(post, path = "/v1/releases/{release_id}/detach_schedule", tag = "Releases",
-        params(
-            ("Idempotency-Key" = Option<String>, Header, description = "Send the same key when you retry: a request with a key already used in the last 24 hours, with the same body, answers with the first response and the header `Idempotent-Replayed: true` instead of acting again. The same key with another body answers 409 `idempotency_key_reused`."),
-            ("release_id" = String, Path, description = "Release ID")),
-        request_body(content = Option<ReleaseActionRequest>, description = "Optional reason; `policy` is accepted by attach_schedule only"),
-        security(("bearer_auth" = [])),
-        responses(
-            (status = 200, description = "Updated release", body = Release),
-            (status = 400, description = "Invalid input", body = ApiError),
-            (status = 403, description = "Permission denied", body = ApiError),
-            (status = 404, description = "Not found", body = ApiError),
-            (status = 409, description = "Not allowed in the current state", body = ApiError),
-            (status = 502, description = "The store rejected the change", body = ApiError),
-        )
-    )]
-    pub(super) fn detach_schedule_release() {}
+    release_action_op!(
+        raise_release,
+        "raise",
+        "Raise rollout",
+        "Raises the rollout to `fraction`, or to the next policy step. Raising to 1 completes the release. Requires maintainer. Writes history, an audit log entry, and a release event.",
+        "Optional reason; `fraction` is accepted by raise only"
+    );
+    release_action_op!(
+        pause_release,
+        "pause",
+        "Pause rollout",
+        "Stops scheduled steps. Requires developer or maintainer. Writes history, an audit log entry, and a release event.",
+        "Optional reason; `fraction` is accepted by raise only"
+    );
+    release_action_op!(
+        resume_release,
+        "resume",
+        "Resume rollout",
+        "Resumes a paused or halted release; the next step is one interval away. Requires maintainer. Writes history, an audit log entry, and a release event.",
+        "Optional reason; `fraction` is accepted by raise only"
+    );
+    release_action_op!(
+        halt_release,
+        "halt",
+        "Halt rollout",
+        "Halts the rollout at the store. A halted release never advances until resumed. Requires developer or maintainer. Writes history, an audit log entry, and a release event.",
+        "Optional reason; `fraction` is accepted by raise only"
+    );
+    release_action_op!(
+        complete_release,
+        "complete",
+        "Complete rollout",
+        "Rolls out to 100%. Requires maintainer. Writes history, an audit log entry, and a release event.",
+        "Optional reason; `fraction` is accepted by raise only"
+    );
+    release_action_op!(
+        approve_release,
+        "approve",
+        "Approve release",
+        "Records the maintainer approval required by the release policy. Writes history, an audit log entry, and a release event.",
+        "Optional reason; `fraction` is accepted by raise only"
+    );
+    release_action_op!(
+        retry_release,
+        "retry",
+        "Check the store again",
+        "Reads App Store Connect on the next monitor pass, for a blocked release or one waiting on Apple. Requires developer or maintainer. Writes history and an audit log entry.",
+        "Optional reason; `policy` is accepted by attach_schedule only"
+    );
+    release_action_op!(
+        release_now_release,
+        "release_now",
+        "Release the approved version now",
+        "Asks App Store Connect to release a version App Review approved and that waits for a manual or scheduled release. Requires maintainer. Writes history and an audit log entry.",
+        "Optional reason; `policy` is accepted by attach_schedule only"
+    );
+    release_action_op!(
+        resubmit_release,
+        "resubmit",
+        "Resubmit for review",
+        "Submits a rejected App Store version for App Review again, with the build it has. Requires maintainer. Writes history and an audit log entry.",
+        "Optional reason; `policy` is accepted by attach_schedule only"
+    );
+    release_action_op!(
+        pull_from_review_release,
+        "pull_from_review",
+        "Pull from review",
+        "Takes the App Store version out of App Review, waiting or in review, or approved and not yet released. Requires maintainer. Writes history and an audit log entry.",
+        "Optional reason; `policy` is accepted by attach_schedule only"
+    );
+    release_action_op!(
+        mark_sent_for_review_release,
+        "mark_sent_for_review",
+        "Mark sent for review",
+        "Records that a Play release held in Play Console was sent for review there. Requires maintainer. Writes history and an audit log entry.",
+        "Optional reason; `policy` is accepted by attach_schedule only"
+    );
+    release_action_op!(
+        mark_rejected_release,
+        "mark_rejected",
+        "Mark rejected",
+        "Records that Google Play rejected a release Play Console held for review. Requires maintainer. Writes history and an audit log entry.",
+        "Optional reason; `policy` is accepted by attach_schedule only"
+    );
+    release_action_op!(
+        attach_schedule_release,
+        "attach_schedule",
+        "Attach a rollout schedule",
+        "Hands a Play rollout's steps to Oore with `policy`, also for a release made outside Oore. Requires maintainer. Writes history and an audit log entry.",
+        "Optional reason; `policy` is accepted by attach_schedule only"
+    );
+    release_action_op!(
+        detach_schedule_release,
+        "detach_schedule",
+        "Detach the rollout schedule",
+        "Stops Oore stepping the rollout; it stays where it is until changed. Requires maintainer. Writes history and an audit log entry.",
+        "Optional reason; `policy` is accepted by attach_schedule only"
+    );
 
     /// Sync store releases
     ///

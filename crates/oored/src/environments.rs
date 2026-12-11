@@ -50,10 +50,9 @@ use crate::releases::{
     user_actor,
 };
 use crate::session::AuthSource;
-use crate::store::write_audit_log;
 use crate::util::{api_err, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 /// Environments one project may define.
 const MAX_ENVIRONMENTS: i64 = 12;
@@ -681,7 +680,7 @@ async fn audit(
         ReleaseActor::User { user_id, .. } => Some(user_id.as_str()),
         ReleaseActor::System => None,
     };
-    if let Err(error) = write_audit_log(
+    crate::store::audit_event(
         pool,
         actor_id,
         action,
@@ -689,10 +688,7 @@ async fn audit(
         Some(resource_id),
         Some(&details.to_string()),
     )
-    .await
-    {
-        warn!(resource_id, error = %error, "failed to write environment audit log");
-    }
+    .await;
 }
 
 fn actor_email(actor: &ReleaseActor) -> Option<&str> {

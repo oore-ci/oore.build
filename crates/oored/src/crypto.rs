@@ -241,3 +241,39 @@ pub fn decrypt(ciphertext_b64: &str, key: &[u8]) -> anyhow::Result<String> {
 
     String::from_utf8(plaintext.to_vec()).context("decrypted data is not valid UTF-8")
 }
+
+/// Encrypts an optional plaintext string.
+pub fn encrypt_opt(plaintext: Option<&str>, key: &[u8]) -> anyhow::Result<Option<String>> {
+    plaintext.map(|value| encrypt(value, key)).transpose()
+}
+
+/// Decrypts an optional base64 ciphertext string.
+pub fn decrypt_opt(ciphertext: Option<&str>, key: &[u8]) -> anyhow::Result<Option<String>> {
+    ciphertext.map(|value| decrypt(value, key)).transpose()
+}
+
+/// Encrypts plaintext and maps failures to a logged 500 `encryption_error`.
+pub fn encrypt_api(
+    plaintext: &str,
+    key: &[u8],
+    message: &'static str,
+) -> Result<String, crate::util::ApiFailure> {
+    encrypt(plaintext, key).map_err(crate::util::log_api_err(
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        "encryption_error",
+        message,
+    ))
+}
+
+/// Decrypts ciphertext and maps failures to a logged 500 `decryption_error`.
+pub fn decrypt_api(
+    ciphertext: &str,
+    key: &[u8],
+    message: &'static str,
+) -> Result<String, crate::util::ApiFailure> {
+    decrypt(ciphertext, key).map_err(crate::util::log_api_err(
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        "decryption_error",
+        message,
+    ))
+}

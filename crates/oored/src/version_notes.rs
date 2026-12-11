@@ -34,11 +34,10 @@ use crate::extractors::AuthUser;
 use crate::integrations::CommitSummary;
 use crate::project_rbac::{ProjectPermission, require_project_permission};
 use crate::releases::project_role;
-use crate::store::write_audit_log;
 use crate::util::{api_err, map_store_error as store_err, now_unix};
 
 type ApiFailure = (StatusCode, Json<ApiError>);
-type ApiResult<T> = Result<Json<T>, ApiFailure>;
+use crate::util::ApiResult;
 
 /// The longest notes any store takes (App Store Connect's "What's New").
 pub(crate) const MAX_NOTES_CHARS: usize = 4000;
@@ -745,7 +744,7 @@ pub async fn update_release_notes(
     )
     .await
     .map_err(store_err("Failed to save the release notes"))?;
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&auth.0.user_id),
         "release_notes_updated",

@@ -681,25 +681,14 @@ pub async fn crash_rate(
     version_code: i64,
 ) -> anyhow::Result<Option<f64>> {
     // Querying past the freshest available day is an error, so read it first.
-    let metric_set: serde_json::Value = play_json(
-        http.get(format!(
-            "{REPORTING_BASE}/{package_name}/crashRateMetricSet"
-        ))
-        .bearer_auth(reporting_token),
+    let Some(end) = latest_daily_date(
+        http,
+        reporting_token,
+        package_name,
+        "crashRateMetricSet",
         "read crash rate freshness",
     )
-    .await?;
-    let Some(end) = metric_set
-        .pointer("/freshnessInfo/freshnesses")
-        .and_then(|value| value.as_array())
-        .and_then(|freshnesses| {
-            freshnesses
-                .iter()
-                .find(|entry| entry["aggregationPeriod"] == "DAILY")
-        })
-        .and_then(|entry| {
-            serde_json::from_value::<ReportingDate>(entry["latestEndTime"].clone()).ok()
-        })
+    .await?
     else {
         return Ok(None);
     };
@@ -792,11 +781,12 @@ async fn latest_daily_date(
     reporting_token: &str,
     package_name: &str,
     metric_set: &str,
+    action: &str,
 ) -> anyhow::Result<Option<ReportingDate>> {
     let response: serde_json::Value = play_json(
         http.get(format!("{REPORTING_BASE}/{package_name}/{metric_set}"))
             .bearer_auth(reporting_token),
-        "read vitals freshness",
+        action,
     )
     .await?;
     Ok(response
@@ -821,7 +811,14 @@ pub async fn app_vitals_rate(
     kind: PlayVitalsKind,
 ) -> anyhow::Result<PlayVitalsRate> {
     let (metric_set, daily, rolling) = kind.metrics();
-    let Some(end) = latest_daily_date(http, reporting_token, package_name, metric_set).await?
+    let Some(end) = latest_daily_date(
+        http,
+        reporting_token,
+        package_name,
+        metric_set,
+        "read vitals freshness",
+    )
+    .await?
     else {
         return Ok(PlayVitalsRate::default());
     };

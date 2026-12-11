@@ -26,10 +26,9 @@ use crate::crypto;
 use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
 use crate::storage;
-use crate::store::write_audit_log;
 use crate::util::{api_err, constant_time_eq, log_api_err, map_store_error, now_unix, trim_opt};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 fn warpgate_ticket_from_env() -> anyhow::Result<Option<String>> {
     let ticket = std::env::var(WARPGATE_TICKET_ENV)
@@ -563,12 +562,11 @@ pub fn verify_trusted_proxy_shared_secret(
         ));
     };
 
-    let expected =
-        crypto::decrypt(encrypted_shared_secret, encryption_key).map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "decryption_error",
-            "Failed to verify trusted proxy shared secret",
-        ))?;
+    let expected = crypto::decrypt_api(
+        encrypted_shared_secret,
+        encryption_key,
+        "Failed to verify trusted proxy shared secret",
+    )?;
 
     let provided = headers
         .get(TRUSTED_PROXY_SHARED_SECRET_HEADER)
@@ -958,25 +956,21 @@ pub async fn update_artifact_storage_settings(
             }
 
             let access_encrypted = if let Some(value) = access_key_id {
-                Some(
-                    crypto::encrypt(&value, &state.encryption_key).map_err(log_api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "encryption_error",
-                        "Failed to encrypt access key",
-                    ))?,
-                )
+                Some(crypto::encrypt_api(
+                    &value,
+                    &state.encryption_key,
+                    "Failed to encrypt access key",
+                )?)
             } else {
                 existing_access_encrypted
             };
 
             let secret_encrypted = if let Some(value) = secret_access_key {
-                Some(
-                    crypto::encrypt(&value, &state.encryption_key).map_err(log_api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "encryption_error",
-                        "Failed to encrypt secret key",
-                    ))?,
-                )
+                Some(crypto::encrypt_api(
+                    &value,
+                    &state.encryption_key,
+                    "Failed to encrypt secret key",
+                )?)
             } else {
                 existing_secret_encrypted
             };
@@ -1041,7 +1035,7 @@ pub async fn update_artifact_storage_settings(
     })
     .to_string();
 
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "artifact_storage_updated",
@@ -1219,13 +1213,11 @@ pub async fn update_external_access_trusted_proxy_settings(
                         "shared_secret must be 1024 characters or fewer",
                     ));
                 }
-                Some(
-                    crypto::encrypt(trimmed, &state.encryption_key).map_err(log_api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "encryption_error",
-                        "Failed to persist trusted proxy shared secret",
-                    ))?,
-                )
+                Some(crypto::encrypt_api(
+                    trimmed,
+                    &state.encryption_key,
+                    "Failed to persist trusted proxy shared secret",
+                )?)
             }
         }
         None => existing_row.as_ref().and_then(|row| {
@@ -1264,13 +1256,11 @@ pub async fn update_external_access_trusted_proxy_settings(
                         ),
                     ));
                 }
-                Some(
-                    crypto::encrypt(trimmed, &state.encryption_key).map_err(log_api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "encryption_error",
-                        "Failed to persist Warpgate install ticket",
-                    ))?,
-                )
+                Some(crypto::encrypt_api(
+                    trimmed,
+                    &state.encryption_key,
+                    "Failed to persist Warpgate install ticket",
+                )?)
             }
         }
         None => existing_row.as_ref().and_then(|row| {
@@ -1311,7 +1301,7 @@ pub async fn update_external_access_trusted_proxy_settings(
                 && warpgate_ticket_from_env().ok().flatten().is_some()),
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "external_access_trusted_proxy_settings_updated",
@@ -1468,7 +1458,7 @@ pub async fn update_external_access_network_settings(
         "allowed_origins": allowed_origins,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "external_access_network_settings_updated",
@@ -1503,7 +1493,7 @@ pub async fn get_external_access_preflight(
         "failed_checks": preflight_failure_summary(&result),
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "external_access_preflight_checked",
@@ -1716,12 +1706,11 @@ pub async fn configure_external_access_oidc(
 
         // Update secret: if provided, encrypt and store; if omitted, preserve existing
         if let Some(secret) = client_secret {
-            let encrypted =
-                crypto::encrypt(&secret, &state.encryption_key).map_err(log_api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "encryption_error",
-                    "Failed to encrypt OIDC client secret",
-                ))?;
+            let encrypted = crypto::encrypt_api(
+                &secret,
+                &state.encryption_key,
+                "Failed to encrypt OIDC client secret",
+            )?;
             sf.oidc_secret = Some(OidcSecretRecord {
                 encrypted_client_secret: encrypted,
                 stored_at: now,
@@ -1763,7 +1752,7 @@ pub async fn configure_external_access_oidc(
         "has_client_secret": has_client_secret,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "external_access_oidc_configured",
@@ -1853,7 +1842,7 @@ pub async fn update_instance_preferences(
             "remote_auth_mode": remote_auth_mode.to_string(),
         })
         .to_string();
-        let _ = write_audit_log(
+        crate::store::audit_event(
             &pool,
             Some(&auth.0.user_id),
             "external_access_preflight_checked",
@@ -1868,7 +1857,7 @@ pub async fn update_instance_preferences(
                 "failed_checks": preflight_failure_summary(&result),
             })
             .to_string();
-            let _ = write_audit_log(
+            crate::store::audit_event(
                 &pool,
                 Some(&auth.0.user_id),
                 "external_access_enable_blocked",
@@ -1943,7 +1932,7 @@ pub async fn update_instance_preferences(
             .await
             .map_err(map_store_error("Failed to update instance preferences"))?;
         let details = serde_json::json!({ "mcp_enabled": enabled }).to_string();
-        let _ = write_audit_log(
+        crate::store::audit_event(
             &pool,
             Some(&auth.0.user_id),
             if enabled {
@@ -1984,7 +1973,7 @@ pub async fn update_instance_preferences(
         details_value["external_access_preflight_ready"] = serde_json::json!(result.ready);
     }
     let details = details_value.to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "instance_preferences_updated",
@@ -2001,7 +1990,7 @@ pub async fn update_instance_preferences(
             "updated_by": auth.0.email,
         })
         .to_string();
-        let _ = write_audit_log(
+        crate::store::audit_event(
             &pool,
             Some(&auth.0.user_id),
             "direct_macos_runner_pause_updated",
@@ -2033,7 +2022,7 @@ pub async fn update_instance_preferences(
         })
         .to_string();
         if runtime_mode_changed {
-            let _ = write_audit_log(
+            crate::store::audit_event(
                 &pool,
                 Some(&auth.0.user_id),
                 "runtime_mode_changed",
@@ -2044,7 +2033,7 @@ pub async fn update_instance_preferences(
             .await;
         }
         if remote_auth_mode_changed {
-            let _ = write_audit_log(
+            crate::store::audit_event(
                 &pool,
                 Some(&auth.0.user_id),
                 "remote_auth_mode_changed",
@@ -2057,7 +2046,7 @@ pub async fn update_instance_preferences(
 
         if runtime_mode == RuntimeMode::Remote && (runtime_mode_changed || remote_auth_mode_changed)
         {
-            let _ = write_audit_log(
+            crate::store::audit_event(
                 &pool,
                 Some(&auth.0.user_id),
                 "external_access_enabled",

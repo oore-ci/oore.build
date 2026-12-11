@@ -52,9 +52,20 @@ pub fn limit_reached_response(
 /// Standard failure response type for HTTP handlers.
 pub type ApiFailure = (StatusCode, Json<ApiError>);
 
+/// Standard JSON handler result type.
+pub type ApiResult<T> = Result<Json<T>, ApiFailure>;
+
 /// Convenience error constructor for API error responses.
 pub fn api_err(status: StatusCode, code: &str, message: impl Into<String>) -> ApiFailure {
     (status, Json(ApiError::new(code, message)))
+}
+
+/// Decodes a standard base64 payload, returning a 400 API failure on invalid input.
+pub fn decode_b64(encoded: &str, code: &str, message: &str) -> Result<Vec<u8>, ApiFailure> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| api_err(StatusCode::BAD_REQUEST, code, message))
 }
 
 /// Logs a storage error and returns a 500 `store_error` API failure.

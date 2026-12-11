@@ -15,11 +15,10 @@ use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::project_rbac::{ProjectPermission, require_project_permission};
 use crate::releases::project_role;
-use crate::store::write_audit_log;
 use crate::util::{api_err, map_store_error as store_err, now_unix};
 
 type ApiFailure = (StatusCode, Json<ApiError>);
-type ApiResult<T> = Result<Json<T>, ApiFailure>;
+use crate::util::ApiResult;
 
 const MAX_REASON_CHARS: usize = 500;
 
@@ -175,7 +174,7 @@ pub async fn set_release_freeze(
         .await
         .map_err(store_err("Failed to load the release freeze"))?;
     let freeze = freeze_from_row(&row);
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&auth.0.user_id),
         "release_freeze_set",
@@ -231,7 +230,7 @@ pub async fn delete_release_freeze(
         .execute(&state.db)
         .await
         .map_err(store_err("Failed to lift the release freeze"))?;
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&auth.0.user_id),
         "release_freeze_lifted",

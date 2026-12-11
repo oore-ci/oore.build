@@ -27,11 +27,10 @@ use crate::extractors::AuthUser;
 use crate::incidents::{self, IncidentInput};
 use crate::rbac::check_permission;
 use crate::runners::RunnerAuth;
-use crate::store::write_audit_log;
 use crate::token::{generate_token, hash_token};
 use crate::util::{api_err, log_api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 enum GitLabCredentials {
     OauthApp {
@@ -710,20 +709,12 @@ pub(crate) async fn fetch_repository_avatar(
     };
 
     let token = access_token(pool, encryption_key, integration_id).await?;
-    let client = build_http_client().map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "http_client_error",
-        "Failed to create GitLab client",
-    ))?;
-    let mut request = client
-        .get(avatar_api_url)
-        .header("User-Agent", "oore-ci")
-        .header("Accept", "image/*");
-    request = if auth_mode == "oauth_app" {
-        request.header("Authorization", format!("Bearer {token}"))
-    } else {
-        request.header("PRIVATE-TOKEN", token)
-    };
+    let client = gitlab_http_client()?;
+    let request = with_gitlab_auth(
+        client.get(avatar_api_url).header("Accept", "image/*"),
+        auth_mode,
+        &token,
+    );
 
     let mut response = request.send().await.map_err(log_api_err(
         StatusCode::BAD_GATEWAY,
@@ -732,14 +723,9 @@ pub(crate) async fn fetch_repository_avatar(
     ))?;
     classify_authenticated_gitlab_response(pool, integration_id, auth_mode, response.status())
         .await
-        .map_err(|error| {
-            error!(%error, integration_id, "failed to classify GitLab avatar response");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to store source health",
-            )
-        })?;
+        .map_err(crate::util::map_store_error(
+            "Failed to store source health",
+        ))?;
     if !response.status().is_success() {
         error!(status = %response.status(), "GitLab repository avatar request failed");
         return Err(api_err(
@@ -796,6 +782,27 @@ pub(crate) async fn fetch_repository_avatar(
     Ok((content_type, body))
 }
 
+fn gitlab_http_client() -> Result<&'static reqwest::Client, (StatusCode, Json<ApiError>)> {
+    build_http_client().map_err(log_api_err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "http_client_error",
+        "Failed to create GitLab client",
+    ))
+}
+
+fn with_gitlab_auth(
+    request: reqwest::RequestBuilder,
+    auth_mode: &str,
+    token: &str,
+) -> reqwest::RequestBuilder {
+    let request = request.header("User-Agent", "oore-ci");
+    if auth_mode == "oauth_app" {
+        request.header("Authorization", format!("Bearer {token}"))
+    } else {
+        request.header("PRIVATE-TOKEN", token)
+    }
+}
+
 pub(crate) async fn resolve_branch_commit(
     pool: &sqlx::SqlitePool,
     encryption_key: &[u8],
@@ -807,24 +814,17 @@ pub(crate) async fn resolve_branch_commit(
 ) -> Result<super::BranchHead, (StatusCode, Json<ApiError>)> {
     let host_url = normalize_gitlab_host_url(host_url)?;
     let token = access_token(pool, encryption_key, integration_id).await?;
-    let client = build_http_client().map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "http_client_error",
-        "Failed to create GitLab client",
-    ))?;
-    let mut request = client
-        .get(format!(
+    let client = gitlab_http_client()?;
+    let request = with_gitlab_auth(
+        client.get(format!(
             "{}/api/v4/projects/{}/repository/commits/{}",
             host_url,
             urlencoding::encode(repository_external_id),
             urlencoding::encode(branch)
-        ))
-        .header("User-Agent", "oore-ci");
-    request = if auth_mode == "oauth_app" {
-        request.header("Authorization", format!("Bearer {token}"))
-    } else {
-        request.header("PRIVATE-TOKEN", token)
-    };
+        )),
+        auth_mode,
+        &token,
+    );
     let response = request.send().await.map_err(log_api_err(
         StatusCode::BAD_GATEWAY,
         "gitlab_api_error",
@@ -832,14 +832,9 @@ pub(crate) async fn resolve_branch_commit(
     ))?;
     classify_authenticated_gitlab_response(pool, integration_id, auth_mode, response.status())
         .await
-        .map_err(|error| {
-            error!(%error, integration_id, "failed to classify GitLab branch response");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to store source health",
-            )
-        })?;
+        .map_err(crate::util::map_store_error(
+            "Failed to store source health",
+        ))?;
     if response.status() == StatusCode::NOT_FOUND {
         return Err(api_err(
             StatusCode::BAD_REQUEST,
@@ -907,19 +902,17 @@ pub(crate) async fn changed_files(
         .await
         .map_err(|(_, body)| anyhow::anyhow!(body.0.error))?;
     let client = build_http_client().map_err(anyhow::Error::msg)?;
-    let mut request = client
-        .get(format!(
-            "{}/api/v4/projects/{}/repository/compare",
-            host_url,
-            urlencoding::encode(repository_external_id)
-        ))
-        .query(&[("from", base), ("to", head), ("straight", "false")])
-        .header("User-Agent", "oore-ci");
-    request = if auth_mode == "oauth_app" {
-        request.header("Authorization", format!("Bearer {token}"))
-    } else {
-        request.header("PRIVATE-TOKEN", token)
-    };
+    let request = with_gitlab_auth(
+        client
+            .get(format!(
+                "{}/api/v4/projects/{}/repository/compare",
+                host_url,
+                urlencoding::encode(repository_external_id)
+            ))
+            .query(&[("from", base), ("to", head), ("straight", "false")]),
+        auth_mode,
+        &token,
+    );
     let response = request
         .send()
         .await?
@@ -977,20 +970,18 @@ pub(crate) async fn set_commit_status(
     if let Some(target_url) = status.target_url {
         body["target_url"] = target_url.into();
     }
-    let request = client
-        .post(format!(
-            "{}/api/v4/projects/{}/statuses/{}",
-            host_url,
-            urlencoding::encode(repository_external_id),
-            urlencoding::encode(status.sha)
-        ))
-        .header("User-Agent", "oore-ci")
-        .json(&body);
-    let request = if auth_mode == "oauth_app" {
-        request.header("Authorization", format!("Bearer {token}"))
-    } else {
-        request.header("PRIVATE-TOKEN", token)
-    };
+    let request = with_gitlab_auth(
+        client
+            .post(format!(
+                "{}/api/v4/projects/{}/statuses/{}",
+                host_url,
+                urlencoding::encode(repository_external_id),
+                urlencoding::encode(status.sha)
+            ))
+            .json(&body),
+        auth_mode,
+        &token,
+    );
     let response = request.send().await?;
     let http_status = response.status();
     // A 403 here usually means a read-only token, which still reads fine, so
@@ -1039,24 +1030,18 @@ pub(crate) async fn compare_commits(
     let (host_url, auth_mode, repository_external_id) = target;
     let host_url = normalize_gitlab_host_url(host_url)?;
     let token = access_token(pool, encryption_key, integration_id).await?;
-    let client = build_http_client().map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "http_client_error",
-        "Failed to create GitLab client",
-    ))?;
-    let mut request = client
-        .get(format!(
-            "{}/api/v4/projects/{}/repository/compare",
-            host_url,
-            urlencoding::encode(repository_external_id)
-        ))
-        .query(&[("from", base), ("to", head), ("straight", "true")])
-        .header("User-Agent", "oore-ci");
-    request = if auth_mode == "oauth_app" {
-        request.header("Authorization", format!("Bearer {token}"))
-    } else {
-        request.header("PRIVATE-TOKEN", token)
-    };
+    let client = gitlab_http_client()?;
+    let request = with_gitlab_auth(
+        client
+            .get(format!(
+                "{}/api/v4/projects/{}/repository/compare",
+                host_url,
+                urlencoding::encode(repository_external_id)
+            ))
+            .query(&[("from", base), ("to", head), ("straight", "true")]),
+        auth_mode,
+        &token,
+    );
     let response = request.send().await.map_err(log_api_err(
         StatusCode::BAD_GATEWAY,
         "gitlab_api_error",
@@ -1064,14 +1049,9 @@ pub(crate) async fn compare_commits(
     ))?;
     classify_authenticated_gitlab_response(pool, integration_id, auth_mode, response.status())
         .await
-        .map_err(|error| {
-            error!(%error, integration_id, "failed to classify GitLab comparison response");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to store source health",
-            )
-        })?;
+        .map_err(crate::util::map_store_error(
+            "Failed to store source health",
+        ))?;
     if !response.status().is_success() {
         return Err(api_err(
             StatusCode::BAD_GATEWAY,
@@ -1420,12 +1400,11 @@ pub async fn gitlab_start(
 
     match &credentials {
         GitLabCredentials::PersonalToken { access_token } => {
-            let encrypted =
-                crypto::encrypt(access_token, &state.encryption_key).map_err(log_api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "encryption_error",
-                    "Failed to encrypt credentials",
-                ))?;
+            let encrypted = crypto::encrypt_api(
+                access_token,
+                &state.encryption_key,
+                "Failed to encrypt credentials",
+            )?;
 
             sqlx::query(
                 "INSERT INTO integration_credentials (id, integration_id, credential_type, encrypted_value, created_at, updated_at) \
@@ -1547,7 +1526,7 @@ pub async fn gitlab_start(
         "created_by": auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "integration_created",
@@ -1627,17 +1606,13 @@ async fn sync_gitlab_projects(
     let mut projects = Vec::new();
     let mut page = 1usize;
     loop {
-        let mut req_builder = client
-            .get(format!(
+        let req_builder = with_gitlab_auth(
+            client.get(format!(
                 "{api_base}/projects?membership=true&per_page=100&simple=true&page={page}"
-            ))
-            .header("User-Agent", "oore-ci");
-
-        if auth_mode == "oauth_app" {
-            req_builder = req_builder.header("Authorization", format!("Bearer {token}"));
-        } else {
-            req_builder = req_builder.header("PRIVATE-TOKEN", token);
-        }
+            )),
+            auth_mode,
+            token,
+        );
 
         let resp = req_builder.send().await.map_err(|e| {
             error!(error = %e, page, "GitLab projects API failed");
@@ -1649,14 +1624,9 @@ async fn sync_gitlab_projects(
         })?;
         classify_authenticated_gitlab_response(pool, integration_id, auth_mode, resp.status())
             .await
-            .map_err(|error| {
-                error!(%error, integration_id, "failed to classify GitLab projects response");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to store source health",
-                )
-            })?;
+            .map_err(crate::util::map_store_error(
+                "Failed to store source health",
+            ))?;
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -1718,10 +1688,7 @@ async fn sync_gitlab_projects(
         .bind(now)
         .execute(&mut *tx)
         .await
-        .map_err(|e| {
-            error!(error = %e, project = %project.path_with_namespace, "failed to upsert GitLab project");
-            api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", "Failed to store project")
-        })?;
+        .map_err(crate::util::map_store_error("Failed to store project"))?;
     }
 
     let external_ids: Vec<String> = projects.iter().map(|p| p.id.to_string()).collect();
@@ -1806,14 +1773,9 @@ pub async fn rotate_repository_webhook_secret(
     .bind(&repository_id)
     .fetch_optional(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, repository_id = %repository_id, "failed to load GitLab repository for webhook rotation");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to rotate webhook token",
-        )
-    })?
+    .map_err(crate::util::map_store_error(
+        "Failed to rotate webhook token",
+    ))?
     .ok_or_else(|| {
         api_err(
             StatusCode::NOT_FOUND,
@@ -1834,14 +1796,9 @@ pub async fn rotate_repository_webhook_secret(
         )
     })?;
     let now = now_unix();
-    let mut tx = pool.begin().await.map_err(|e| {
-        error!(error = %e, repository_id = %repository_id, "failed to begin GitLab webhook token rotation");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to rotate webhook token",
-        )
-    })?;
+    let mut tx = pool.begin().await.map_err(crate::util::map_store_error(
+        "Failed to rotate webhook token",
+    ))?;
 
     sqlx::query(
         "INSERT INTO integration_repository_webhook_secrets \
@@ -1855,14 +1812,9 @@ pub async fn rotate_repository_webhook_secret(
     .bind(now)
     .execute(&mut *tx)
     .await
-    .map_err(|e| {
-        error!(error = %e, repository_id = %repository_id, "failed to store GitLab repository webhook token");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to rotate webhook token",
-        )
-    })?;
+    .map_err(crate::util::map_store_error(
+        "Failed to rotate webhook token",
+    ))?;
 
     sqlx::query(
         "DELETE FROM integration_credentials \
@@ -1871,22 +1823,12 @@ pub async fn rotate_repository_webhook_secret(
     .bind(&integration_id)
     .execute(&mut *tx)
     .await
-    .map_err(|e| {
-        error!(error = %e, integration_id = %integration_id, "failed to retire legacy GitLab webhook token");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to rotate webhook token",
-        )
-    })?;
-    tx.commit().await.map_err(|e| {
-        error!(error = %e, repository_id = %repository_id, "failed to commit GitLab webhook token rotation");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to rotate webhook token",
-        )
-    })?;
+    .map_err(crate::util::map_store_error(
+        "Failed to rotate webhook token",
+    ))?;
+    tx.commit().await.map_err(crate::util::map_store_error(
+        "Failed to rotate webhook token",
+    ))?;
 
     super::webhooks::invalidate_webhook_secret_cache(super::webhooks::WebhookProvider::Gitlab)
         .await;
@@ -1898,7 +1840,7 @@ pub async fn rotate_repository_webhook_secret(
         "rotated_by": auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "gitlab_repository_webhook_secret_rotated",
@@ -1963,14 +1905,7 @@ pub async fn proxy_git_checkout(
     .bind(&runner_id)
     .fetch_optional(&pool)
     .await
-    .map_err(|e| {
-        error!(error = %e, job_id = %job_id, "failed to resolve GitLab checkout");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to resolve checkout",
-        )
-    })?
+    .map_err(crate::util::map_store_error("Failed to resolve checkout"))?
     .ok_or_else(|| {
         api_err(
             StatusCode::NOT_FOUND,
@@ -2051,14 +1986,9 @@ pub async fn proxy_git_checkout(
     })?;
     classify_authenticated_gitlab_response(&pool, &integration_id, &auth_mode, response.status())
         .await
-        .map_err(|error| {
-            error!(%error, integration_id, "failed to classify GitLab checkout response");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to store source health",
-            )
-        })?;
+        .map_err(crate::util::map_store_error(
+            "Failed to store source health",
+        ))?;
     if response.status().is_redirection() {
         return Err(api_err(
             StatusCode::BAD_GATEWAY,
@@ -2095,14 +2025,9 @@ async fn personal_token_source(
     .bind(integration_id)
     .fetch_optional(pool)
     .await
-    .map_err(|error| {
-        error!(%error, integration_id, "failed to load GitLab source");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load the GitLab source",
-        )
-    })?
+    .map_err(crate::util::map_store_error(
+        "Failed to load the GitLab source",
+    ))?
     .ok_or_else(|| {
         api_err(
             StatusCode::NOT_FOUND,
@@ -2139,14 +2064,9 @@ pub async fn check_personal_token(
     .bind(&integration_id)
     .fetch_optional(pool)
     .await
-    .map_err(|error| {
-        error!(%error, integration_id, "failed to load GitLab token expiry");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load source credentials",
-        )
-    })?
+    .map_err(crate::util::map_store_error(
+        "Failed to load source credentials",
+    ))?
     .flatten();
     let now = now_unix();
 
@@ -2162,14 +2082,9 @@ pub async fn check_personal_token(
             .bind(&integration_id)
             .execute(pool)
             .await
-            .map_err(|error| {
-                error!(%error, integration_id, "failed to store GitLab token expiry");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to store source credential status",
-                )
-            })?;
+            .map_err(crate::util::map_store_error(
+                "Failed to store source credential status",
+            ))?;
             (status, expires_at)
         }
         Err(GitLabPersonalTokenProbeError::Rejected) => {
@@ -2285,14 +2200,9 @@ pub async fn replace_personal_token(
     .bind(&integration_id)
     .fetch_optional(pool)
     .await
-    .map_err(|error| {
-        error!(%error, integration_id, "failed to load GitLab source account");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to validate the GitLab source account",
-        )
-    })?;
+    .map_err(crate::util::map_store_error(
+        "Failed to validate the GitLab source account",
+    ))?;
     let saved_account = saved_account.ok_or_else(|| {
         api_err(
             StatusCode::CONFLICT,
@@ -2316,14 +2226,9 @@ pub async fn replace_personal_token(
             "Failed to encrypt the new access token",
         )
     })?;
-    let mut tx = pool.begin().await.map_err(|error| {
-        error!(%error, integration_id, "failed to start GitLab token replacement");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to replace the GitLab access token",
-        )
-    })?;
+    let mut tx = pool.begin().await.map_err(crate::util::map_store_error(
+        "Failed to replace the GitLab access token",
+    ))?;
     let replaced = sqlx::query(
         "UPDATE integration_credentials \
          SET encrypted_value = ?1, expires_at = ?2, updated_at = ?3 \
@@ -2335,14 +2240,9 @@ pub async fn replace_personal_token(
     .bind(&integration_id)
     .execute(&mut *tx)
     .await
-    .map_err(|error| {
-        error!(%error, integration_id, "failed to replace GitLab token");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to replace the GitLab access token",
-        )
-    })?;
+    .map_err(crate::util::map_store_error(
+        "Failed to replace the GitLab access token",
+    ))?;
     if replaced.rows_affected() != 1 {
         return Err(api_err(
             StatusCode::CONFLICT,
@@ -2355,22 +2255,10 @@ pub async fn replace_personal_token(
         .bind(&integration_id)
         .execute(&mut *tx)
         .await
-        .map_err(|error| {
-            error!(%error, integration_id, "failed to reactivate GitLab source");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to replace the GitLab access token",
-            )
-        })?;
-    tx.commit().await.map_err(|error| {
-        error!(%error, integration_id, "failed to commit GitLab token replacement");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to replace the GitLab access token",
-        )
-    })?;
+        .map_err(crate::util::map_store_error("Failed to replace the GitLab access token"))?;
+    tx.commit().await.map_err(crate::util::map_store_error(
+        "Failed to replace the GitLab access token",
+    ))?;
     if let Err(error) =
         record_credential_health(pool, &integration_id, "personal_token", "valid").await
     {
@@ -2383,7 +2271,7 @@ pub async fn replace_personal_token(
         "expires_at": expires_at,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         "integration_credential_replaced",

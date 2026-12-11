@@ -75,17 +75,15 @@ function RunnerPage(props: { runner: Runner }) {
   const save = async () => {
     const now = sheet.draft()
     if (!now) return
-    try {
-      await actions.update.mutate({
-        name: now.name.trim(),
-        custom_labels: labelsFrom(now.labels),
-        max_concurrent_builds: now.atOnce,
-      })
-      sheet.close()
-      overlays.notify('Saved')
-    } catch {
-      // The sheet stays open and says so.
-    }
+    await sheet.submit(
+      () =>
+        actions.update.mutate({
+          name: now.name.trim(),
+          custom_labels: labelsFrom(now.labels),
+          max_concurrent_builds: now.atOnce,
+        }),
+      () => overlays.notify('Saved'),
+    )
   }
   const purge = () =>
     run.confirmAndRun(

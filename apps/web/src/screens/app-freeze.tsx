@@ -26,17 +26,17 @@ export function useAppFreeze(projectId: () => string, manages: () => boolean) {
     sheet.patch({ tried: true })
     const draft = sheet.draft()
     if (!draft || !draft.reason.trim()) return
-    try {
-      await actions.freeze.mutate({
-        projectId: draft.every ? undefined : projectId(),
-        reason: draft.reason.trim(),
-      })
-    } catch {
-      // The sheet stays open and says why.
-      return
-    }
-    sheet.close()
-    overlays.notify(draft.every ? 'Every app is frozen' : 'Releases are frozen')
+    await sheet.submit(
+      () =>
+        actions.freeze.mutate({
+          projectId: draft.every ? undefined : projectId(),
+          reason: draft.reason.trim(),
+        }),
+      () =>
+        overlays.notify(
+          draft.every ? 'Every app is frozen' : 'Releases are frozen',
+        ),
+    )
   }
   const lift = (freezeId: string) =>
     run.run(() => actions.lift.mutate(freezeId), {

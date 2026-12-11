@@ -3,12 +3,10 @@ import type { SerializedPageTree } from 'fumadocs-core/source/client'
 import { deserializePageTree } from 'fumadocs-core/source/client'
 import { DocsLayout } from 'fumadocs-ui/layouts/docs'
 import { DocsPage, type DocsPageProps } from 'fumadocs-ui/layouts/docs/page'
-import { RootProvider } from 'fumadocs-ui/provider/astro'
 import { useMemo, type ReactNode } from 'react'
-import { navigate } from 'astro:transitions/client'
 
 import StaticSearchDialog from '@/components/search'
-import { baseOptions } from '@/lib/layout.shared'
+import { baseOptions, DocsRootProvider } from '@/lib/layout.shared'
 
 export function DocsShell({
   children,
@@ -29,21 +27,15 @@ export function DocsShell({
   )
 
   return (
-    <RootProvider
+    <DocsRootProvider
       pathname={pathname}
       params={params}
-      navigate={navigate}
       search={{ SearchDialog: StaticSearchDialog }}
-      theme={{
-        defaultTheme: 'system',
-        enableSystem: true,
-        storageKey: 'oore-docs-theme',
-      }}
     >
       <DocsLayout {...baseOptions()} tree={loadedTree}>
         {children}
       </DocsLayout>
-    </RootProvider>
+    </DocsRootProvider>
   )
 }
 

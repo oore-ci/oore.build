@@ -7,7 +7,7 @@ import {
 import { useQuery } from '@tanstack/solid-query'
 import { For, Show } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped, spared } from '../data/cache'
+import { optional, scoped } from '../data/cache'
 import { client } from '../data/client'
 import { useStoreKeyActions } from '../data/store-key-actions'
 import {
@@ -33,7 +33,7 @@ export default function StoreKeys() {
     scoped(listAppStoreConnectKeysOptions({ client: client() })),
   )
   const secrets = useQuery(() =>
-    spared(scoped(listInstanceSecretsOptions({ client: client() }))),
+    optional(listInstanceSecretsOptions({ client: client() })),
   )
   const play = () =>
     answer(secrets)?.secrets.find((secret) => secret.name === PLAY_SECRET)
@@ -56,13 +56,11 @@ export default function StoreKeys() {
     const stops = keyError(now, now.files.length)
     sheet.setMissing(stops)
     if (stops) return
-    try {
-      await actions.save.mutate({ edit: now, playStored: play() !== undefined })
-      sheet.close()
-      overlays.notify('Saved')
-    } catch {
-      // The sheet stays open and says so.
-    }
+    await sheet.submit(
+      () =>
+        actions.save.mutate({ edit: now, playStored: play() !== undefined }),
+      () => overlays.notify('Saved'),
+    )
   }
   const remove = async (key: AppStoreConnectKeySummary) => {
     const used = inUse(key)

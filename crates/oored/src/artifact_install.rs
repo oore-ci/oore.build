@@ -21,10 +21,9 @@ use crate::instance_settings::{
 use crate::project_rbac::{
     ProjectPermission, require_project_permission, resolve_effective_project_role,
 };
-use crate::store::write_audit_log;
 use crate::util::{api_err, log_api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 const INSTALL_TOKEN_TTL_SECS: i64 = 60 * 60;
 
@@ -436,7 +435,7 @@ pub async fn create_install_link(
         "expires_at": expires_at,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "artifact_install_link_generated",

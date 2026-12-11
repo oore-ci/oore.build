@@ -1,11 +1,25 @@
 import { demoApi } from './api'
-import { HttpResponse, delay } from 'msw'
+import { HttpResponse } from 'msw'
 import * as z from 'zod'
 import { ago } from '../seed'
 import { getDemoPersonaFromRequest } from '../personas'
 import { requireDemoInstancePermission } from '../authorization'
 import { demoState } from '../state'
-import { demoError, demoNotFound, paginate } from './helpers'
+import {
+  demoDelay,
+  demoError,
+  demoNotFound,
+  paginate,
+  parseBody,
+} from './helpers'
+
+const roleSchema = z.enum(['owner', 'admin', 'developer', 'qa_viewer'])
+const inviteUserSchema = z.object({ email: z.string(), role: roleSchema })
+const serviceAccountSchema = z.object({
+  name: z.string().trim().min(1).max(64),
+  role: z.enum(['admin', 'developer', 'qa_viewer']),
+})
+const updateRoleSchema = z.object({ role: roleSchema })
 
 function requireAdmin(request: Request): Response | null {
   const { role } = getDemoPersonaFromRequest(request)
@@ -19,7 +33,7 @@ function requireAdmin(request: Request): Response | null {
 
 export const userHandlers = [
   demoApi.listUsers(async ({ request }) => {
-    await delay(150)
+    await demoDelay(150)
     const forbidden = requireAdmin(request)
     if (forbidden) return forbidden
     const url = new URL(request.url)
@@ -27,6 +41,14 @@ export const userHandlers = [
     const sort = url.searchParams.get('sort') ?? 'created_at'
     const direction = url.searchParams.get('direction') === 'asc' ? 1 : -1
     const kind = url.searchParams.get('kind')
+    const sortValue = (user: (typeof demoState.users)[number]) =>
+      sort === 'email'
+        ? user.email
+        : sort === 'role'
+          ? user.role
+          : sort === 'status'
+            ? user.status
+            : user.created_at
     const users = demoState.users
       .filter((user) => (kind ? (user.kind ?? 'person') === kind : true))
       .filter((user) =>
@@ -37,25 +59,11 @@ export const userHandlers = [
           : true,
       )
       .slice()
-      .sort((left, right) => {
-        const leftValue =
-          sort === 'email'
-            ? left.email
-            : sort === 'role'
-              ? left.role
-              : sort === 'status'
-                ? left.status
-                : left.created_at
-        const rightValue =
-          sort === 'email'
-            ? right.email
-            : sort === 'role'
-              ? right.role
-              : sort === 'status'
-                ? right.status
-                : right.created_at
-        return direction * String(leftValue).localeCompare(String(rightValue))
-      })
+      .sort(
+        (left, right) =>
+          direction *
+          String(sortValue(left)).localeCompare(String(sortValue(right))),
+      )
     const page = paginate(users, url.searchParams, 20, 100)
     return HttpResponse.json({
       users: page.items,
@@ -64,15 +72,10 @@ export const userHandlers = [
   }),
 
   demoApi.inviteUser(async ({ request }) => {
-    await delay(300)
+    await demoDelay(300)
     const forbidden = requireDemoInstancePermission(request, 'users:invite')
     if (forbidden) return forbidden
-    const body = z
-      .object({
-        email: z.string(),
-        role: z.enum(['owner', 'admin', 'developer', 'qa_viewer']),
-      })
-      .parse(await request.json())
+    const body = await parseBody(request, inviteUserSchema)
     const user = {
       id: `usr-demo-new-${crypto.randomUUID().slice(0, 8)}`,
       email: body.email,
@@ -86,15 +89,10 @@ export const userHandlers = [
   }),
 
   demoApi.createServiceAccount(async ({ request }) => {
-    await delay(300)
+    await demoDelay(300)
     const forbidden = requireAdmin(request)
     if (forbidden) return forbidden
-    const body = z
-      .object({
-        name: z.string().trim().min(1).max(64),
-        role: z.enum(['admin', 'developer', 'qa_viewer']),
-      })
-      .parse(await request.json())
+    const body = await parseBody(request, serviceAccountSchema)
     if (
       demoState.users.some(
         (user) =>
@@ -124,12 +122,10 @@ export const userHandlers = [
   }),
 
   demoApi.updateUserRole(async ({ params, request }) => {
-    await delay(200)
+    await demoDelay(200)
     const forbidden = requireDemoInstancePermission(request, 'users:write')
     if (forbidden) return forbidden
-    const body = z
-      .object({ role: z.enum(['owner', 'admin', 'developer', 'qa_viewer']) })
-      .parse(await request.json())
+    const body = await parseBody(request, updateRoleSchema)
     const user = demoState.users.find(
       (candidate) => candidate.id === params.user_id,
     )
@@ -140,7 +136,7 @@ export const userHandlers = [
   }),
 
   demoApi.reEnableUser(async ({ params, request }) => {
-    await delay(200)
+    await demoDelay(200)
     const forbidden = requireDemoInstancePermission(request, 'users:enable')
     if (forbidden) return forbidden
     const user = demoState.users.find(
@@ -153,7 +149,7 @@ export const userHandlers = [
   }),
 
   demoApi.deleteUser(async ({ params, request }) => {
-    await delay(200)
+    await demoDelay(200)
     const forbidden = requireDemoInstancePermission(request, 'users:delete')
     if (forbidden) return forbidden
     const index = demoState.users.findIndex(
