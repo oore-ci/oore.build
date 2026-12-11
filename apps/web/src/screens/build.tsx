@@ -7,14 +7,10 @@ import {
   listArtifactsOptions,
   listReleasesOptions,
 } from '@oore/client/solid-query'
-import { useNavigate, useParams } from '@solidjs/router'
+import { useNavigate } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
-import { createMemo, createSignal, For, lazy, Loading, Show } from 'solid-js'
-import {
-  downloadAddress,
-  installAddress,
-  useBuildActions,
-} from '../data/build-actions'
+import { createMemo, For, lazy, Loading, Show } from 'solid-js'
+import { useBuildActions } from '../data/build-actions'
 import { useBuildLog } from '../data/build-log'
 import { inWords, isGoing, verdict } from '../data/builds'
 import { installDevice, installFor } from '../data/installs'
@@ -25,7 +21,6 @@ import { links } from '../data/links'
 import { pollNow } from '../data/live'
 import { can, isTester } from '../data/permissions'
 import { refresh } from '../data/refresh'
-import { refusal } from '../data/refusal'
 import { session } from '../data/session'
 import { testsLine, type TestsLine } from '../data/tests'
 import { useBuildTests, useExplanation } from '../data/use-explanation'
@@ -63,7 +58,13 @@ import {
   type MenuItem,
 } from '../kit'
 import { FailedTests, Why } from './build-why'
+import { DetailRoute } from './detail-route'
 import { ReleaseRow } from './release-row'
+import {
+  useActionRunner,
+  useArtifactOpen,
+  useSheetDraft,
+} from './screen-helpers'
 
 const TesterBuild = lazy(() =>
   import('./tester-build').then((module) => ({ default: module.TesterBuild })),
@@ -123,24 +124,10 @@ function facts(build: Build, tests: TestsLine | undefined): Array<Fact> {
 }
 
 function Files(props: { files: Array<Artifact> }) {
-  const overlays = useOverlays()
+  const { openingId, open } = useArtifactOpen()
   const device = installDevice(navigator.userAgent)
-  const download = async (file: Artifact) => {
-    try {
-      location.assign(await downloadAddress(file.id))
-    } catch {
-      overlays.notify(`Could not download ${file.name}`)
-    }
-  }
   // On a phone, the file made for it installs instead of downloading.
   const mine = () => installFor(props.files, device, nowSeconds())
-  const install = async (file: Artifact) => {
-    try {
-      location.assign(await installAddress(file.id))
-    } catch {
-      overlays.notify(`Could not install ${file.name}`)
-    }
-  }
   return (
     <Show when={props.files.length > 0}>
       <Section title="Files">
@@ -153,12 +140,19 @@ function Files(props: { files: Array<Artifact> }) {
               <Show
                 when={mine()?.id === file().id}
                 fallback={
-                  <Button onClick={() => void download(file())}>
+                  <Button
+                    pending={openingId() === file().id}
+                    onClick={() => void open(file(), 'download')}
+                  >
                     Download
                   </Button>
                 }
               >
-                <Button primary onClick={() => void install(file())}>
+                <Button
+                  primary
+                  pending={openingId() === file().id}
+                  onClick={() => void open(file(), 'install')}
+                >
                   Install
                 </Button>
               </Show>
@@ -196,6 +190,7 @@ function Released(props: { buildId: string }) {
 function BuildPage(props: { detail: BuildDetailResponse }) {
   const navigate = useNavigate()
   const overlays = useOverlays()
+  const runner = useActionRunner()
   const build = () => props.detail.build
   const buildId = () => build().id
   const path = () => ({ build_id: buildId() })
@@ -232,78 +227,59 @@ function BuildPage(props: { detail: BuildDetailResponse }) {
   const writes = () => can(session().role, 'builds:write')
   const waitsForApproval = () => build().approval?.state === 'pending'
 
-  const [rejecting, setRejecting] = createSignal(false)
-  const [reason, setReason] = createSignal('')
+  const rejectSheet = useSheetDraft<{ reason: string }>(actions.reject)
 
   const open = (next: Build, said: string) => {
     overlays.notify(said)
     navigate(links.build(next.id))
   }
-  /** Runs one action and says how it went, in a line. */
-  const attempt = async <Made,>(
-    act: Promise<Made>,
-    done: (made: Made) => void,
-    failed: string,
-  ) => {
-    try {
-      done(await act)
-    } catch {
-      overlays.notify(failed)
-    }
-  }
-  const cancel = async () => {
-    const yes = await overlays.confirm({
-      title: `Cancel build #${build().build_number}?`,
-      consequence: 'The runner stops and the build ends as canceled.',
-      verb: 'Cancel build',
-      keep: 'Keep running',
+  const cancel = () =>
+    runner.confirmAndRun(
+      {
+        title: `Cancel build #${build().build_number}?`,
+        consequence: 'The runner stops and the build ends as canceled.',
+        verb: 'Cancel build',
+        keep: 'Keep running',
+      },
+      () => actions.cancel.mutate(),
+      { done: 'Cancel requested', failed: 'Could not cancel the build' },
+    )
+  const runAgain = async () => {
+    const made = await runner.run(() => actions.runAgain.mutate(), {
+      failed: 'Could not run the build again',
     })
-    if (!yes) return
-    await attempt(
-      actions.cancel.mutate(),
-      () => overlays.notify('Cancel requested'),
-      'Could not cancel the build',
-    )
+    if (made) open(made.build, `Queued as #${made.build.build_number}`)
   }
-  const runAgain = () =>
-    void attempt(
-      actions.runAgain.mutate(),
-      (made) => open(made.build, `Queued as #${made.build.build_number}`),
-      'Could not run the build again',
-    )
-  const retry = (step: string) =>
-    void attempt(
-      actions.retryStep.mutate(step),
-      (made) => open(made.build, `Queued as #${made.build.build_number}`),
-      `Could not retry the ${retryLabel(step)}`,
-    )
+  const retry = async (step: string) => {
+    const made = await runner.run(() => actions.retryStep.mutate(step), {
+      failed: `Could not retry the ${retryLabel(step)}`,
+    })
+    if (made) open(made.build, `Queued as #${made.build.build_number}`)
+  }
   const approve = () =>
-    void attempt(
-      actions.approve.mutate(),
-      () => overlays.notify('Approved'),
-      'Could not approve the build',
-    )
+    void runner.run(() => actions.approve.mutate(), {
+      done: 'Approved',
+      failed: 'Could not approve the build',
+    })
   const reject = async () => {
+    const draft = rejectSheet.draft()
+    if (!draft) return
     try {
-      await actions.reject.mutate(reason())
+      await actions.reject.mutate(draft.reason)
     } catch {
       // The sheet stays open and says that it failed.
       return
     }
-    setRejecting(false)
-    setReason('')
+    rejectSheet.close()
     overlays.notify('Rejected')
   }
 
   const explanation = () => answer(why.found, stopped())
   const mayExplain = () => writes() && why.offered()
-  const explain = async () => {
-    try {
-      await why.explain.mutate(true)
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not explain the build'))
-    }
-  }
+  const explain = () =>
+    runner.run(() => why.explain.mutate(true), {
+      failed: 'Could not explain the build',
+    })
 
   const action = (): Act | undefined => {
     if (waitsForApproval()) {
@@ -328,7 +304,7 @@ function BuildPage(props: { detail: BuildDetailResponse }) {
     return {
       verb: 'Run again',
       pending: actions.runAgain.isPending,
-      onAct: runAgain,
+      onAct: () => void runAgain(),
     }
   }
   const menu = (): Array<MenuItem> => {
@@ -340,7 +316,12 @@ function BuildPage(props: { detail: BuildDetailResponse }) {
       writes() && !build().rehearsal ? (props.detail.retryable_steps ?? []) : []
     return [
       ...(waitsForApproval() && build().approval?.can_decide
-        ? [{ title: 'Reject', onAct: () => setRejecting(true) }]
+        ? [
+            {
+              title: 'Reject',
+              onAct: () => rejectSheet.open({ reason: '' }),
+            },
+          ]
         : []),
       ...(waitsForApproval() && writes()
         ? [{ title: 'Cancel build', onAct: () => void cancel() }]
@@ -350,10 +331,10 @@ function BuildPage(props: { detail: BuildDetailResponse }) {
         : []),
       ...retryable.map((step) => ({
         title: `Retry ${retryLabel(step)}`,
-        onAct: () => retry(step),
+        onAct: () => void retry(step),
       })),
       ...(writes() && build().status === 'succeeded'
-        ? [{ title: 'Run again', onAct: runAgain }]
+        ? [{ title: 'Run again', onAct: () => void runAgain() }]
         : []),
       ...(commit && host && repository
         ? [
@@ -488,39 +469,39 @@ function BuildPage(props: { detail: BuildDetailResponse }) {
         <Files files={answer(files)?.artifacts ?? []} />
       </Show>
       <Sheet
-        open={rejecting()}
+        open={rejectSheet.isOpen()}
         title={`Reject build #${build().build_number}`}
         verb="Reject"
         pending={actions.reject.isPending}
-        error={
-          actions.reject.isError ? 'Could not reject the build' : undefined
-        }
-        onClose={() => setRejecting(false)}
+        error={rejectSheet.error(actions.reject, 'Could not reject the build')}
+        onClose={rejectSheet.close}
         onDone={() => void reject()}
       >
         <Field
           kind="text"
           label="Reason"
-          value={reason()}
-          onChange={setReason}
+          value={rejectSheet.draft()?.reason ?? ''}
+          onChange={rejectSheet.field('reason')}
         />
       </Sheet>
     </Page>
   )
 }
 
-function Loaded(props: { id: string }) {
-  const found = useQuery(() => ({
-    ...scoped(
-      getBuildOptions({ client: client(), path: { build_id: props.id } }),
-    ),
+function useBuildQuery(id: string) {
+  return useQuery(() => ({
+    ...scoped(getBuildOptions({ client: client(), path: { build_id: id } })),
     refetchInterval: (query) =>
       query.state.data && isGoing(query.state.data.build)
         ? pollNow(GOING_POLL_MS)
         : false,
   }))
+}
+
+/** Another build is another page: nothing typed or opened carries over. */
+export default function BuildScreen() {
   return (
-    <Show when={found.data}>
+    <DetailRoute param="buildId" ask={useBuildQuery}>
       {(detail) => (
         <Show
           when={isTester(session().role)}
@@ -531,16 +512,6 @@ function Loaded(props: { id: string }) {
           </Loading>
         </Show>
       )}
-    </Show>
-  )
-}
-
-/** Another build is another page: nothing typed or opened carries over. */
-export default function BuildScreen() {
-  const params = useParams()
-  return (
-    <Show when={params.buildId} keyed>
-      {(id) => <Loaded id={id} />}
-    </Show>
+    </DetailRoute>
   )
 }

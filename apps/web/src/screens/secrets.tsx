@@ -1,10 +1,10 @@
 // The secrets of the instance, an app or one pipeline: add, replace, delete.
-import { createSignal, For, Show } from 'solid-js'
+import { For, Show } from 'solid-js'
 import { answer } from '../data/answer'
 import { useSecrets, type SecretScope } from '../data/secret-actions'
 import { ago, nowSeconds } from '../data/time'
-import { refusal } from '../data/refusal'
 import { Field, Menu, Mono, Row, Section, Sheet, useOverlays } from '../kit'
+import { useActionRunner, useSheetDraft } from './screen-helpers'
 
 export function Secrets(props: {
   scope: SecretScope
@@ -12,59 +12,51 @@ export function Secrets(props: {
   except?: string
 }) {
   const overlays = useOverlays()
+  const runner = useActionRunner()
   const actions = useSecrets(() => props.scope)
   const secrets = () =>
     (answer(actions.listed)?.secrets ?? []).filter(
       (secret) => secret.name !== props.except,
     )
   /** The secret being replaced, or '' while a new one is typed. */
-  const [editing, setEditing] = createSignal<string>()
-  const [name, setName] = createSignal('')
-  const [value, setValue] = createSignal('')
-  const open = (secret: string) => {
-    setName(secret)
-    setValue('')
-    setEditing(secret)
-  }
+  const sheet = useSheetDraft<{
+    editing: string
+    name: string
+    value: string
+  }>(actions.add, actions.replace)
+  const open = (secret: string) =>
+    sheet.open({ editing: secret, name: secret, value: '' })
   const save = async () => {
+    const draft = sheet.draft()
+    if (!draft) return
     try {
-      const replaced = editing()
-      if (replaced) {
+      if (draft.editing) {
         await actions.replace.mutate({
-          name: replaced,
-          value: value(),
+          name: draft.editing,
+          value: draft.value,
         })
       } else {
         await actions.add.mutate({
-          name: name().trim(),
-          value: value(),
+          name: draft.name.trim(),
+          value: draft.value,
         })
       }
-      setEditing(undefined)
+      sheet.close()
       overlays.notify('Saved')
     } catch {
       // The sheet stays open and says so.
     }
   }
-  const remove = async (secret: string) => {
-    const yes = await overlays.confirm({
-      title: `Delete ${secret}?`,
-      consequence: 'Builds that read it fail until it is added again.',
-      verb: 'Delete secret',
-    })
-    if (!yes) return
-    try {
-      await actions.remove.mutate(secret)
-    } catch {
-      overlays.notify(`Could not delete ${secret}`)
-    }
-  }
-  const refused = () => {
-    const asked = editing() ? actions.replace : actions.add
-    return asked.isError
-      ? refusal(asked.error, 'Could not save the secret')
-      : undefined
-  }
+  const remove = (secret: string) =>
+    runner.confirmAndRun(
+      {
+        title: `Delete ${secret}?`,
+        consequence: 'Builds that read it fail until it is added again.',
+        verb: 'Delete secret',
+      },
+      () => actions.remove.mutate(secret),
+      { failed: `Could not delete ${secret}` },
+    )
 
   return (
     <Section
@@ -88,22 +80,34 @@ export function Secrets(props: {
         )}
       </For>
       <Sheet
-        open={editing() !== undefined}
-        title={editing() ? `Replace ${editing()}` : 'Add secret'}
+        open={sheet.isOpen()}
+        title={
+          sheet.draft()?.editing
+            ? `Replace ${sheet.draft()?.editing}`
+            : 'Add secret'
+        }
         verb="Save"
         pending={actions.add.isPending || actions.replace.isPending}
-        error={refused()}
-        onClose={() => setEditing(undefined)}
+        error={sheet.error(
+          sheet.draft()?.editing ? actions.replace : actions.add,
+          'Could not save the secret',
+        )}
+        onClose={sheet.close}
         onDone={() => void save()}
       >
-        <Show when={!editing()}>
-          <Field kind="code" label="Name" value={name()} onChange={setName} />
+        <Show when={!sheet.draft()?.editing}>
+          <Field
+            kind="code"
+            label="Name"
+            value={sheet.draft()?.name ?? ''}
+            onChange={sheet.field('name')}
+          />
         </Show>
         <Field
           kind="secret"
           label="Value"
-          value={value()}
-          onChange={setValue}
+          value={sheet.draft()?.value ?? ''}
+          onChange={sheet.field('value')}
         />
       </Sheet>
     </Section>

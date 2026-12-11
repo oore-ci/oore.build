@@ -3082,7 +3082,9 @@ export function spaFileResponse(filePath, pathname, acceptEncoding = '') {
   ) {
     headers['Content-Encoding'] = 'gzip'
     return new Response(
-      file.stream().pipeThrough(new CompressionStream('gzip')),
+      'CompressionStream' in globalThis
+        ? file.stream().pipeThrough(new CompressionStream('gzip'))
+        : Bun.gzipSync(fs.readFileSync(filePath)),
       { headers },
     )
   }

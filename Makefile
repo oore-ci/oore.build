@@ -101,7 +101,7 @@ lint-web:
 	cd apps/web && bun run lint
 
 test-web:
-	cd apps/web && bun test ./src ./tools
+	cd apps/web && bun --conditions=browser --conditions=development test ./src ./tools
 
 # Documentation and public site
 dev-docs:

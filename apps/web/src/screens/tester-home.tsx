@@ -1,14 +1,14 @@
 // A tester's Home: the newest build of each app, ready to put on a phone.
 import type { Artifact, Build } from '@oore/client/models'
 import { For, Show } from 'solid-js'
-import { installAddress } from '../data/build-actions'
 import { buildTitle } from '../data/builds'
 import { installDevice, installFor, installsOn } from '../data/installs'
 import { links } from '../data/links'
 import { nowSeconds, since } from '../data/time'
 import { useBuildFiles, useTesterBuilds } from '../data/use-tester-builds'
-import { Button, Empty, Page, Row, Section, useOverlays } from '../kit'
+import { Button, Empty, Page, Row, Section } from '../kit'
 import { BuildRow } from './build-row'
+import { useArtifactOpen } from './screen-helpers'
 
 /** Earlier builds are for going back a few versions, not for browsing. */
 const EARLIER = 12
@@ -53,16 +53,9 @@ function NewestBuilds(props: { builds: Array<Build> }) {
 }
 
 function Newest(props: { build: Build; files: Array<Artifact> }) {
-  const overlays = useOverlays()
+  const { openingId, open } = useArtifactOpen()
   const device = installDevice(navigator.userAgent)
   const mine = () => installFor(props.files, device, nowSeconds())
-  const install = async (file: Artifact) => {
-    try {
-      location.assign(await installAddress(file.id))
-    } catch {
-      overlays.notify(`Could not install ${file.name}`)
-    }
-  }
   const ended = () => props.build.finished_at ?? props.build.created_at
   return (
     <Row
@@ -74,7 +67,12 @@ function Newest(props: { build: Build; files: Array<Artifact> }) {
     >
       <Show when={mine()} fallback={since(ended())}>
         {(file) => (
-          <Button onClick={() => void install(file())}>Install</Button>
+          <Button
+            pending={openingId() === file().id}
+            onClick={() => void open(file(), 'install')}
+          >
+            Install
+          </Button>
         )}
       </Show>
     </Row>

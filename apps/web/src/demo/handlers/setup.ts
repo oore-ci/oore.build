@@ -1,10 +1,10 @@
 import { demoApi } from './api'
-import { HttpResponse, delay, http } from 'msw'
+import { HttpResponse, http } from 'msw'
 import * as z from 'zod'
 import { DEMO_INSTANCE_ID, DEMO_USER_EMAIL } from '../seed'
 import { READ_ONLY_REASON } from '../demo-mode'
 import { demoState } from '../state'
-import { demoError, nowEpoch } from './helpers'
+import { demoDelay, demoError, nowEpoch } from './helpers'
 
 const demoRelease = {
   phase: 'idle',
@@ -128,13 +128,13 @@ export const setupHandlers = [
     }),
   ),
   demoApi.getSetupStatus(async () => {
-    await delay(100)
+    await demoDelay(100)
     return HttpResponse.json(demoState.setupStatus)
   }),
 
   // Setup flow endpoints — return plausible responses in case someone navigates there
   demoApi.verifyBootstrapToken(async () => {
-    await delay(200)
+    await demoDelay(200)
     return HttpResponse.json({
       session_token: 'demo-setup-token',
       expires_at: 4102444800,
@@ -142,7 +142,7 @@ export const setupHandlers = [
   }),
 
   demoApi.getSetupSummary(async () => {
-    await delay(150)
+    await demoDelay(150)
     return HttpResponse.json({
       instance_id: DEMO_INSTANCE_ID,
       state: demoState.setupStatus.state,
@@ -154,7 +154,7 @@ export const setupHandlers = [
   }),
 
   demoApi.setupPreferences(async ({ request }) => {
-    await delay(200)
+    await demoDelay(200)
     const body = z
       .object({
         runtime_mode: z.enum(['local', 'remote']).optional(),
@@ -171,7 +171,7 @@ export const setupHandlers = [
   }),
 
   demoApi.configureOidc(async ({ request }) => {
-    await delay(200)
+    await demoDelay(200)
     const body = z
       .object({
         issuer_url: z.string(),
@@ -194,7 +194,7 @@ export const setupHandlers = [
   }),
 
   demoApi.setupTrustedProxyConfigure(async ({ request }) => {
-    await delay(200)
+    await demoDelay(200)
     const body = z
       .object({
         setup_owner_email: z.string().optional(),
@@ -213,7 +213,7 @@ export const setupHandlers = [
   }),
 
   demoApi.setupOidcStart(async () => {
-    await delay(200)
+    await demoDelay(200)
     return HttpResponse.json({
       authorization_url: '#demo-setup-oidc',
       state: 'demo-state',
@@ -221,7 +221,7 @@ export const setupHandlers = [
   }),
 
   demoApi.setupOidcVerify(async () => {
-    await delay(200)
+    await demoDelay(200)
     demoState.setupStatus.state = 'owner_created'
     demoState.setupOwnerEmail = 'alex@oore.build'
     return HttpResponse.json({
@@ -233,7 +233,7 @@ export const setupHandlers = [
   }),
 
   demoApi.setupOwnerClaimTrustedProxy(async () => {
-    await delay(200)
+    await demoDelay(200)
     demoState.setupStatus.state = 'owner_created'
     demoState.setupOwnerEmail = DEMO_USER_EMAIL
     return HttpResponse.json({
@@ -244,7 +244,7 @@ export const setupHandlers = [
   }),
 
   demoApi.setupLocalOwnerCreate(async ({ request }) => {
-    await delay(200)
+    await demoDelay(200)
     const body = z
       .object({ email: z.string().optional() })
       .parse(await request.json())
@@ -258,7 +258,7 @@ export const setupHandlers = [
   }),
 
   demoApi.completeSetup(async () => {
-    await delay(200)
+    await demoDelay(200)
     demoState.setupStatus.state = 'ready'
     demoState.setupStatus.setup_mode = false
     demoState.setupStatus.is_configured = true

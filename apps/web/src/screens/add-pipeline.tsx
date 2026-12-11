@@ -9,7 +9,7 @@ import {
 } from '@oore/client/solid-query'
 import { useNavigate } from '@solidjs/router'
 import { useMutation, useQuery } from '@tanstack/solid-query'
-import { createMemo, createSignal, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, onFlush, Show } from 'solid-js'
 import { offers, pipelineRequest, TYPED } from '../data/add-pipeline'
 import { scoped, spared, when } from '../data/cache'
 import { client } from '../data/client'
@@ -88,6 +88,22 @@ export function AddPipeline(props: {
     onSuccess: () => refresh('Pipelines', 'Projects'),
   }))
   const run = useRunBuild()
+
+  const resetDraft = () => {
+    add.reset()
+    run.reset()
+    setPicked(undefined)
+    setTypedPath('')
+    setTypedName(undefined)
+    setWorkflow(ANY)
+  }
+  createEffect(
+    () => props.open,
+    (open) => {
+      if (open) resetDraft()
+    },
+  )
+
   const done = async () => {
     const body = request()
     if (!body) return
@@ -100,16 +116,21 @@ export function AddPipeline(props: {
       return
     }
     const made = links.pipeline(props.project.id, pipelineId)
-    props.onClose()
-    if (!runsNow) return navigate(made)
+    if (!runsNow) {
+      onFlush(() => props.onClose())
+      navigate(made)
+      return
+    }
     try {
       const started = await run.mutate({
         projectId: props.project.id,
         pipelineId,
         branch: '',
       })
+      onFlush(() => props.onClose())
       navigate(links.build(started.build.id))
     } catch (cause) {
+      onFlush(() => props.onClose())
       navigate(made)
       overlays.notify(refusal(cause, 'Could not start the build'))
     }
@@ -126,7 +147,10 @@ export function AddPipeline(props: {
           ? refusal(add.error, 'Could not add the pipeline')
           : undefined
       }
-      onClose={props.onClose}
+      onClose={() => {
+        resetDraft()
+        props.onClose()
+      }}
       onDone={() => void done()}
     >
       <Show when={read()}>

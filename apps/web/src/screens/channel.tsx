@@ -1,14 +1,14 @@
 // One notification channel: where it posts, what it sends, and how its
 // recent deliveries went.
-import type { NotificationChannel } from '@oore/client/models'
+import type { NotificationDelivery } from '@oore/client/models'
 import {
   getNotificationChannelOptions,
   listNotificationDeliveriesOptions,
   listProjectsOptions,
 } from '@oore/client/solid-query'
-import { useNavigate, useParams } from '@solidjs/router'
+import { useNavigate } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
-import { For, Show } from 'solid-js'
+import { createMemo, For, Show } from 'solid-js'
 import { answer } from '../data/answer'
 import { scoped, spared } from '../data/cache'
 import { useChannelActions } from '../data/channel-actions'
@@ -23,25 +23,21 @@ import {
 } from '../data/channels'
 import { client } from '../data/client'
 import { links } from '../data/links'
-import { refusal } from '../data/refusal'
 import { nowSeconds } from '../data/time'
-import {
-  Bad,
-  Page,
-  Row,
-  Section,
-  useOverlays,
-  type Fact,
-  type MenuItem,
-} from '../kit'
+import { Bad, Page, Row, Section, type Fact, type MenuItem } from '../kit'
 import { ChannelSheet, useChannelSheet } from './channel-sheet'
+import { DetailRoute } from './detail-route'
+import { useActionRunner } from './screen-helpers'
 
-function ChannelPage(props: { channel: NotificationChannel }) {
-  const navigate = useNavigate()
-  const overlays = useOverlays()
-  const actions = useChannelActions()
-  const sheet = useChannelSheet()
-  const channel = () => props.channel
+function useChannelData(channelId: string) {
+  const found = useQuery(() =>
+    scoped(
+      getNotificationChannelOptions({
+        client: client(),
+        path: { id: channelId },
+      }),
+    ),
+  )
   const apps = useQuery(() =>
     spared(
       scoped(listProjectsOptions({ client: client(), query: { limit: 100 } })),
@@ -52,18 +48,44 @@ function ChannelPage(props: { channel: NotificationChannel }) {
       scoped(
         listNotificationDeliveriesOptions({
           client: client(),
-          path: { id: props.channel.id },
+          path: { id: channelId },
         }),
       ),
     ),
   )
-  const deliveries = () => answer(sent)?.deliveries ?? []
+  const data = createMemo(() => {
+    const channel = found.data?.channel
+    return channel
+      ? {
+          channel,
+          apps: () => answer(apps)?.projects ?? [],
+          deliveries: (): Array<NotificationDelivery> =>
+            answer(sent)?.deliveries ?? [],
+        }
+      : undefined
+  })
+  return {
+    get data() {
+      return data()
+    },
+  }
+}
+
+type ChannelData = NonNullable<ReturnType<typeof useChannelData>['data']>
+
+function ChannelPage(props: { data: ChannelData }) {
+  const navigate = useNavigate()
+  const runner = useActionRunner()
+  const actions = useChannelActions()
+  const sheet = useChannelSheet()
+  const channel = () => props.data.channel
+  const deliveries = () => props.data.deliveries()
 
   const facts = (): Array<Fact> => {
     const to = target(channel())
-    const app = answer(apps)?.projects.find(
-      (each) => each.id === channel().project_id,
-    )
+    const app = props.data
+      .apps()
+      .find((each) => each.id === channel().project_id)
     return [
       ...(to ? [{ label: 'Posts to', value: to }] : []),
       { label: 'Sends', value: eventsLine(channel()) },
@@ -73,37 +95,29 @@ function ChannelPage(props: { channel: NotificationChannel }) {
     ]
   }
 
-  const test = async () => {
-    try {
-      const said = await actions.test.mutate(channel().id)
-      overlays.notify(
+  const test = () =>
+    runner.run(() => actions.test.mutate(channel().id), {
+      describe: (said) =>
         said.success ? 'Test sent' : (said.error ?? 'The test failed'),
-      )
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not send the test'))
-    }
-  }
-  const turn = async () => {
-    try {
-      await actions.turn.mutate(channel())
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not change the channel'))
-    }
-  }
-  const remove = async () => {
-    const yes = await overlays.confirm({
-      title: `Delete ${channel().name}?`,
-      consequence: 'Nothing is posted there any more.',
-      verb: 'Delete channel',
+      failed: 'Could not send the test',
     })
-    if (!yes) return
-    try {
-      await actions.remove.mutate(channel().id)
-      navigate(links.channels())
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not delete the channel'))
-    }
-  }
+  const turn = () =>
+    runner.run(() => actions.turn.mutate(channel()), {
+      failed: 'Could not change the channel',
+    })
+  const remove = () =>
+    runner.confirmAndRun(
+      {
+        title: `Delete ${channel().name}?`,
+        consequence: 'Nothing is posted there any more.',
+        verb: 'Delete channel',
+      },
+      async () => {
+        await actions.remove.mutate(channel().id)
+        navigate(links.channels())
+      },
+      { failed: 'Could not delete the channel' },
+    )
   const menu = (): Array<MenuItem> => [
     {
       title: 'Edit',
@@ -166,27 +180,10 @@ function ChannelPage(props: { channel: NotificationChannel }) {
   )
 }
 
-function Loaded(props: { channelId: string }) {
-  const found = useQuery(() =>
-    scoped(
-      getNotificationChannelOptions({
-        client: client(),
-        path: { id: props.channelId },
-      }),
-    ),
-  )
-  return (
-    <Show when={found.data}>
-      {(said) => <ChannelPage channel={said().channel} />}
-    </Show>
-  )
-}
-
 export default function ChannelScreen() {
-  const params = useParams()
   return (
-    <Show when={params.channelId} keyed>
-      {(channelId) => <Loaded channelId={channelId} />}
-    </Show>
+    <DetailRoute param="channelId" ask={useChannelData}>
+      {(data) => <ChannelPage data={data()} />}
+    </DetailRoute>
   )
 }

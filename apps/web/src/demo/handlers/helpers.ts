@@ -1,4 +1,4 @@
-import { HttpResponse } from 'msw'
+import { HttpResponse, delay } from 'msw'
 import type {
   ApiTokenSummary,
   Build,
@@ -11,6 +11,10 @@ import { demoState } from '../state'
 
 export function nowEpoch(): number {
   return Math.floor(Date.now() / 1000)
+}
+
+export function demoDelay(ms: number): Promise<void> {
+  return 'window' in globalThis ? delay(ms) : Promise.resolve()
 }
 
 export function demoError(error: string, code: string, status = 400): Response {

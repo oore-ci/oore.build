@@ -64,9 +64,9 @@ export function Row(props: {
   return (
     <Show
       when={props.href}
-      fallback={<div class={['row', props.wrap && 'wrap']}>{inner()}</div>}
+      fallback={<div class={['row', { wrap: props.wrap }]}>{inner()}</div>}
     >
-      <a class={['row', props.wrap && 'wrap']} href={props.href}>
+      <a class={['row', { wrap: props.wrap }]} href={props.href}>
         {inner()}
       </a>
     </Show>

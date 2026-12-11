@@ -3,7 +3,10 @@
 import type {
   AiSettings,
   ExternalAccessNetworkSettings,
+  ExternalAccessPreflightResponse,
+  GetExternalAccessOidcResponse,
   InstancePreferences,
+  TrustedProxySettingsPublic,
 } from '@oore/client/models'
 import {
   getAiSettingsOptions,
@@ -14,7 +17,7 @@ import {
   getInstancePreferencesOptions,
 } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
-import { createMemo, createSignal, For, Show } from 'solid-js'
+import { createMemo, For, Show } from 'solid-js'
 import { answer } from '../data/answer'
 import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
@@ -36,7 +39,6 @@ import {
   type SignInEdit,
 } from '../data/general'
 import { useGeneralActions } from '../data/general-actions'
-import { refusal } from '../data/refusal'
 import { endSession, session } from '../data/session'
 import {
   Bad,
@@ -49,134 +51,101 @@ import {
   useOverlays,
   type Act,
 } from '../kit'
+import {
+  useActionRunner,
+  useSheetDraft,
+  useUnsavedDraft,
+} from './screen-helpers'
 
 function GeneralPage(props: {
   preferences: InstancePreferences
   network: ExternalAccessNetworkSettings
   ai: AiSettings | undefined
+  oidc: GetExternalAccessOidcResponse | undefined
+  proxy: TrustedProxySettingsPublic | undefined
+  preflight: ExternalAccessPreflightResponse | undefined
 }) {
   const overlays = useOverlays()
+  const runner = useActionRunner()
   const actions = useGeneralActions()
   const owner = () => session().role === 'owner'
   const remote = () => props.preferences.runtime_mode === 'remote'
-  const oidc = useQuery(() =>
-    spared(scoped(getExternalAccessOidcOptions({ client: client() }))),
-  )
-  const proxy = useQuery(() =>
-    spared(
-      scoped(
-        getExternalAccessTrustedProxySettingsOptions({ client: client() }),
-      ),
-    ),
-  )
-  const preflight = useQuery(() =>
-    spared(scoped(getExternalAccessPreflightOptions({ client: client() }))),
-  )
-  const stops = () => (remote() ? [] : blockers(answer(preflight)))
+  const stops = () => (remote() ? [] : blockers(props.preflight))
 
   const before = createMemo(() => generalEdit(props.preferences, props.ai))
   const address = createMemo(() => networkLine(props.network))
-  const [typed, setTyped] = createSignal<GeneralEdit>()
-  const now = () => typed() ?? before()
-  const set = <Key extends keyof GeneralEdit>(key: Key) => {
-    return (value: GeneralEdit[Key]) => setTyped({ ...now(), [key]: value })
-  }
+  const { now, set, discard } = useUnsavedDraft<GeneralEdit>(before)
   const changes = () => {
     const count = unsaved(before(), now())
     return count.preferences + count.ai
   }
-  const send = async () => {
-    try {
-      await actions.save.mutate({
-        preferences: props.preferences,
-        before: before(),
-        now: now(),
-      })
-      setTyped(undefined)
-      overlays.notify('Saved')
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not save'))
-    }
-  }
+  const send = () =>
+    runner.run(
+      async () => {
+        await actions.save.mutate({
+          preferences: props.preferences,
+          before: before(),
+          now: now(),
+        })
+        discard()
+      },
+      { done: 'Saved', failed: 'Could not save' },
+    )
 
-  const [network, setNetwork] = createSignal<NetworkEdit>()
-  const [signIn, setSignIn] = createSignal<SignInEdit>()
-  const [missing, setMissing] = createSignal<string>()
-  const draftField =
-    <Draft extends NetworkEdit | SignInEdit>(
-      update: (next: (now: Draft | undefined) => Draft | undefined) => void,
-    ) =>
-    <Key extends keyof Draft>(key: Key, clearMissing = false) =>
-    (value: Draft[Key]) => {
-      if (clearMissing) setMissing(undefined)
-      update((edit) => (edit ? { ...edit, [key]: value } : edit))
-    }
-  const setNet = draftField(setNetwork)
-  const setSign = draftField(setSignIn)
+  const netSheet = useSheetDraft<NetworkEdit>(actions.network)
+  const signInSheet = useSheetDraft<SignInEdit>(actions.signIn)
   const saveNetwork = async () => {
-    const edit = network()
+    const edit = netSheet.draft()
     if (!edit) return
     const wrong = networkError(edit)
-    setMissing(wrong)
+    netSheet.setMissing(wrong)
     if (wrong) return
     try {
       await actions.network.mutate(edit)
-      setNetwork(undefined)
+      netSheet.close()
       overlays.notify('Saved')
     } catch {
       // The sheet stays open and says so.
     }
   }
   const saveSignIn = async () => {
-    const edit = signIn()
+    const edit = signInSheet.draft()
     if (!edit) return
     const wrong = signInError(edit)
-    setMissing(wrong)
+    signInSheet.setMissing(wrong)
     if (wrong) return
     try {
       await actions.signIn.mutate({ preferences: props.preferences, edit })
-      setSignIn(undefined)
+      signInSheet.close()
       overlays.notify('Saved')
     } catch {
       // The sheet stays open and says so.
     }
   }
-  const openNetwork = () => {
-    actions.network.reset()
-    setMissing(undefined)
-    setNetwork(networkEdit(props.network))
-  }
-  const openSignIn = () => {
-    actions.signIn.reset()
-    setMissing(undefined)
-    setSignIn(
-      signInEdit(
-        props.preferences.remote_auth_mode,
-        answer(oidc),
-        answer(proxy)?.settings,
-      ),
+  const openNetwork = () => netSheet.open(networkEdit(props.network))
+  const openSignIn = () =>
+    signInSheet.open(
+      signInEdit(props.preferences.remote_auth_mode, props.oidc, props.proxy),
     )
-  }
-  const reach = async () => {
-    const yes = await overlays.confirm({
-      title: remote()
-        ? 'Turn off external access?'
-        : 'Turn on external access?',
-      consequence: 'Everyone signs in again.',
-      verb: remote() ? 'Turn off' : 'Turn on',
-    })
-    if (!yes) return
-    try {
-      await actions.reach.mutate({
-        preferences: props.preferences,
-        mode: remote() ? 'local' : 'remote',
-      })
-      const { token } = session()
-      if (token) endSession(token)
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not change external access'))
-    }
-  }
+  const reach = () =>
+    runner.confirmAndRun(
+      {
+        title: remote()
+          ? 'Turn off external access?'
+          : 'Turn on external access?',
+        consequence: 'Everyone signs in again.',
+        verb: remote() ? 'Turn off' : 'Turn on',
+      },
+      async () => {
+        await actions.reach.mutate({
+          preferences: props.preferences,
+          mode: remote() ? 'local' : 'remote',
+        })
+        const { token } = session()
+        if (token) endSession(token)
+      },
+      { failed: 'Could not change external access' },
+    )
   const reaching = (): Act | undefined =>
     owner()
       ? { verb: remote() ? 'Turn off' : 'Turn on', onAct: () => void reach() }
@@ -192,7 +161,7 @@ function GeneralPage(props: {
       unsaved={{
         count: changes(),
         pending: actions.save.isPending,
-        onDiscard: () => setTyped(undefined),
+        onDiscard: discard,
         onSave: () => void send(),
       }}
     >
@@ -209,8 +178,8 @@ function GeneralPage(props: {
           title="Sign-in"
           meta={signInLine(
             props.preferences.remote_auth_mode,
-            answer(oidc),
-            answer(proxy)?.settings,
+            props.oidc,
+            props.proxy,
           )}
         >
           {edits('Sign-in', openSignIn)}
@@ -287,86 +256,76 @@ function GeneralPage(props: {
         </Section>
       </Show>
       <Sheet
-        open={network() !== undefined}
+        open={netSheet.isOpen()}
         title="Address"
         verb="Save"
         pending={actions.network.isPending}
-        error={
-          missing() ??
-          (actions.network.isError
-            ? refusal(actions.network.error, 'Could not save the address')
-            : undefined)
-        }
-        onClose={() => setNetwork(undefined)}
+        error={netSheet.error(actions.network, 'Could not save the address')}
+        onClose={netSheet.close}
         onDone={() => void saveNetwork()}
       >
         <Field
           kind="code"
           label="Public URL"
           placeholder="https://ci.team.dev"
-          value={network()?.publicUrl ?? ''}
-          onChange={setNet('publicUrl', true)}
+          value={netSheet.draft()?.publicUrl ?? ''}
+          onChange={netSheet.field('publicUrl')}
         />
         <Field
           kind="code"
           label="Allowed origins"
-          value={network()?.origins ?? ''}
-          onChange={setNet('origins', true)}
+          value={netSheet.draft()?.origins ?? ''}
+          onChange={netSheet.field('origins')}
         />
         <Field
           kind="code"
           label="Downloads URL"
-          value={network()?.artifactUrl ?? ''}
-          onChange={setNet('artifactUrl')}
+          value={netSheet.draft()?.artifactUrl ?? ''}
+          onChange={netSheet.field('artifactUrl')}
         />
       </Sheet>
       <Sheet
-        open={signIn() !== undefined}
+        open={signInSheet.isOpen()}
         title="Sign-in"
         verb="Save"
         pending={actions.signIn.isPending}
-        error={
-          missing() ??
-          (actions.signIn.isError
-            ? refusal(actions.signIn.error, 'Could not save sign-in')
-            : undefined)
-        }
-        onClose={() => setSignIn(undefined)}
+        error={signInSheet.error(actions.signIn, 'Could not save sign-in')}
+        onClose={signInSheet.close}
         onDone={() => void saveSignIn()}
       >
         <Field
           kind="select"
           label="People sign in with"
-          value={signIn()?.mode ?? 'oidc'}
+          value={signInSheet.draft()?.mode ?? 'oidc'}
           options={SIGN_INS}
           onChange={(next) => {
             const picked = SIGN_INS.find((each) => each.id === next)
-            setMissing(undefined)
-            if (picked) setSign('mode')(picked.id)
+            signInSheet.setMissing(undefined)
+            if (picked) signInSheet.patch({ mode: picked.id })
           }}
         />
         <Show
-          when={signIn()?.mode === 'trusted_proxy'}
+          when={signInSheet.draft()?.mode === 'trusted_proxy'}
           fallback={
             <>
               <Field
                 kind="code"
                 label="Issuer URL"
-                value={signIn()?.issuer ?? ''}
-                onChange={setSign('issuer')}
+                value={signInSheet.draft()?.issuer ?? ''}
+                onChange={signInSheet.field('issuer')}
               />
               <Field
                 kind="code"
                 label="Client ID"
-                value={signIn()?.clientId ?? ''}
-                onChange={setSign('clientId')}
+                value={signInSheet.draft()?.clientId ?? ''}
+                onChange={signInSheet.field('clientId')}
               />
               <Field
                 kind="secret"
                 label="Client secret"
-                stored={answer(oidc)?.has_client_secret}
-                value={signIn()?.clientSecret ?? ''}
-                onChange={setSign('clientSecret')}
+                stored={props.oidc?.has_client_secret}
+                value={signInSheet.draft()?.clientSecret ?? ''}
+                onChange={signInSheet.field('clientSecret')}
               />
             </>
           }
@@ -374,22 +333,22 @@ function GeneralPage(props: {
           <Field
             kind="code"
             label="Email header"
-            value={signIn()?.header ?? ''}
-            onChange={setSign('header')}
+            value={signInSheet.draft()?.header ?? ''}
+            onChange={signInSheet.field('header')}
           />
           <Field
             kind="code"
             label="Proxy addresses"
             placeholder="10.0.0.0/8"
-            value={signIn()?.proxies ?? ''}
-            onChange={setSign('proxies')}
+            value={signInSheet.draft()?.proxies ?? ''}
+            onChange={signInSheet.field('proxies')}
           />
           <Field
             kind="secret"
             label="Shared secret"
-            stored={answer(proxy)?.settings.has_shared_secret}
-            value={signIn()?.sharedSecret ?? ''}
-            onChange={setSign('sharedSecret')}
+            stored={props.proxy?.has_shared_secret}
+            value={signInSheet.draft()?.sharedSecret ?? ''}
+            onChange={signInSheet.field('sharedSecret')}
           />
         </Show>
       </Sheet>
@@ -407,6 +366,19 @@ export default function General() {
   const ai = useQuery(() =>
     spared(scoped(getAiSettingsOptions({ client: client() }))),
   )
+  const oidc = useQuery(() =>
+    spared(scoped(getExternalAccessOidcOptions({ client: client() }))),
+  )
+  const proxy = useQuery(() =>
+    spared(
+      scoped(
+        getExternalAccessTrustedProxySettingsOptions({ client: client() }),
+      ),
+    ),
+  )
+  const preflight = useQuery(() =>
+    spared(scoped(getExternalAccessPreflightOptions({ client: client() }))),
+  )
   // AI settings are optional; the page waits for them so its fields do not
   // jump, and opens without them when they fail.
   const loaded = () => {
@@ -422,6 +394,9 @@ export default function General() {
           preferences={all().first}
           network={all().second}
           ai={all().third ?? undefined}
+          oidc={answer(oidc)}
+          proxy={answer(proxy)?.settings}
+          preflight={answer(preflight)}
         />
       )}
     </Show>

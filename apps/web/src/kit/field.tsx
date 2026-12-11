@@ -79,7 +79,7 @@ export interface SearchField extends Common {
   /** What the list says when nothing matches, such as "No repositories". */
   none: string
   /** The options that match what was typed. */
-  find: (text: string) => Promise<Array<Option>>
+  find: (text: string, signal?: AbortSignal) => Promise<Array<Option>>
   onChange: (value: string) => void
 }
 

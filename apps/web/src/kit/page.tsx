@@ -1,13 +1,10 @@
 // Kit: Page. A title, at most one primary action, and sections of rows.
 import type { JSX } from '@solidjs/web'
-import { For, lazy, Loading, Show } from 'solid-js'
+import { For, Loading, Show } from 'solid-js'
 import { ActButton, Button, type Act } from './button'
+import { LazyMenu } from './lazy-menu'
 import type { MenuItem } from './menu'
 import { State, type StateName } from './state'
-
-const LazyMenu = lazy(() =>
-  import('./menu').then((module) => ({ default: module.Menu })),
-)
 
 export interface Crumb {
   title: string

@@ -5,11 +5,10 @@ import {
   listInstanceSecretsOptions,
 } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
-import { createSignal, For, Show } from 'solid-js'
+import { For, Show } from 'solid-js'
 import { answer } from '../data/answer'
 import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
-import { refusal } from '../data/refusal'
 import { useStoreKeyActions } from '../data/store-key-actions'
 import {
   editKey,
@@ -23,10 +22,12 @@ import {
 } from '../data/store-keys'
 import { ago, nowSeconds } from '../data/time'
 import { Field, Menu, Page, Row, Section, Sheet, useOverlays } from '../kit'
+import { useActionRunner, useSheetDraft } from './screen-helpers'
 import { Secrets } from './secrets'
 
 export default function StoreKeys() {
   const overlays = useOverlays()
+  const runner = useActionRunner()
   const actions = useStoreKeyActions()
   const listed = useQuery(() =>
     scoped(listAppStoreConnectKeysOptions({ client: client() })),
@@ -36,17 +37,8 @@ export default function StoreKeys() {
   )
   const play = () =>
     answer(secrets)?.secrets.find((secret) => secret.name === PLAY_SECRET)
-  const [edit, setEdit] = createSignal<KeyEdit>()
-  const [missing, setMissing] = createSignal<string>()
-  const change = (next: Partial<KeyEdit>) => {
-    setMissing(undefined)
-    setEdit((now) => (now ? { ...now, ...next } : now))
-  }
-  const open = (next: KeyEdit) => {
-    actions.save.reset()
-    setMissing(undefined)
-    setEdit(next)
-  }
+  const sheet = useSheetDraft<KeyEdit>(actions.save)
+  const edit = sheet.draft
   /** Google Play holds one key, so a second one is not offered. */
   const stores = () =>
     play() ? STORES.filter((store) => store.id !== 'google_play') : STORES
@@ -62,11 +54,11 @@ export default function StoreKeys() {
     const now = edit()
     if (!now) return
     const stops = keyError(now, now.files.length)
-    setMissing(stops)
+    sheet.setMissing(stops)
     if (stops) return
     try {
       await actions.save.mutate({ edit: now, playStored: play() !== undefined })
-      setEdit(undefined)
+      sheet.close()
       overlays.notify('Saved')
     } catch {
       // The sheet stays open and says so.
@@ -78,17 +70,15 @@ export default function StoreKeys() {
       overlays.notify(used)
       return
     }
-    const yes = await overlays.confirm({
-      title: `Delete ${key.name}?`,
-      consequence: 'No pipeline signs with it.',
-      verb: 'Delete key',
-    })
-    if (!yes) return
-    try {
-      await actions.remove.mutate(key.id)
-    } catch (cause) {
-      overlays.notify(refusal(cause, `Could not delete ${key.name}`))
-    }
+    await runner.confirmAndRun(
+      {
+        title: `Delete ${key.name}?`,
+        consequence: 'No pipeline signs with it.',
+        verb: 'Delete key',
+      },
+      () => actions.remove.mutate(key.id),
+      { failed: `Could not delete ${key.name}` },
+    )
   }
 
   return (
@@ -96,7 +86,10 @@ export default function StoreKeys() {
       <Secrets scope="instance" except={PLAY_SECRET} />
       <Section
         title="Store keys"
-        action={{ verb: 'Add key', onAct: () => open(newKey('app_store')) }}
+        action={{
+          verb: 'Add key',
+          onAct: () => sheet.open(newKey('app_store')),
+        }}
       >
         <For each={listed.data?.keys ?? []} keyed={(key) => key.id}>
           {(key) => (
@@ -105,7 +98,7 @@ export default function StoreKeys() {
               <Menu
                 label={`${key().name} actions`}
                 items={[
-                  { title: 'Edit', onAct: () => open(editKey(key())) },
+                  { title: 'Edit', onAct: () => sheet.open(editKey(key())) },
                   { title: 'Delete', onAct: () => void remove(key()) },
                 ]}
               />
@@ -124,7 +117,7 @@ export default function StoreKeys() {
                 items={[
                   {
                     title: 'Replace',
-                    onAct: () => open(newKey('google_play')),
+                    onAct: () => sheet.open(newKey('google_play')),
                   },
                 ]}
               />
@@ -133,17 +126,12 @@ export default function StoreKeys() {
         </Show>
       </Section>
       <Sheet
-        open={edit() !== undefined}
+        open={sheet.isOpen()}
         title={sheetTitle()}
         verb="Save"
         pending={actions.save.isPending}
-        error={
-          missing() ??
-          (actions.save.isError
-            ? refusal(actions.save.error, 'Could not save the key')
-            : undefined)
-        }
-        onClose={() => setEdit(undefined)}
+        error={sheet.error(actions.save, 'Could not save the key')}
+        onClose={sheet.close}
         onDone={() => void save()}
       >
         <Show when={!edit()?.id && stores().length > 1 && !replacing()}>
@@ -152,7 +140,7 @@ export default function StoreKeys() {
             label="Store"
             value={edit()?.store ?? 'app_store'}
             options={stores()}
-            onChange={(store) => change({ store, files: [] })}
+            onChange={(store) => sheet.patch({ store, files: [] })}
           />
         </Show>
         <Show when={apple()}>
@@ -160,19 +148,19 @@ export default function StoreKeys() {
             kind="text"
             label="Name"
             value={edit()?.name ?? ''}
-            onChange={(name) => change({ name })}
+            onChange={sheet.field('name')}
           />
           <Field
             kind="code"
             label="Key ID"
             value={edit()?.keyId ?? ''}
-            onChange={(keyId) => change({ keyId })}
+            onChange={sheet.field('keyId')}
           />
           <Field
             kind="code"
             label="Issuer ID"
             value={edit()?.issuerId ?? ''}
-            onChange={(issuerId) => change({ issuerId })}
+            onChange={sheet.field('issuerId')}
           />
         </Show>
         <Field
@@ -180,7 +168,7 @@ export default function StoreKeys() {
           label={apple() ? 'Private key' : 'Service account'}
           accept={apple() ? '.p8' : '.json'}
           value={edit()?.files ?? []}
-          onChange={(files) => change({ files })}
+          onChange={sheet.field('files')}
         />
       </Sheet>
     </Page>

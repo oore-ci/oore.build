@@ -8,7 +8,7 @@ import {
   DrawerTitle,
 } from '@ui-sdk/solid/drawer'
 import type { JSX } from '@solidjs/web'
-import { Show } from 'solid-js'
+import { createMemo, Show } from 'solid-js'
 import { Button } from './button'
 
 export default function SheetDrawer(props: {
@@ -21,13 +21,17 @@ export default function SheetDrawer(props: {
   onDone: () => void
   children: JSX.Element
 }) {
+  const side = createMemo(() => {
+    void props.open
+    return matchesSheet() ? 'bottom' : 'right'
+  })
   return (
     <Drawer
       open={props.open}
       onOpenChange={(open) => {
         if (!open) props.onClose()
       }}
-      side={matchesSheet() ? 'bottom' : 'right'}
+      side={side()}
     >
       <DrawerBackdrop />
       <DrawerContent>

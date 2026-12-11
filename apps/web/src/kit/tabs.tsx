@@ -2,7 +2,7 @@
 // and a count.
 import { Tabs as Root, TabsList, TabsPanel, TabsTab } from '@ui-sdk/solid/tabs'
 import type { JSX } from '@solidjs/web'
-import { For, Loading, Show, untrack } from 'solid-js'
+import { createSignal, For, Loading, Show, untrack } from 'solid-js'
 
 export interface Tab {
   id: string
@@ -21,11 +21,17 @@ export function Tabs(props: {
   onChange?: (id: string) => void
 }) {
   const shown = () => props.tabs.slice(0, MOST)
+  const [active, setActive] = createSignal(() => props.value)
   return (
     <Root
       defaultValue={props.value === undefined ? props.tabs[0].id : undefined}
-      value={props.value}
-      onValueChange={(next) => props.onChange?.(String(next))}
+      value={active()}
+      onValueChange={(next) => {
+        if (next === null) return
+        const id = String(next)
+        if (props.value !== undefined) setActive(id)
+        props.onChange?.(id)
+      }}
     >
       <TabsList aria-label={props.label}>
         <For each={shown()} keyed={(tab) => tab.id}>

@@ -4,7 +4,7 @@ import type { Pipeline, Project } from '@oore/client/models'
 import { listPipelineWorkflowsOptions } from '@oore/client/solid-query'
 import { useNavigate } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
-import { createMemo, createSignal, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, onFlush, Show } from 'solid-js'
 import { scoped, when } from '../data/cache'
 import { client } from '../data/client'
 import { links } from '../data/links'
@@ -28,6 +28,19 @@ export function RunBuild(props: {
   const [pickedPipeline, setPickedPipeline] = createSignal<string>()
   const [typedBranch, setTypedBranch] = createSignal<string>()
   const [pickedWorkflow, setPickedWorkflow] = createSignal<string>()
+
+  const resetDraft = () => {
+    run.reset()
+    setPickedPipeline(undefined)
+    setTypedBranch(undefined)
+    setPickedWorkflow(undefined)
+  }
+  createEffect(
+    () => props.open,
+    (open) => {
+      if (open) resetDraft()
+    },
+  )
 
   const pipeline = () => {
     const wanted = pickedPipeline() ?? props.pipelineId
@@ -73,7 +86,7 @@ export function RunBuild(props: {
         branch: branch(),
         workflow: workflow(),
       })
-      props.onClose()
+      onFlush(() => props.onClose())
       overlays.notify(`Queued as #${made.build.build_number}`)
       navigate(links.build(made.build.id))
     } catch {
@@ -92,7 +105,10 @@ export function RunBuild(props: {
           ? refusal(run.error, 'Could not start the build')
           : undefined
       }
-      onClose={props.onClose}
+      onClose={() => {
+        resetDraft()
+        props.onClose()
+      }}
       onDone={() => void start()}
     >
       <Show when={choices().length > 1}>

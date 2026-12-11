@@ -1,13 +1,17 @@
 // One app: what needs someone here, its pipelines and its builds.
-import type { Pipeline, ProjectDetailResponse } from '@oore/client/models'
+import type {
+  Build,
+  Pipeline,
+  ProjectDetailResponse,
+} from '@oore/client/models'
 import {
   getProjectOptions,
   listBuildsOptions,
   listPipelinesOptions,
 } from '@oore/client/solid-query'
-import { useNavigate, useParams, useSearchParams } from '@solidjs/router'
+import { useNavigate } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
-import { createSignal, For, lazy, Loading, Show } from 'solid-js'
+import { createMemo, createSignal, For, lazy, Show } from 'solid-js'
 import { answer } from '../data/answer'
 import { scoped, spared } from '../data/cache'
 import { client } from '../data/client'
@@ -18,7 +22,6 @@ import { sendsEvents, triggers, trouble } from '../data/pipelines'
 import { startable } from '../data/run-build'
 import { session } from '../data/session'
 import { useNeeds } from '../data/use-needs'
-import { refusal } from '../data/refusal'
 import {
   Empty,
   Field,
@@ -35,8 +38,10 @@ import {
 import { AddPipeline } from './add-pipeline'
 import { useAppFreeze } from './app-freeze'
 import { BuildRow } from './build-row'
+import { DetailRoute } from './detail-route'
 import { NeedsSection } from './needs-section'
 import { RunBuild } from './run-build'
+import { useActionRunner, useSheetDraft, useTabParam } from './screen-helpers'
 
 const AppReleases = lazy(() =>
   import('./app-releases').then((module) => ({ default: module.AppReleases })),
@@ -49,6 +54,46 @@ const BuildList = lazy(() =>
 )
 
 const RECENT = 5
+
+function useAppData(id: string) {
+  const found = useQuery(() =>
+    scoped(getProjectOptions({ client: client(), path: { project_id: id } })),
+  )
+  const asked = useQuery(() =>
+    spared(
+      scoped(
+        listPipelinesOptions({ client: client(), path: { project_id: id } }),
+      ),
+    ),
+  )
+  const recent = useQuery(() =>
+    spared(
+      scoped(
+        listBuildsOptions({
+          client: client(),
+          query: { project_id: id, limit: RECENT },
+        }),
+      ),
+    ),
+  )
+  const data = createMemo(() => {
+    const detail = found.data
+    return detail
+      ? {
+          detail,
+          pipelines: () => answer(asked)?.pipelines ?? [],
+          recent: () => answer(recent)?.builds ?? [],
+        }
+      : undefined
+  })
+  return {
+    get data() {
+      return data()
+    },
+  }
+}
+
+type AppData = NonNullable<ReturnType<typeof useAppData>['data']>
 
 function PipelineRow(props: { pipeline: Pipeline; sendsEvents: boolean }) {
   const wrong = () => trouble(props.pipeline)
@@ -69,6 +114,7 @@ function PipelineRow(props: { pipeline: Pipeline; sendsEvents: boolean }) {
 function Overview(props: {
   detail: ProjectDetailResponse
   pipelines: Array<Pipeline>
+  recent: Array<Build>
   /** Offered where the app has no pipeline yet. */
   add: Act | undefined
 }) {
@@ -76,17 +122,6 @@ function Overview(props: {
   const everyNeed = useNeeds()
   const needs = () =>
     everyNeed().filter((need) => need.projectId === project().id)
-  const recent = useQuery(() =>
-    spared(
-      scoped(
-        listBuildsOptions({
-          client: client(),
-          query: { project_id: project().id, limit: RECENT },
-        }),
-      ),
-    ),
-  )
-  const builds = () => answer(recent)?.builds ?? []
   const allBuilds = () =>
     props.detail.build_count > RECENT
       ? { title: 'All builds', href: links.appBuilds(project().id) }
@@ -109,9 +144,9 @@ function Overview(props: {
           </For>
         </Section>
       </Show>
-      <Show when={builds().length > 0}>
+      <Show when={props.recent.length > 0}>
         <Section title="Recent builds" all={allBuilds()}>
-          <For each={builds()} keyed={(build) => build.id}>
+          <For each={props.recent} keyed={(build) => build.id}>
             {(build) => <BuildRow build={build()} app={false} />}
           </For>
         </Section>
@@ -121,95 +156,82 @@ function Overview(props: {
 }
 
 const TABS = ['overview', 'builds', 'releases', 'settings'] as const
-type TabId = (typeof TABS)[number]
 
-function AppPage(props: { detail: ProjectDetailResponse }) {
-  const [search, setSearch] = useSearchParams()
-  const project = () => props.detail.project
-  const asked = useQuery(() =>
-    spared(
-      scoped(
-        listPipelinesOptions({
-          client: client(),
-          path: { project_id: project().id },
-        }),
-      ),
-    ),
-  )
-  const pipelines = () => answer(asked)?.pipelines ?? []
+function AppPage(props: { data: AppData }) {
+  const navigate = useNavigate()
+  const overlays = useOverlays()
+  const runner = useActionRunner()
+  const detail = () => props.data.detail
+  const project = () => detail().project
+  const pipelines = () => props.data.pipelines()
   const [running, setRunning] = createSignal(false)
-
-  const tab = (): TabId => {
-    const wanted = Array.isArray(search.tab) ? search.tab[0] : search.tab
-    if (wanted === 'environments') return 'releases'
-    return TABS.find((id) => id === wanted) ?? 'overview'
-  }
+  const [tab, setTab] = useTabParam(TABS, 'overview', 'tab', [
+    ['environments', 'releases'],
+  ])
   const meta = () =>
     [project().repository_full_name, project().default_branch]
       .filter(Boolean)
       .join(' · ')
   const builds = () =>
-    can(session().role, 'builds:write') ||
-    buildsIn(props.detail.current_user_role)
+    can(session().role, 'builds:write') || buildsIn(detail().current_user_role)
   const runs = () => builds() && startable(pipelines()).length > 0
   const action = (): Act | undefined =>
     runs() ? { verb: 'Run build', onAct: () => setRunning(true) } : undefined
 
-  const navigate = useNavigate()
-  const overlays = useOverlays()
   const actions = useAppActions(() => project().id)
   const owns = () =>
-    seesEveryApp(session().role) || manages(props.detail.current_user_role)
-  const [editing, setEditing] = createSignal(false)
-  const [name, setName] = createSignal('')
-  const [branch, setBranch] = createSignal('')
-  const [adds, setAdds] = createSignal(false)
-  const edit = () => {
-    setName(project().name)
-    setBranch(project().default_branch ?? '')
-    setAdds(project().auto_add_pipelines)
-    setEditing(true)
-  }
+    seesEveryApp(session().role) || manages(detail().current_user_role)
+  const sheet = useSheetDraft<{
+    name: string
+    branch: string
+    adds: boolean
+  }>(actions.update)
+  const edit = () =>
+    sheet.open({
+      name: project().name,
+      branch: project().default_branch ?? '',
+      adds: project().auto_add_pipelines,
+    })
   const save = async () => {
+    const now = sheet.draft()
+    if (!now) return
     try {
       await actions.update.mutate({
-        name: name().trim(),
-        default_branch: branch().trim() || null,
-        auto_add_pipelines: adds(),
+        name: now.name.trim(),
+        default_branch: now.branch.trim() || null,
+        auto_add_pipelines: now.adds,
       })
-      setEditing(false)
+      sheet.close()
       overlays.notify('Saved')
     } catch {
       // The sheet stays open and says so.
     }
   }
-  const remove = async () => {
-    const yes = await overlays.confirm({
-      title: `Delete ${project().name}?`,
-      consequence: 'Its pipelines, builds, files and releases go with it.',
-      verb: 'Delete app',
-    })
-    if (!yes) return
-    try {
-      await actions.remove.mutate()
-      overlays.notify(`Deleted ${project().name}`)
-      navigate(links.apps())
-    } catch {
-      overlays.notify('Could not delete the app')
-    }
+  const remove = () => {
+    const name = project().name
+    return runner.confirmAndRun(
+      {
+        title: `Delete ${name}?`,
+        consequence: 'Its pipelines, builds, files and releases go with it.',
+        verb: 'Delete app',
+      },
+      async () => {
+        await actions.remove.mutate()
+        navigate(links.apps())
+      },
+      { done: `Deleted ${name}`, failed: 'Could not delete the app' },
+    )
   }
   const [addingPipeline, setAddingPipeline] = createSignal(false)
   const freeze = useAppFreeze(() => project().id, owns)
-  const follow = async () => {
+  const follow = () => {
     const on = !project().is_favorite
-    try {
-      await actions.follow.mutate(on)
-      overlays.notify(
-        on ? `Following ${project().name}` : `Not following ${project().name}`,
-      )
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not change that'))
-    }
+    return runner.run(() => actions.follow.mutate(on), {
+      done: on
+        ? `Following ${project().name}`
+        : `Not following ${project().name}`,
+      failed: 'Could not change that',
+    })
   }
   const menu = (): Array<MenuItem> => [
     {
@@ -240,8 +262,9 @@ function AppPage(props: { detail: ProjectDetailResponse }) {
       title: 'Overview',
       body: () => (
         <Overview
-          detail={props.detail}
+          detail={detail()}
           pipelines={pipelines()}
+          recent={props.data.recent()}
           add={
             builds()
               ? { verb: 'Add pipeline', onAct: () => setAddingPipeline(true) }
@@ -254,34 +277,24 @@ function AppPage(props: { detail: ProjectDetailResponse }) {
       id: 'builds',
       title: 'Builds',
       body: () => (
-        <Loading>
-          <BuildList
-            filter={{ project_id: project().id }}
-            nothing="No builds yet"
-            app={false}
-          />
-        </Loading>
+        <BuildList
+          filter={{ project_id: project().id }}
+          nothing="No builds yet"
+          app={false}
+        />
       ),
     },
     {
       id: 'releases',
       title: 'Releases',
-      body: () => (
-        <Loading>
-          <AppReleases projectId={project().id} />
-        </Loading>
-      ),
+      body: () => <AppReleases projectId={project().id} />,
     },
     ...(owns()
       ? [
           {
             id: 'settings',
             title: 'Settings',
-            body: () => (
-              <Loading>
-                <AppSettings project={project()} />
-              </Loading>
-            ),
+            body: () => <AppSettings project={project()} />,
           },
         ]
       : []),
@@ -296,14 +309,7 @@ function AppPage(props: { detail: ProjectDetailResponse }) {
       action={action()}
       menu={menu()}
     >
-      <Tabs
-        label="App"
-        value={tab()}
-        onChange={(next) =>
-          setSearch({ tab: next === 'overview' ? undefined : next })
-        }
-        tabs={tabs()}
-      />
+      <Tabs label="App" value={tab()} onChange={setTab} tabs={tabs()} />
       <Show when={runs()}>
         <RunBuild
           open={running()}
@@ -319,52 +325,41 @@ function AppPage(props: { detail: ProjectDetailResponse }) {
       />
       <freeze.Sheet />
       <Sheet
-        open={editing()}
+        open={sheet.isOpen()}
         title={`Edit ${project().name}`}
         verb="Save"
         pending={actions.update.isPending}
-        error={
-          actions.update.isError
-            ? refusal(actions.update.error, 'Could not save')
-            : undefined
-        }
-        onClose={() => setEditing(false)}
+        error={sheet.error(actions.update)}
+        onClose={sheet.close}
         onDone={() => void save()}
       >
-        <Field kind="text" label="Name" value={name()} onChange={setName} />
+        <Field
+          kind="text"
+          label="Name"
+          value={sheet.draft()?.name ?? ''}
+          onChange={sheet.field('name')}
+        />
         <Field
           kind="code"
           label="Default branch"
-          value={branch()}
-          onChange={setBranch}
+          value={sheet.draft()?.branch ?? ''}
+          onChange={sheet.field('branch')}
         />
         <Field
           kind="toggle"
           label="Add pipelines found in the repository"
-          value={adds()}
-          onChange={setAdds}
+          value={sheet.draft()?.adds ?? false}
+          onChange={sheet.field('adds')}
         />
       </Sheet>
     </Page>
   )
 }
 
-function Loaded(props: { id: string }) {
-  const found = useQuery(() =>
-    scoped(
-      getProjectOptions({ client: client(), path: { project_id: props.id } }),
-    ),
-  )
-  return (
-    <Show when={found.data}>{(detail) => <AppPage detail={detail()} />}</Show>
-  )
-}
-
 export default function AppScreen() {
-  const params = useParams()
   return (
-    <Show when={params.projectId} keyed>
-      {(id) => <Loaded id={id} />}
-    </Show>
+    <DetailRoute param="projectId" ask={useAppData}>
+      {(data) => <AppPage data={data()} />}
+    </DetailRoute>
   )
 }

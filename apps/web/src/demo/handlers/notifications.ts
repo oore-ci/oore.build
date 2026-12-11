@@ -1,5 +1,5 @@
 import { demoApi } from './api'
-import { HttpResponse, delay } from 'msw'
+import { HttpResponse } from 'msw'
 import * as z from 'zod'
 import type {
   CreateNotificationChannelRequest,
@@ -8,7 +8,7 @@ import type {
 } from '@oore/client/models'
 import { requireDemoInstancePermission } from '../authorization'
 import { demoState } from '../state'
-import { demoNotFound, nowEpoch, paginate } from './helpers'
+import { demoDelay, demoNotFound, nowEpoch, paginate } from './helpers'
 
 const channelTypeSchema = z.enum(['webhook', 'mattermost', 'email', 'slack'])
 const smtpTlsModeSchema = z.enum(['none', 'start_tls', 'tls'])
@@ -81,7 +81,7 @@ function listedChannel({
 
 export const notificationHandlers = [
   demoApi.listNotificationChannels(async ({ request }) => {
-    await delay(150)
+    await demoDelay(150)
     const url = new URL(request.url)
     const query = url.searchParams.get('q')?.toLowerCase()
     const sort = url.searchParams.get('sort') ?? 'name'
@@ -122,7 +122,7 @@ export const notificationHandlers = [
   }),
 
   demoApi.createNotificationChannel(async ({ request }) => {
-    await delay(300)
+    await demoDelay(300)
     const forbidden = requireDemoInstancePermission(
       request,
       'instance_settings:write',
@@ -164,7 +164,7 @@ export const notificationHandlers = [
   }),
 
   demoApi.getNotificationChannel(async ({ params }) => {
-    await delay(150)
+    await demoDelay(150)
     const channel = demoState.notificationChannels.find(
       (c) => c.id === params.id,
     )
@@ -173,7 +173,7 @@ export const notificationHandlers = [
   }),
 
   demoApi.updateNotificationChannel(async ({ params, request }) => {
-    await delay(300)
+    await demoDelay(300)
     const forbidden = requireDemoInstancePermission(
       request,
       'instance_settings:write',
@@ -228,7 +228,7 @@ export const notificationHandlers = [
   }),
 
   demoApi.deleteNotificationChannel(async ({ params, request }) => {
-    await delay(300)
+    await demoDelay(300)
     const forbidden = requireDemoInstancePermission(
       request,
       'instance_settings:write',
@@ -246,7 +246,7 @@ export const notificationHandlers = [
   }),
 
   demoApi.testNotificationChannel(async ({ params, request }) => {
-    await delay(500)
+    await demoDelay(500)
     const forbidden = requireDemoInstancePermission(
       request,
       'instance_settings:write',
@@ -260,7 +260,7 @@ export const notificationHandlers = [
   }),
 
   demoApi.listNotificationDeliveries(async ({ params }) => {
-    await delay(150)
+    await demoDelay(150)
     const channelDeliveries = demoState.notificationDeliveries
       .filter((d) => d.channel_id === params.id)
       .sort((a, b) => b.created_at - a.created_at)

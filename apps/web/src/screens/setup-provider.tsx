@@ -1,6 +1,6 @@
 // First setup, for a team: the identity provider people sign in with.
 import type { SetupSummaryResponse } from '@oore/client/models'
-import { createSignal, Show, untrack } from 'solid-js'
+import { createSignal, Show } from 'solid-js'
 import {
   guideFor,
   provider,
@@ -37,17 +37,16 @@ function ProviderPage(props: {
   saved: SetupSummaryResponse | undefined
 }) {
   // What was stored when the form opened; typing takes over from there.
-  const before = untrack(() => ({
-    issuer: props.saved?.issuer_url ?? '',
-    clientId: props.saved?.client_id ?? '',
-  }))
-  const [chosen, setChosen] = createSignal(
-    before.issuer ? providerOf(before.issuer) : 'google',
-  )
+  const [chosen, setChosen] = createSignal(() => {
+    const before = props.saved?.issuer_url ?? ''
+    return before ? providerOf(before) : 'google'
+  })
   const [issuer, setIssuer] = createSignal(
-    before.issuer || (provider('google')?.issuer ?? ''),
+    () => props.saved?.issuer_url || (provider('google')?.issuer ?? ''),
   )
-  const [clientId, setClientId] = createSignal(before.clientId)
+  const [clientId, setClientId] = createSignal(
+    () => props.saved?.client_id ?? '',
+  )
   const [secret, setSecret] = createSignal('')
   const [dropSecret, setDropSecret] = createSignal(false)
   const stored = () => props.saved?.has_client_secret === true
