@@ -8,31 +8,45 @@ import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import releaseSigningPublicKey from '../../../tools/release-signing-key.pub' with { type: 'text' }
 
-const DEFAULT_LISTEN = process.env.OORE_WEB_LISTEN || '127.0.0.1:4173'
-const DEFAULT_BACKEND_URL =
-  process.env.OORE_WEB_BACKEND_URL || 'http://127.0.0.1:8787'
-const DEFAULT_TRUSTED_PROXY_SECRET =
-  process.env.OORE_TRUSTED_PROXY_SHARED_SECRET ||
-  process.env.OORE_WEB_TRUSTED_PROXY_SHARED_SECRET ||
-  ''
-const DEFAULT_TRUSTED_PROXY_SECRET_FILE =
-  process.env.OORE_TRUSTED_PROXY_SHARED_SECRET_FILE ||
-  process.env.OORE_WEB_TRUSTED_PROXY_SHARED_SECRET_FILE ||
-  ''
-const DEFAULT_TRUSTED_PROXY_USER_EMAIL_HEADER =
-  process.env.OORE_WEB_TRUSTED_PROXY_USER_EMAIL_HEADER ||
-  process.env.OORE_SETUP_USER_EMAIL_HEADER ||
-  'x-oore-user-email'
-const DEFAULT_UPSTREAM_TRUSTED_PROXY_SECRET =
-  process.env.OORE_WEB_UPSTREAM_TRUSTED_PROXY_SHARED_SECRET || ''
-const DEFAULT_UPSTREAM_TRUSTED_PROXY_SECRET_FILE =
-  process.env.OORE_WEB_UPSTREAM_TRUSTED_PROXY_SHARED_SECRET_FILE || ''
-const DEFAULT_UPSTREAM_TRUSTED_PROXY_SECRET_HEADER =
-  process.env.OORE_WEB_UPSTREAM_TRUSTED_PROXY_SECRET_HEADER ||
-  'x-oore-web-trusted-proxy-secret'
-const DEFAULT_DIST_DIR =
-  process.env.OORE_WEB_DIST_DIR ||
-  path.resolve(path.dirname(process.execPath), '..', 'web-dist')
+const env = (...keys) => {
+  const fallback = keys.pop()
+  for (const key of keys) if (process.env[key]) return process.env[key]
+  return fallback
+}
+
+const DEFAULT_LISTEN = env('OORE_WEB_LISTEN', '127.0.0.1:4173')
+const DEFAULT_BACKEND_URL = env('OORE_WEB_BACKEND_URL', 'http://127.0.0.1:8787')
+const DEFAULT_TRUSTED_PROXY_SECRET = env(
+  'OORE_TRUSTED_PROXY_SHARED_SECRET',
+  'OORE_WEB_TRUSTED_PROXY_SHARED_SECRET',
+  '',
+)
+const DEFAULT_TRUSTED_PROXY_SECRET_FILE = env(
+  'OORE_TRUSTED_PROXY_SHARED_SECRET_FILE',
+  'OORE_WEB_TRUSTED_PROXY_SHARED_SECRET_FILE',
+  '',
+)
+const DEFAULT_TRUSTED_PROXY_USER_EMAIL_HEADER = env(
+  'OORE_WEB_TRUSTED_PROXY_USER_EMAIL_HEADER',
+  'OORE_SETUP_USER_EMAIL_HEADER',
+  'x-oore-user-email',
+)
+const DEFAULT_UPSTREAM_TRUSTED_PROXY_SECRET = env(
+  'OORE_WEB_UPSTREAM_TRUSTED_PROXY_SHARED_SECRET',
+  '',
+)
+const DEFAULT_UPSTREAM_TRUSTED_PROXY_SECRET_FILE = env(
+  'OORE_WEB_UPSTREAM_TRUSTED_PROXY_SHARED_SECRET_FILE',
+  '',
+)
+const DEFAULT_UPSTREAM_TRUSTED_PROXY_SECRET_HEADER = env(
+  'OORE_WEB_UPSTREAM_TRUSTED_PROXY_SECRET_HEADER',
+  'x-oore-web-trusted-proxy-secret',
+)
+const DEFAULT_DIST_DIR = env(
+  'OORE_WEB_DIST_DIR',
+  path.resolve(path.dirname(process.execPath), '..', 'web-dist'),
+)
 const DEFAULT_GITHUB_REPO = 'oore-ci/oore.build'
 const LEGACY_GITHUB_REPO = 'devaryakjha/oore.build'
 const DEFAULT_RELEASE_INDEX_BASE_URL = 'https://releases.oore.build'
@@ -43,16 +57,6 @@ const MAX_RELEASE_METADATA_BYTES = 1024 * 1024
 const MAX_RELEASE_SIGNATURE_BYTES = 64 * 1024
 const MAX_RELEASE_ARCHIVE_BYTES = 512 * 1024 * 1024
 const MAX_RELEASE_EXTRACTED_BYTES = 1024 * 1024 * 1024
-
-function parsedString(value) {
-  return Object.prototype.toString.call(value) === '[object String]'
-    ? String(value)
-    : null
-}
-
-function parsedBoolean(value) {
-  return value === true || value === false ? value : null
-}
 const MAX_RELEASE_ARCHIVE_ENTRIES = 50_000
 const MAX_RELEASE_ARCHIVE_LIST_BYTES = 16 * 1024 * 1024
 const RELEASE_ARCHIVE_COMMAND_TIMEOUT_MS = 120_000
@@ -73,7 +77,11 @@ const CLIENT_CONTROLLED_IDENTITY_HEADERS = [
   'remote-user',
 ]
 
-function printHelp() {
+const parsedString = (v) =>
+  Object.prototype.toString.call(v) === '[object String]' ? String(v) : null
+const parsedBoolean = (v) => (v === true || v === false ? v : null)
+
+const printHelp = () =>
   console.log(`oore-web - local self-hosted Oore frontend launcher
 
 Usage:
@@ -101,9 +109,8 @@ Options:
                   Header carrying the upstream proof (default: ${DEFAULT_UPSTREAM_TRUSTED_PROXY_SECRET_HEADER})
   --help          Show this help text
 `)
-}
 
-function printStatusHelp() {
+const printStatusHelp = () =>
   console.log(`oore-web status - check frontend and backend readiness
 
 Usage:
@@ -114,39 +121,8 @@ Options:
   --json   Print machine-readable output
   --help   Show this help text
 `)
-}
 
-function readSecretFile(rawPath, label) {
-  const filePath = rawPath.trim()
-  if (!filePath) return ''
-  const value = fs.readFileSync(filePath, 'utf8').trim()
-  if (!value) throw new Error(`${label} file is empty: ${filePath}`)
-  return value
-}
-
-function resolveSecret(value, filePath, label) {
-  const inline = value.trim()
-  if (inline) return inline
-  return readSecretFile(filePath, label)
-}
-
-function normalizeHeaderName(raw, label) {
-  const value = raw.trim().toLowerCase()
-  const valid =
-    value.length > 0 &&
-    value.length <= 128 &&
-    /^[!#$%&'*+\-.^_`|~0-9a-z]+$/.test(value)
-  if (!valid) throw new Error(`${label} is not a valid HTTP header name`)
-  return value
-}
-
-function timingSafeStringEqual(a, b) {
-  const left = Buffer.from(a)
-  const right = Buffer.from(b)
-  return left.length === right.length && crypto.timingSafeEqual(left, right)
-}
-
-function printUpdateHelp() {
+const printUpdateHelp = () =>
   console.log(`oore-web update - update the frontend launcher and web assets
 
 Usage:
@@ -161,27 +137,47 @@ Options:
   --force           Reinstall the latest release even if already current.
   --help            Show this help text
 `)
+
+function resolveSecret(value, filePath, label) {
+  if (value.trim()) return value.trim()
+  const p = filePath.trim()
+  if (!p) return ''
+  const content = fs.readFileSync(p, 'utf8').trim()
+  if (!content) throw new Error(`${label} file is empty: ${p}`)
+  return content
 }
 
-function normalizeHostname(raw) {
-  const hostname = raw.toLowerCase()
-  return hostname.startsWith('[') && hostname.endsWith(']')
-    ? hostname.slice(1, -1)
-    : hostname
+function normalizeHeaderName(raw, label) {
+  const value = raw.trim().toLowerCase()
+  if (
+    !value ||
+    value.length > 128 ||
+    !/^[!#$%&'*+\-.^_`|~0-9a-z]+$/.test(value)
+  ) {
+    throw new Error(`${label} is not a valid HTTP header name`)
+  }
+  return value
 }
 
-function isLiteralLoopback(raw) {
-  const hostname = normalizeHostname(raw)
-  return (
-    (net.isIP(hostname) === 4 && hostname.startsWith('127.')) ||
-    hostname === '::1'
-  )
+function timingSafeStringEqual(a, b) {
+  const left = Buffer.from(a)
+  const right = Buffer.from(b)
+  return left.length === right.length && crypto.timingSafeEqual(left, right)
+}
+
+const normalizeHostname = (raw) => {
+  const h = raw.toLowerCase()
+  return h.startsWith('[') && h.endsWith(']') ? h.slice(1, -1) : h
+}
+
+const isLiteralLoopback = (raw) => {
+  const h = normalizeHostname(raw)
+  return (net.isIP(h) === 4 && h.startsWith('127.')) || h === '::1'
 }
 
 function parseListenAddress(raw) {
   const value = raw.trim()
   if (!value) throw new Error('listen value cannot be empty')
-
   const scheme = value.match(/^([a-z][a-z0-9+.-]*):\/\//i)?.[1]?.toLowerCase()
   if (scheme === 'https') {
     throw new Error(
@@ -191,28 +187,26 @@ function parseListenAddress(raw) {
   if (scheme && scheme !== 'http') {
     throw new Error('--listen URL must use http')
   }
-
+  let hostname
+  let port
+  let portErr
   if (scheme === 'http') {
     const parsed = new URL(value)
-    const hostname = normalizeHostname(parsed.hostname || '127.0.0.1')
-    const port = Number(parsed.port || 80)
-    if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-      throw new Error(`invalid listen port: ${parsed.port}`)
+    hostname = normalizeHostname(parsed.hostname || '127.0.0.1')
+    port = Number(parsed.port || 80)
+    portErr = parsed.port
+  } else {
+    const idx = value.lastIndexOf(':')
+    if (idx <= 0 || idx === value.length - 1) {
+      throw new Error(`listen must be <host:port>, got: ${value}`)
     }
-    return { hostname, port }
+    hostname = normalizeHostname(value.slice(0, idx))
+    port = Number(value.slice(idx + 1))
+    portErr = value
   }
-
-  const lastColon = value.lastIndexOf(':')
-  if (lastColon <= 0 || lastColon === value.length - 1) {
-    throw new Error(`listen must be <host:port>, got: ${value}`)
-  }
-
-  const hostname = normalizeHostname(value.slice(0, lastColon))
-  const port = Number(value.slice(lastColon + 1))
   if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-    throw new Error(`invalid listen port: ${value}`)
+    throw new Error(`invalid listen port: ${portErr}`)
   }
-
   return { hostname, port }
 }
 
@@ -231,10 +225,13 @@ export function parseBackendUrl(raw, protectedTransport = false) {
   if (!['http:', 'https:'].includes(url.protocol)) {
     throw new Error('--backend-url must use http or https')
   }
-
-  const hostname = normalizeHostname(url.hostname)
-  const loopback = hostname === 'localhost' || isLiteralLoopback(hostname)
-  if (url.protocol === 'http:' && !loopback && !protectedTransport) {
+  const host = normalizeHostname(url.hostname)
+  if (
+    url.protocol === 'http:' &&
+    host !== 'localhost' &&
+    !isLiteralLoopback(host) &&
+    !protectedTransport
+  ) {
     throw new Error(
       'non-loopback HTTP backend requires https or --backend-transport-protected after an encrypted transport is configured',
     )
@@ -244,15 +241,13 @@ export function parseBackendUrl(raw, protectedTransport = false) {
 
 function defaultStatusUrl() {
   const { hostname, port } = parseListenAddress(DEFAULT_LISTEN)
-  const host = hostname.includes(':') ? `[${hostname}]` : hostname
-  return `http://${host}:${port}`
+  return `http://${hostname.includes(':') ? `[${hostname}]` : hostname}:${port}`
 }
 
 function parseFlags(argv, config, spec) {
   const values = new Map(Object.entries(spec.values ?? {}))
   const booleans = new Map(Object.entries(spec.booleans ?? {}))
   const reject = new Set(spec.reject ?? [])
-
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === '--help' || arg === '-h') {
@@ -264,22 +259,19 @@ function parseFlags(argv, config, spec) {
         `${arg} is disabled because process arguments are observable; use ${arg}-file`,
       )
     }
-    const valueKey = values.get(arg)
-    if (valueKey !== undefined) {
-      const value = argv[i + 1]
-      if (!value) throw new Error(`${arg} requires a value`)
-      config[valueKey] = value
-      i += 1
+    const vk = values.get(arg)
+    if (vk !== undefined) {
+      if (!argv[i + 1]) throw new Error(`${arg} requires a value`)
+      config[vk] = argv[++i]
       continue
     }
-    const boolKey = booleans.get(arg)
-    if (boolKey !== undefined) {
-      config[boolKey] = true
+    const bk = booleans.get(arg)
+    if (bk !== undefined) {
+      config[bk] = true
       continue
     }
     throw new Error(`${spec.unknownPrefix}: ${arg}`)
   }
-
   return config
 }
 
@@ -294,7 +286,6 @@ function parseStatusArgs(argv) {
       unknownPrefix: 'unknown status argument',
     },
   )
-
   const url = new URL(config.url)
   if (!['http:', 'https:'].includes(url.protocol)) {
     throw new Error('--url must use http or https')
@@ -345,7 +336,6 @@ export function parseServeArgs(argv) {
       unknownPrefix: 'unknown argument',
     },
   )
-
   config.trustedProxySecret = resolveSecret(
     config.trustedProxySecret,
     config.trustedProxySecretFile,
@@ -364,7 +354,6 @@ export function parseServeArgs(argv) {
     config.upstreamTrustedProxySecretHeader,
     'upstream trusted proxy secret header',
   )
-
   return config
 }
 
@@ -398,15 +387,12 @@ export function candidateValidationArgs(config, distDir) {
     '--upstream-trusted-proxy-secret-header',
     config.upstreamTrustedProxySecretHeader,
   ]
-  if (config.browserTransportProtected) {
+  if (config.browserTransportProtected)
     args.push('--browser-transport-protected')
-  }
-  if (config.backendTransportProtected) {
+  if (config.backendTransportProtected)
     args.push('--backend-transport-protected')
-  }
-  if (config.trustedProxySecretFile) {
+  if (config.trustedProxySecretFile)
     args.push('--trusted-proxy-secret-file', config.trustedProxySecretFile)
-  }
   if (config.upstreamTrustedProxySecretFile) {
     args.push(
       '--upstream-trusted-proxy-secret-file',
@@ -428,10 +414,7 @@ export function parseUpdateArgs(argv) {
     },
     {
       help: printUpdateHelp,
-      values: {
-        '--channel': 'channel',
-        '--repo': 'repo',
-      },
+      values: { '--channel': 'channel', '--repo': 'repo' },
       booleans: {
         '--switch-channel': 'switchChannel',
         '--check': 'check',
@@ -440,7 +423,6 @@ export function parseUpdateArgs(argv) {
       unknownPrefix: 'unknown update argument',
     },
   )
-
   if (config.switchChannel && !config.channel) {
     throw new Error('--switch-channel requires --channel')
   }

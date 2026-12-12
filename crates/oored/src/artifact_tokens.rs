@@ -3,6 +3,9 @@
 //! Each token grants access to download a single artifact, with optional
 //! single-use and time-limited expiry. Tokens are DB-backed (survive restarts).
 
+use crate::util::ApiFailure;
+use crate::util::log_internal_err;
+use crate::util::{bad_request, forbidden, not_found, unauthorized};
 use std::sync::Arc;
 
 use axum::Json;
@@ -10,7 +13,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use oore_contract::{
-    ApiError, ArtifactDownloadTokenSummary, CreateScopedDownloadTokenRequest,
+    ArtifactDownloadTokenSummary, CreateScopedDownloadTokenRequest,
     CreateScopedDownloadTokenResponse, ListArtifactDownloadTokensResponse,
     RevokeArtifactDownloadTokenResponse,
 };
@@ -24,7 +27,7 @@ use crate::project_rbac::{
     ProjectPermission, require_project_permission, resolve_effective_project_role,
 };
 use crate::token::{generate_token, hash_token};
-use crate::util::{api_err, log_api_err, map_store_error, now_unix};
+use crate::util::{api_err, map_store_error, now_unix};
 
 use crate::util::ApiResult;
 
@@ -40,7 +43,7 @@ async fn require_project_artifact_write(
     pool: &SqlitePool,
     auth: &AuthUser,
     project_id: &str,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+) -> Result<(), ApiFailure> {
     let effective = resolve_effective_project_role(
         pool,
         &auth.0.user_id,
@@ -55,7 +58,7 @@ async fn require_project_artifact_write(
 async fn load_artifact_access(
     pool: &SqlitePool,
     artifact_id: &str,
-) -> Result<(Option<i64>, String), (StatusCode, Json<ApiError>)> {
+) -> Result<(Option<i64>, String), ApiFailure> {
     let row = sqlx::query(
         "SELECT a.expires_at, b.project_id \
          FROM artifacts a \
@@ -66,7 +69,7 @@ async fn load_artifact_access(
     .fetch_optional(pool)
     .await
     .map_err(map_store_error("Failed to fetch artifact"))?
-    .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Artifact not found"))?;
+    .ok_or_else(|| not_found("not_found", "Artifact not found"))?;
 
     Ok((row.get("expires_at"), row.get("project_id")))
 }
@@ -206,15 +209,13 @@ pub async fn create_scoped_token_handler(
 ) -> ApiResult<CreateScopedDownloadTokenResponse> {
     let ttl = req.ttl_secs.unwrap_or(DEFAULT_TTL_SECS);
     if ttl < 60 {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "validation_error",
             "TTL must be at least 60 seconds",
         ));
     }
     if ttl > MAX_TTL_SECS {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "validation_error",
             "TTL must not exceed 604800 seconds (7 days)",
         ));
@@ -237,8 +238,7 @@ pub async fn create_scoped_token_handler(
     let (id, token, prefix, expires_at) =
         create_download_token(&pool, &artifact_id, &auth.0.user_id, ttl, req.single_use)
             .await
-            .map_err(log_api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
+            .map_err(log_internal_err(
                 "db_error",
                 "Failed to create download token",
             ))?;
@@ -308,8 +308,7 @@ pub async fn list_scoped_tokens_handler(
     .bind(&artifact_id)
     .fetch_all(&pool)
     .await
-    .map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    .map_err(log_internal_err(
         "db_error",
         "Failed to list download tokens",
     ))?;
@@ -362,19 +361,12 @@ pub async fn revoke_scoped_token_handler(
     .bind(&token_id)
     .fetch_optional(&pool)
     .await
-    .map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    .map_err(log_internal_err(
         "db_error",
         "Failed to query download token",
     ))?;
 
-    let row = row.ok_or_else(|| {
-        api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Download token not found",
-        )
-    })?;
+    let row = row.ok_or_else(|| not_found("not_found", "Download token not found"))?;
 
     let project_id: String = row.get("project_id");
     require_project_artifact_write(&pool, &auth, &project_id).await?;
@@ -388,8 +380,7 @@ pub async fn revoke_scoped_token_handler(
     let created_by: String = row.get("created_by");
     let is_admin = auth.0.role == "owner" || auth.0.role == "admin";
     if !is_admin && created_by != auth.0.user_id {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "permission_denied",
             "You can only revoke your own download tokens",
         ));
@@ -401,8 +392,7 @@ pub async fn revoke_scoped_token_handler(
         .bind(&token_id)
         .execute(&pool)
         .await
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        .map_err(log_internal_err(
             "db_error",
             "Failed to revoke download token",
         ))?;
@@ -431,19 +421,17 @@ pub async fn revoke_scoped_token_handler(
 pub async fn download_via_scoped_token(
     State(state): State<Arc<AppState>>,
     Path(token): Path<String>,
-) -> Result<Response, (StatusCode, Json<ApiError>)> {
+) -> Result<Response, ApiFailure> {
     let pool = state.db.clone();
 
     let validated = validate_download_token(&pool, &token)
         .await
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        .map_err(log_internal_err(
             "db_error",
             "Failed to validate download token",
         ))?
         .ok_or_else(|| {
-            api_err(
-                StatusCode::UNAUTHORIZED,
+            unauthorized(
                 "invalid_token",
                 "Download token is invalid, expired, or already used",
             )
@@ -471,8 +459,7 @@ pub async fn download_via_scoped_token(
 
     // Atomically claim single-use tokens — reject if another request already consumed it
     if validated.single_use && !claim_single_use_token(&pool, &validated.token_hash).await {
-        return Err(api_err(
-            StatusCode::UNAUTHORIZED,
+        return Err(unauthorized(
             "invalid_token",
             "Download token is invalid, expired, or already used",
         ));
@@ -489,8 +476,7 @@ pub async fn download_via_scoped_token(
     let warpgate_ticket = if validated.artifact_type == "ipa" {
         crate::instance_settings::load_warpgate_install_ticket(&pool, &state.encryption_key)
             .await
-            .map_err(log_api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
+            .map_err(log_internal_err(
                 "warpgate_ticket_error",
                 "Failed to load Warpgate install configuration",
             ))?
@@ -513,8 +499,7 @@ pub async fn download_via_scoped_token(
                 .map(|ticket| ("warpgate-ticket", ticket)),
         )
         .await
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        .map_err(log_internal_err(
             "storage_error",
             "Failed to generate download URL",
         ))?;

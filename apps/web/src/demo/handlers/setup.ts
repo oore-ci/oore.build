@@ -1,10 +1,10 @@
 import { demoApi } from './api'
-import { HttpResponse, http } from 'msw'
+import { http } from 'msw'
 import * as z from 'zod'
 import { DEMO_INSTANCE_ID, DEMO_USER_EMAIL } from '../seed'
 import { READ_ONLY_REASON } from '../demo-mode'
 import { demoState } from '../state'
-import { demoDelay, demoError, nowEpoch } from './helpers'
+import { demoDelay, demoError, json, nowEpoch, parseBody } from './helpers'
 
 const demoRelease = {
   phase: 'idle',
@@ -20,7 +20,7 @@ const demoRelease = {
   changelog_url: 'https://github.com/oore-ci/oore.build/releases',
 }
 
-function demoReleaseEntry(alpha: number, daysAgo: number, notes: string) {
+const demoReleaseEntry = (alpha: number, daysAgo: number, notes: string) => {
   const version = `0.1.0-alpha.${alpha}`
   return {
     version,
@@ -32,8 +32,6 @@ function demoReleaseEntry(alpha: number, daysAgo: number, notes: string) {
   }
 }
 
-// The degraded scenario is three releases behind, so the update dialog shows
-// a changelog that spans more than the latest release.
 function demoReleaseStatus() {
   if (demoState.scenario !== 'degraded') return demoRelease
   const releases = [
@@ -53,31 +51,33 @@ function demoReleaseStatus() {
       '- feat(daemon,web): test Google Play credentials from the Publishing tab (#770)\n- fix(web): keep build logs in a fixed panel (#777)',
     ),
   ]
+  const top = releases[0]
   return {
     ...demoRelease,
-    latest_version: releases[0].version,
+    latest_version: top.version,
     update_available: true,
-    release_name: releases[0].release_name,
-    release_notes: releases[0].release_notes,
-    release_url: releases[0].release_url,
-    changelog_url: `https://github.com/oore-ci/oore.build/compare/v${demoRelease.version}...${releases[0].tag}`,
+    release_name: top.release_name,
+    release_notes: top.release_notes,
+    release_url: top.release_url,
+    changelog_url: `https://github.com/oore-ci/oore.build/compare/v${demoRelease.version}...${top.tag}`,
     releases,
   }
 }
 
+const SESSION_EXP = 4102444800
+const readOnly = () => demoError(READ_ONLY_REASON, 'demo_read_only', 403)
+const healthBase = {
+  ok: true,
+  package_version: demoRelease.version,
+  version: demoRelease.version,
+  channel: demoRelease.channel,
+  github_repo: demoRelease.github_repo,
+}
+
 export const setupHandlers = [
-  demoApi.healthz(() =>
-    HttpResponse.json({
-      ok: true,
-      status: 'ok',
-      package_version: demoRelease.version,
-      version: demoRelease.version,
-      channel: demoRelease.channel,
-      github_repo: demoRelease.github_repo,
-    }),
-  ),
+  demoApi.healthz(() => json({ ...healthBase, status: 'ok' })),
   demoApi.readyz(() =>
-    HttpResponse.json({
+    json({
       database: true,
       encryption: true,
       migrations: true,
@@ -86,21 +86,11 @@ export const setupHandlers = [
       version: demoRelease.version,
     }),
   ),
-  http.get('/__oore_web_healthz', () =>
-    HttpResponse.json({
-      ok: true,
-      package_version: demoRelease.version,
-      version: demoRelease.version,
-      channel: demoRelease.channel,
-      github_repo: demoRelease.github_repo,
-    }),
-  ),
-  http.get('/__oore_web_update', () => HttpResponse.json(demoReleaseStatus())),
-  http.post('/__oore_web_update', () =>
-    demoError(READ_ONLY_REASON, 'demo_read_only', 403),
-  ),
+  http.get('/__oore_web_healthz', () => json(healthBase)),
+  http.get('/__oore_web_update', () => json(demoReleaseStatus())),
+  http.post('/__oore_web_update', readOnly),
   demoApi.getRuntimeUpdateStatus(() =>
-    HttpResponse.json(
+    json(
       demoState.scenario === 'degraded'
         ? {
             phase: 'failed',
@@ -110,11 +100,9 @@ export const setupHandlers = [
         : { phase: 'idle', managed_service: true },
     ),
   ),
-  demoApi.startRuntimeUpdate(() =>
-    demoError(READ_ONLY_REASON, 'demo_read_only', 403),
-  ),
+  demoApi.startRuntimeUpdate(readOnly),
   demoApi.getRuntimeUpdatePreflight(() =>
-    HttpResponse.json({
+    json({
       ready: true,
       checked_at: nowEpoch(),
       checks: [
@@ -129,21 +117,15 @@ export const setupHandlers = [
   ),
   demoApi.getSetupStatus(async () => {
     await demoDelay(100)
-    return HttpResponse.json(demoState.setupStatus)
+    return json(demoState.setupStatus)
   }),
-
-  // Setup flow endpoints — return plausible responses in case someone navigates there
   demoApi.verifyBootstrapToken(async () => {
     await demoDelay(200)
-    return HttpResponse.json({
-      session_token: 'demo-setup-token',
-      expires_at: 4102444800,
-    })
+    return json({ session_token: 'demo-setup-token', expires_at: SESSION_EXP })
   }),
-
   demoApi.getSetupSummary(async () => {
     await demoDelay(150)
-    return HttpResponse.json({
+    return json({
       instance_id: DEMO_INSTANCE_ID,
       state: demoState.setupStatus.state,
       issuer_url: demoState.oidc.issuer || null,
@@ -152,100 +134,92 @@ export const setupHandlers = [
       owner_email: demoState.setupOwnerEmail,
     })
   }),
-
   demoApi.setupPreferences(async ({ request }) => {
     await demoDelay(200)
-    const body = z
-      .object({
+    const body = await parseBody(
+      request,
+      z.object({
         runtime_mode: z.enum(['local', 'remote']).optional(),
         remote_auth_mode: z.enum(['oidc', 'trusted_proxy']).optional(),
-      })
-      .parse(await request.json())
+      }),
+    )
     demoState.setupStatus.runtime_mode = body.runtime_mode ?? 'local'
     demoState.setupStatus.remote_auth_mode = body.remote_auth_mode ?? 'oidc'
-    return HttpResponse.json({
+    return json({
       runtime_mode: demoState.setupStatus.runtime_mode,
       remote_auth_mode: demoState.setupStatus.remote_auth_mode,
-      session_expires_at: 4102444800,
+      session_expires_at: SESSION_EXP,
     })
   }),
-
   demoApi.configureOidc(async ({ request }) => {
     await demoDelay(200)
-    const body = z
-      .object({
+    const body = await parseBody(
+      request,
+      z.object({
         issuer_url: z.string(),
         client_id: z.string(),
         client_secret: z.string().optional(),
         clear_client_secret: z.boolean().optional(),
-      })
-      .parse(await request.json())
+      }),
+    )
     demoState.setupStatus.state = 'idp_configured'
     demoState.oidc.configured = true
     demoState.oidc.issuer = body.issuer_url
     demoState.oidc.clientId = body.client_id
     if (body.client_secret) demoState.oidc.hasClientSecret = true
     else if (body.clear_client_secret) demoState.oidc.hasClientSecret = false
-    return HttpResponse.json({
+    return json({
       state: 'idp_configured',
       discovered_issuer: body.issuer_url,
-      session_expires_at: 4102444800,
+      session_expires_at: SESSION_EXP,
     })
   }),
-
   demoApi.setupOidcStart(async () => {
     await demoDelay(200)
-    return HttpResponse.json({
-      authorization_url: '#demo-setup-oidc',
-      state: 'demo-state',
-    })
+    return json({ authorization_url: '#demo-setup-oidc', state: 'demo-state' })
   }),
-
   demoApi.setupOidcVerify(async () => {
     await demoDelay(200)
     demoState.setupStatus.state = 'owner_created'
     demoState.setupOwnerEmail = 'alex@oore.build'
-    return HttpResponse.json({
+    return json({
       state: 'owner_created',
       owner_email: 'alex@oore.build',
       oidc_subject: 'demo-oidc-subject-001',
-      session_expires_at: 4102444800,
+      session_expires_at: SESSION_EXP,
     })
   }),
-
   demoApi.setupOwnerClaimTrustedProxy(async () => {
     await demoDelay(200)
     demoState.setupStatus.state = 'owner_created'
     demoState.setupOwnerEmail = DEMO_USER_EMAIL
-    return HttpResponse.json({
+    return json({
       state: 'owner_created',
       owner_email: DEMO_USER_EMAIL,
-      session_expires_at: 4102444800,
+      session_expires_at: SESSION_EXP,
     })
   }),
-
   demoApi.setupLocalOwnerCreate(async ({ request }) => {
     await demoDelay(200)
-    const body = z
-      .object({ email: z.string().optional() })
-      .parse(await request.json())
+    const body = await parseBody(
+      request,
+      z.object({ email: z.string().optional() }),
+    )
     demoState.setupStatus.state = 'owner_created'
     demoState.setupOwnerEmail = body.email ?? 'owner@local'
-    return HttpResponse.json({
+    return json({
       state: 'owner_created',
       owner_email: demoState.setupOwnerEmail,
-      session_expires_at: 4102444800,
+      session_expires_at: SESSION_EXP,
     })
   }),
-
   demoApi.completeSetup(async () => {
     await demoDelay(200)
-    demoState.setupStatus.state = 'ready'
-    demoState.setupStatus.setup_mode = false
-    demoState.setupStatus.is_configured = true
-    return HttpResponse.json({
+    Object.assign(demoState.setupStatus, {
       state: 'ready',
-      instance_id: DEMO_INSTANCE_ID,
+      setup_mode: false,
+      is_configured: true,
     })
+    return json({ state: 'ready', instance_id: DEMO_INSTANCE_ID })
   }),
 ]

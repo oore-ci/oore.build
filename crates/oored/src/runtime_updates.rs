@@ -1,3 +1,6 @@
+use crate::util::ApiFailure;
+use crate::util::ApiResult;
+use crate::util::{conflict, internal_err};
 use std::fs;
 use std::io::Write;
 use std::net::SocketAddr;
@@ -12,14 +15,13 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use oore_contract::runtime_update_preflight as preflight;
 use oore_contract::{
-    ApiError, DeferredRuntimeUpdateRequest, RuntimeUpdateCheck, RuntimeUpdateCheckStatus,
-    RuntimeUpdatePhase, RuntimeUpdatePreflight, RuntimeUpdateStatus,
+    DeferredRuntimeUpdateRequest, RuntimeUpdateCheck, RuntimeUpdateCheckStatus, RuntimeUpdatePhase,
+    RuntimeUpdatePreflight, RuntimeUpdateStatus,
 };
 use tokio::sync::{Mutex, RwLock};
 
 use crate::AppState;
 use crate::extractors::AuthUser;
-use crate::util::api_err;
 
 const UPDATE_SERVICE: &str = "system/build.oore.oore-updater";
 const UPDATE_STATUS_FILE: &str = ".runtime-update-status.json";
@@ -373,7 +375,7 @@ fn start_update_supervisor(
 pub async fn get_status(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
-) -> Result<Json<RuntimeUpdateStatus>, (StatusCode, Json<ApiError>)> {
+) -> ApiResult<RuntimeUpdateStatus> {
     auth.require_owner()?;
     // Reconciling may run `launchctl print`, so keep it off the async runtime.
     if let Ok(install_root) = install_root_from_current_exe()
@@ -410,9 +412,7 @@ pub async fn get_status(
     Ok(Json(status.clone()))
 }
 
-pub async fn get_preflight(
-    auth: AuthUser,
-) -> Result<Json<RuntimeUpdatePreflight>, (StatusCode, Json<ApiError>)> {
+pub async fn get_preflight(auth: AuthUser) -> ApiResult<RuntimeUpdatePreflight> {
     auth.require_owner()?;
     Ok(Json(update_preflight(false).await))
 }
@@ -420,20 +420,14 @@ pub async fn get_preflight(
 pub async fn start_update(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
-) -> Result<(StatusCode, Json<RuntimeUpdateStatus>), (StatusCode, Json<ApiError>)> {
+) -> Result<(StatusCode, Json<RuntimeUpdateStatus>), ApiFailure> {
     auth.require_owner()?;
 
-    let install_root = install_root_from_current_exe().map_err(|error| {
-        api_err(
-            StatusCode::CONFLICT,
-            "runtime_update_unavailable",
-            error.to_string(),
-        )
-    })?;
+    let install_root = install_root_from_current_exe()
+        .map_err(|error| conflict("runtime_update_unavailable", error.to_string()))?;
     let oore = install_root.join("bin/oore");
     if !oore.is_file() {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "runtime_update_unavailable",
             "The installed oore updater was not found beside oored",
         ));
@@ -443,41 +437,24 @@ pub async fn start_update(
         let store = state.store.lock().await;
         store.path().to_path_buf()
     };
-    let key = crate::crypto::resolve_key_path().map_err(|error| {
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "runtime_update_unavailable",
-            error.to_string(),
-        )
-    })?;
-    let daemon_url = loopback_daemon_url().map_err(|error| {
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "runtime_update_unavailable",
-            error.to_string(),
-        )
-    })?;
-    reconcile_abandoned_update(&install_root, update_supervisor_running).map_err(|error| {
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "runtime_update_status_failed",
-            format!("{error:#}"),
-        )
-    })?;
+    let key = crate::crypto::resolve_key_path()
+        .map_err(|error| internal_err("runtime_update_unavailable", error.to_string()))?;
+    let daemon_url = loopback_daemon_url()
+        .map_err(|error| internal_err("runtime_update_unavailable", error.to_string()))?;
+    reconcile_abandoned_update(&install_root, update_supervisor_running)
+        .map_err(|error| internal_err("runtime_update_status_failed", format!("{error:#}")))?;
     let request_path = install_root
         .join(UPDATE_REQUEST_DIR)
         .join(UPDATE_REQUEST_FILE);
     if request_path.exists() {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "runtime_update_in_progress",
             "A backend update request is already queued",
         ));
     }
     fs::create_dir_all(request_path.parent().expect("request path has a parent")).map_err(
         |error| {
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
+            internal_err(
                 "runtime_update_unavailable",
                 format!("Failed to prepare the update queue: {error}"),
             )
@@ -494,19 +471,14 @@ pub async fn start_update(
 
     {
         let mut status = state.runtime_update.write().await;
-        if let Some(persisted) = read_persisted_status(&status_path).map_err(|error| {
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "runtime_update_status_failed",
-                error.to_string(),
-            )
-        })? {
+        if let Some(persisted) = read_persisted_status(&status_path)
+            .map_err(|error| internal_err("runtime_update_status_failed", error.to_string()))?
+        {
             *status = persisted;
         }
         if !preflight.ready {
             status.managed_service = false;
-            return Err(api_err(
-                StatusCode::CONFLICT,
+            return Err(conflict(
                 "runtime_update_unmanaged",
                 unavailable_message(&preflight),
             ));
@@ -515,8 +487,7 @@ pub async fn start_update(
             status.phase,
             RuntimeUpdatePhase::Updating | RuntimeUpdatePhase::Restarting
         ) {
-            return Err(api_err(
-                StatusCode::CONFLICT,
+            return Err(conflict(
                 "runtime_update_in_progress",
                 "A backend update is already in progress",
             ));
@@ -526,13 +497,8 @@ pub async fn start_update(
             error: None,
             managed_service: true,
         };
-        write_persisted_status(&status_path, &next).map_err(|error| {
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "runtime_update_status_failed",
-                error.to_string(),
-            )
-        })?;
+        write_persisted_status(&status_path, &next)
+            .map_err(|error| internal_err("runtime_update_status_failed", error.to_string()))?;
         *status = next;
     }
 
@@ -565,11 +531,7 @@ pub async fn start_update(
         status.phase = RuntimeUpdatePhase::Failed;
         status.error = Some(diagnostic.clone());
         let _ = write_persisted_status(&status_path, &status);
-        return Err(api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "runtime_update_start_failed",
-            diagnostic,
-        ));
+        return Err(internal_err("runtime_update_start_failed", diagnostic));
     }
 
     Ok((

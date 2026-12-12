@@ -4,13 +4,6 @@ import type { AuditLogEntry } from '@oore/client/models'
 import * as v from 'valibot'
 import { fileSize as formatFileSize } from './files'
 
-/** `timed_out` as "Timed out", for values with no wording of their own. */
-function formatEnumLabel(value: string): string {
-  const words = value.trim().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ')
-  if (!words) return ''
-  return words.charAt(0).toUpperCase() + words.slice(1).toLowerCase()
-}
-
 /** One piece of an audit sentence. `strong` marks a name. */
 export interface AuditPart {
   strong?: boolean
@@ -18,17 +11,12 @@ export interface AuditPart {
 }
 
 export interface AuditDescription {
-  /** Who did it: a person, `Oore` for the server, `Someone` when unknown. */
   actor: string
-  /** One short line of the facts that matter most, when there are any. */
   meta: string | null
-  /** Set when the entry records something blocked or failed. */
   problem: 'Blocked' | 'Failed' | null
-  /** The words after the actor: "created an install link for …". */
   say: Array<AuditPart>
 }
 
-/** One value from an entry's details, once parsed. */
 export type AuditValue =
   | { kind: 'text'; text: string }
   | { kind: 'number'; number: number }
@@ -40,7 +28,6 @@ type Details = ReadonlyMap<string, AuditValue>
 
 export interface ParsedAuditDetails {
   fields: Details
-  /** Details that are plain words rather than fields. */
   note: string | null
 }
 
@@ -67,13 +54,12 @@ const valueSchema = v.union([
   v.null(),
   v.pipe(
     v.unknown(),
-    v.transform((value): AuditValue => ({
+    v.transform((val): AuditValue => ({
       kind: 'other',
-      json: JSON.stringify(value),
+      json: JSON.stringify(val),
     })),
   ),
 ])
-
 const detailsSchema = v.record(v.string(), valueSchema)
 
 const ROLES = new Map([
@@ -84,93 +70,81 @@ const ROLES = new Map([
   ['maintainer', 'Maintainer'],
   ['viewer', 'Viewer'],
 ])
-
-const PROPER_WORDS = new Map([
-  ['api', 'API'],
-  ['github', 'GitHub'],
-  ['gitlab', 'GitLab'],
-  ['ios', 'iOS'],
-  ['oidc', 'OIDC'],
-  ['qa', 'QA'],
-  ['smtp', 'SMTP'],
-  ['url', 'URL'],
-  ['ip', 'IP'],
-  ['id', 'ID'],
-])
-
+const PROPER = new Map(
+  'API GitHub GitLab iOS OIDC QA SMTP URL IP ID'
+    .split(' ')
+    .map((w) => [w.toLowerCase(), w]),
+)
 const STORES = new Map([
   ['app_store', 'the App Store'],
   ['google_play', 'Google Play'],
 ])
 
-function label(value: string) {
-  return formatEnumLabel(value.replace(/[.-]+/g, '_'))
+const label = (value: string) => {
+  const words = value
+    .trim()
+    .replace(/[._-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+  if (!words) return ''
+  return (words[0].toUpperCase() + words.slice(1).toLowerCase())
     .split(' ')
-    .map((word) => PROPER_WORDS.get(word.toLowerCase()) ?? word)
+    .map((w) => PROPER.get(w.toLowerCase()) ?? w)
     .join(' ')
 }
 
-/** A field as words: text as written, a number as digits. */
-function text(d: Details, key: string): string | undefined {
-  const value = d.get(key)
-  if (value?.kind === 'text') return value.text.trim() || undefined
-  if (value?.kind === 'number') return String(value.number)
-  return undefined
+const text = (d: Details, k: string): string | undefined => {
+  const val = d.get(k)
+  if (val?.kind === 'text') return val.text.trim() || undefined
+  return val?.kind === 'number' ? String(val.number) : undefined
 }
-
-/** A field as an amount: a number, or how many items a list holds. */
-function count(d: Details, key: string): number | undefined {
-  const value = d.get(key)
-  if (value?.kind === 'number') return value.number
-  if (value?.kind === 'list') return value.items.length
-  return undefined
+const count = (d: Details, k: string): number | undefined => {
+  const val = d.get(k)
+  return val?.kind === 'number'
+    ? val.number
+    : val?.kind === 'list'
+      ? val.items.length
+      : undefined
 }
-
-function flag(d: Details, key: string): boolean | undefined {
-  const value = d.get(key)
-  return value?.kind === 'flag' ? value.on : undefined
+const flag = (d: Details, k: string) => {
+  const val = d.get(k)
+  return val?.kind === 'flag' ? val.on : undefined
 }
-
-function items(d: Details, key: string): Array<string> | undefined {
-  const value = d.get(key)
-  return value?.kind === 'list' ? value.items : undefined
+const items = (d: Details, k: string) => {
+  const val = d.get(k)
+  return val?.kind === 'list' ? val.items : undefined
 }
-
-function plural(amount: number, noun: string) {
-  if (amount === 1) return `1 ${noun}`
-  return `${amount} ${noun === 'person' ? 'people' : `${noun}s`}`
+const plural = (n: number, noun: string) =>
+  n === 1 ? `1 ${noun}` : `${n} ${noun === 'person' ? 'people' : `${noun}s`}`
+const role = (d: Details, k: string) => {
+  const val = text(d, k)
+  return val ? (ROLES.get(val) ?? label(val)) : undefined
 }
-
-function shortDate(epochSecs: number) {
-  return new Date(epochSecs * 1000).toLocaleDateString(undefined, {
-    day: 'numeric',
-    month: 'short',
-  })
+const labelled = (d: Details, k: string) => {
+  const val = text(d, k)
+  return val ? label(val) : undefined
 }
-
-function roleLabel(key: string | undefined) {
-  return key ? (ROLES.get(key) ?? label(key)) : undefined
-}
-
-function role(d: Details, key: string) {
-  return roleLabel(text(d, key))
-}
-
-/** A field that holds an enum value such as `oauth_app`, as words. */
-function labelled(d: Details, key: string) {
-  const value = text(d, key)
-  return value ? label(value) : undefined
-}
-
-function joined(parts: Array<string | undefined | null | false>) {
-  const kept = parts.filter((part): part is string => Boolean(part))
+const joined = (parts: Array<string | undefined | null | false>) => {
+  const kept = parts.filter((p): p is string => Boolean(p))
   return kept.length > 0 ? kept.join(' · ') : null
 }
+const amount = (d: Details, k: string, noun: string) => {
+  const n = count(d, k) ?? 0
+  return n > 0 && plural(n, noun)
+}
+const amountWith = (d: Details, k: string, noun: string, verb: string) => {
+  const val = amount(d, k, noun)
+  return val && `${val} ${verb}`
+}
+const expires = (d: Details) => {
+  const at = count(d, 'expires_at')
+  if (at == null) return false
+  return `Expires ${new Date(at * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`
+}
+const percent = (d: Details, k: string) => {
+  const n = count(d, k)
+  return n == null ? undefined : `${Math.round(n * 1000) / 10}%`
+}
 
-/**
- * Details are JSON for most actions. A few older actions write
- * `name=ci, role=developer` instead, which reads as the same fields.
- */
 export function parseAuditDetails(
   details: string | null | undefined,
 ): ParsedAuditDetails {
@@ -180,220 +154,314 @@ export function parseAuditDetails(
   try {
     const parsed = v.safeParse(detailsSchema, JSON.parse(raw))
     if (parsed.success) {
-      for (const [key, value] of Object.entries(parsed.output)) {
-        if (value) fields.set(key, value)
+      for (const [k, val] of Object.entries(parsed.output)) {
+        if (val) fields.set(k, val)
       }
       return { fields, note: null }
     }
   } catch {
-    // Not JSON: fall through to the older formats.
+    // Fall through to older `k=v` format.
   }
-  const pairs = raw.split(/,\s*/).map((pair) => /^(\w+)=(.*)$/.exec(pair))
-  for (const pair of pairs) {
-    if (!pair) return { fields: new Map(), note: raw }
-    fields.set(pair[1], { kind: 'text', text: pair[2] })
+  for (const pair of raw.split(/,\s*/)) {
+    const m = /^(\w+)=(.*)$/.exec(pair)
+    if (!m) return { fields: new Map(), note: raw }
+    fields.set(m[1], { kind: 'text', text: m[2] })
   }
   return { fields, note: null }
 }
 
-/** Everything a sentence template may need about one entry. */
 interface Context {
   d: Details
   entry: AuditLogEntry
-  /** The current name of a record, when the server still knows it. */
   name: (id: string | null | undefined) => string | undefined
 }
 
-const strong = (value: string): AuditPart => ({ text: value, strong: true })
-const plain = (value: string): AuditPart => ({ text: value })
+const strong = (t: string): AuditPart => ({ text: t, strong: true })
+const plain = (t: string): AuditPart => ({ text: t })
+const named = (val: string | undefined, fallback: string): AuditPart =>
+  val ? strong(val) : plain(fallback)
 
-/** A name when there is one, otherwise plain words such as "a pipeline". */
-function named(value: string | undefined, fallback: string): AuditPart {
-  return value ? strong(value) : plain(fallback)
-}
-
-function build({ entry }: Context): AuditPart {
-  if (entry.build_number == null) return plain('a build')
-  return strong(
-    [entry.project_name, entry.pipeline_name, `#${entry.build_number}`]
-      .filter(Boolean)
-      .join(' '),
-  )
-}
-
-function pipeline({ d, entry, name }: Context): AuditPart {
+const build = ({ entry }: Context): AuditPart =>
+  entry.build_number == null
+    ? plain('a build')
+    : strong(
+        [entry.project_name, entry.pipeline_name, `#${entry.build_number}`]
+          .filter(Boolean)
+          .join(' '),
+      )
+const pipeline = ({ d, entry, name }: Context): AuditPart => {
   const own =
     entry.pipeline_name ?? name(entry.resource_id) ?? text(d, 'pipeline_name')
-  if (!own) return plain('a pipeline')
-  return strong([entry.project_name, own].filter(Boolean).join(' '))
+  return own
+    ? strong([entry.project_name, own].filter(Boolean).join(' '))
+    : plain('a pipeline')
+}
+const app = ({ d, entry }: Context) =>
+  named(entry.project_name ?? text(d, 'project_name'), 'an app')
+const resource = ({ d, entry, name }: Context, fb: string, k = 'name') =>
+  named(name(entry.resource_id) ?? text(d, k), fb)
+
+function renderSay(pattern: string, c: Context): Array<AuditPart> {
+  const out: Array<AuditPart> = []
+  const push = (part: AuditPart) => {
+    const prev = out.at(-1)
+    if (!part.strong && prev && !prev.strong) prev.text += part.text
+    else if (part.text) out.push(part)
+  }
+  let pos = 0
+  for (const m of pattern.matchAll(/\{([^}]+)\}/g)) {
+    if (m.index > pos) push(plain(pattern.slice(pos, m.index)))
+    pos = m.index + m[0].length
+    const [kind, a, b] = m[1].split(':')
+    if (kind === 'build') push(build(c))
+    else if (kind === 'pipe') push(pipeline(c))
+    else if (kind === 'app') push(app(c))
+    else if (kind === 'res') push(resource(c, a, b || 'name'))
+    else if (kind === 'name') push(named(text(c.d, a), b))
+    else if (kind === 'user')
+      push(named(c.name(a ? text(c.d, a) : c.entry.resource_id), 'a user'))
+    else if (kind === 'invited')
+      push(named(text(c.d, 'email') ?? c.name(c.entry.resource_id), 'a user'))
+    else if (kind === 'newName')
+      push(named(text(c.d, 'new_name') ?? c.name(c.entry.resource_id), a))
+    else if (kind === 'store')
+      push(
+        plain(
+          text(c.d, 'store') === 'app_store'
+            ? 'App Store Connect'
+            : 'Google Play',
+        ),
+      )
+    else if (kind === 'storePrep')
+      push(plain(STORES.get(text(c.d, 'store') ?? '') ?? 'the store'))
+    else if (kind === 'role') push(plain(role(c.d, a) ?? 'a new role'))
+    else if (kind === 'asRole') {
+      const r = role(c.d, 'role')
+      if (r) push(plain(` as ${r}`))
+    }
+  }
+  if (pos < pattern.length) push(plain(pattern.slice(pos)))
+  return out
 }
 
-function storeName(d: Context['d']) {
-  return text(d, 'store') === 'app_store' ? 'App Store Connect' : 'Google Play'
+function evalMetaPart(
+  spec: string,
+  { d, name }: Context,
+): string | false | undefined {
+  const [op, a = '', b = '', c = ''] = spec.split(':')
+  switch (op) {
+    case 'lit':
+      return a
+    case 't':
+      return text(d, a)
+    case 't2':
+      return text(d, a) ?? text(d, b)
+    case 'l':
+      return labelled(d, a)
+    case 'nm':
+      return name(text(d, a))
+    case 'nmFb': {
+      const val = text(d, a)
+      return val && `${b}${name(val) ?? c}`
+    }
+    case 'pre': {
+      const val = text(d, a)
+      return val && `${b}${val}`
+    }
+    case 'suf': {
+      const val =
+        b === 'l' ? labelled(d, a) : b === 'r' ? role(d, a) : text(d, a)
+      return val && `${val}${c}`
+    }
+    case 'pct': {
+      const val = percent(d, a)
+      return val && `${b}${val}`
+    }
+    case 'ft': {
+      const [x, y] = [text(d, a), text(d, b)]
+      return x && y ? `${label(x)} to ${label(y)}` : false
+    }
+    case 'am':
+      return amount(d, a, b)
+    case 'aw':
+      return amountWith(d, a, b, c)
+    case 'exp':
+      return expires(d)
+    case 'ft_on':
+      return flag(d, a) === true && b
+    case 'ft_off':
+      return flag(d, a) === false && b
+    case 'ok': {
+      const ok = flag(d, 'ok')
+      return ok === true ? a : ok === false ? b : false
+    }
+    case 'list': {
+      const list = items(d, a)
+      return list ? list.join(', ') || b || false : false
+    }
+    case 'keep': {
+      const n = count(d, a)
+      return n != null && `Keep ${plural(n, 'day')}`
+    }
+    case 'ready':
+      return flag(d, 'ready') === true
+        ? 'All checks passed'
+        : amountWith(d, 'failed_checks', 'check', 'did not pass')
+    case 'clean': {
+      const freed = count(d, 'bytes_reclaimed') ?? 0
+      const extra = a.split(';').map((pair) => {
+        const [k, noun, verb] = pair.split(',')
+        return amountWith(d, k, noun, verb)
+      })
+      return (
+        joined([
+          flag(d, 'dry_run') === true && 'Dry run',
+          joined([...extra, freed > 0 && `${formatFileSize(freed)} freed`]) ??
+            'Nothing to delete',
+        ]) ?? false
+      )
+    }
+    default:
+      return false
+  }
 }
 
-function app({ d, entry }: Context): AuditPart {
-  return named(entry.project_name ?? text(d, 'project_name'), 'an app')
+const evalMeta = (spec: string, c: Context): string | null =>
+  joined(spec.split('+').map((part) => evalMetaPart(part, c)))
+
+type Template = (c: Context) => { meta?: string | null; say: Array<AuditPart> }
+const TEMPLATES = new Map<string, Template>()
+for (const line of `
+local_recovery_login_succeeded|signed in with a recovery link
+local_recovery_capability_minted|created a recovery sign-in link
+owner_created|became the owner of this instance
+owner_created_auto_local|became the owner of this instance
+owner_backfilled|became the owner of this instance
+user_activated|accepted their invitation
+project_deleted|deleted an app
+external_access_trusted_proxy_settings_updated|updated the trusted proxy settings
+external_access_enabled|turned on external access
+instance_preferences_updated|updated the instance preferences
+runtime_update_started|started an update of Oore
+trusted_proxy_login_succeeded|signed in|lit:Through the proxy+t:peer_ip
+trusted_proxy_login_blocked_untrusted_peer|tried to sign in from an address that is not a trusted proxy|t:peer_ip
+local_recovery_login_failed|failed to sign in with a recovery link|l:reason
+local_recovery_capability_mint_failed|could not create a recovery sign-in link|l:reason
+local_operator_request_failed|refused a command from the local operator|l:reason
+mcp_oauth_approved|connected {name:client_name:an app}|t:redirect_host+t:abilities
+mcp_oauth_denied|refused to connect {name:client_name:an app}|t:ip
+mcp_oauth_code_reused|revoked the token of {name:client_name:an app} after its sign-in code was used twice|t:ip
+device_login_approved|signed in {name:client_name:a device}|t:ip+t:abilities
+device_login_denied|denied sign-in for {name:client_name:a device}|t:ip
+user_invited|invited {invited}{asRole}
+user_disabled|disabled {user}|aw:revoked_sessions:session:ended+aw:revoked_api_tokens:API token:revoked
+service_account_created|created the service account {user}|suf:role:r: role
+user_enabled|enabled {user} again
+api_token_created|created the API token {res:a token}|suf:role:r: role+pre:prefix:Starts with +nmFb:service_account:For :a service account+pre:via:Through 
+api_token_revoked|revoked the API token {res:a token}
+app_store_connect_key_created|added the App Store Connect key {res:a key}
+app_store_connect_key_updated|updated the App Store Connect key {res:a key}
+app_store_connect_key_deleted|deleted the App Store Connect key {res:a key}
+project_created|created the app {app}
+project_updated|updated the app {app}
+update_project_retention|set cleanup rules for {app}
+delete_project_retention|removed the cleanup rules of {app}
+project_member_added|added {user:added_user_id} to {app}{asRole}
+project_member_role_updated|made {user:target_user_id} {role:new_role} in {app}
+project_member_removed|removed {user:removed_user_id} from {app}
+project_store_connected|connected {store} to {app}
+project_store_disconnected|disconnected {store} from {app}
+project_store_tested|tested the {store} connection of {app}|ok:Passed:Failed
+build_created|started {build}
+build_rerun|reran a build as {build}
+build_approval_requested|asked for approval to run {build}
+build_kept|kept {build} from cleanup
+build_unkept|stopped keeping {build}
+store_upload_completed|uploaded {build} to the store
+scoped_download_token_revoked|revoked a download link for {build}
+build_step_retry|retried failed steps as {build}|list:retry_steps
+build_canceled|canceled {build}|pre:from_status:Was 
+build_approved|approved {build}|t:reason
+build_rejected|rejected {build}|t:reason
+build_sent_to_testers|sent {build} to testers|nm:group_id+am:recipients:person
+store_upload_record_failed|uploaded {build} but could not record the release|t:error
+artifact_install_link_generated|created an install link for {build}|l:platform+exp
+scoped_download_token_created|created a download link for {build}|ft_on:single_use:Works once+exp
+artifact_download_link_generated|created a download link for {build}|nm:artifact_id
+latest_install_link_created|created a latest-build install link for {pipe}|l:platform+t:branch
+latest_install_link_deleted|deleted a latest-build install link for {pipe}
+ios_device_self_registered|registered the device {name:device_name:a device} for {pipe}|t:product
+pipeline_ios_device_registered|registered the device {name:device_name:a device} for {pipe}
+release_created|released {build} to {storePrep}|suf:track:l: track+pct:rollout_fraction:
+release_approved|approved the release of {build}|t:reason
+release_paused|paused the release of {build}|t:reason
+release_resumed|resumed the release of {build}|t:reason
+release_halted|halted the release of {build}|t:reason
+release_completed|completed the release of {build}|t:reason
+release_retried|rechecked the release of {build}|t:reason
+release_released_now|published the release of {build}|t:reason
+release_resubmitted|resubmitted the release of {build}|t:reason
+release_pulled_from_review|pulled from review the release of {build}|t:reason
+release_marked_sent_for_review|marked as sent for review the release of {build}|t:reason
+release_marked_rejected|marked as rejected the release of {build}|t:reason
+release_schedule_attached|scheduled the rollout for the release of {build}|t:reason
+release_schedule_detached|stopped the scheduled rollout for the release of {build}|t:reason
+release_raised|raised the release of {build}|pct:to_fraction:To 
+release_advanced|advanced the release of {build}|pct:to_fraction:To 
+release_synced_from_store|synced from the store the release of {build}|ft:from_state:to_state
+promotion_requested|asked to promote {build} to {name:environment:a track}|t2:reason:error
+promotion_approved|approved promoting {build} to {name:environment:a track}|t2:reason:error
+promotion_rejected|rejected promoting {build} to {name:environment:a track}|t2:reason:error
+promotion_completed|promoted {build} to {name:environment:a track}|t2:reason:error
+promotion_failed|could not promote {build} to {name:environment:a track}|t2:reason:error
+release_notes_updated|updated the release notes of {app}|pre:version_name:Version 
+pipeline_created|created the pipeline {pipe}|pre:config_path:From 
+pipeline_updated|updated the pipeline {pipe}
+pipeline_deleted|deleted a pipeline|aw:artifacts_deleted:artifact:deleted
+pipeline_android_signing_updated|updated Android signing for {pipe}
+pipeline_ios_signing_updated|updated iOS signing for {pipe}
+pipeline_app_store_publish_updated|updated App Store publishing for {pipe}|ft_off:enabled:Turned off
+pipeline_google_play_publish_updated|updated Google Play publishing for {pipe}|ft_off:enabled:Turned off+suf:track:l: track
+pipeline_google_play_credentials_tested|tested the Google Play credentials of {pipe}|ok:Passed:Did not pass
+pipeline_ios_signing_sync|synced iOS signing for {pipe}|aw:updated_profiles:profile:updated
+environment_created|created the track {name:key:a track} in {app}
+environment_updated|updated the track {name:key:a track} in {app}
+environment_deleted|deleted the track {name:key:a track} from {app}
+integration_created|connected the source {res:a source:display_name}|l:provider
+integration_deleted|removed the source {res:a source:display_name}
+integration_credential_replaced|replaced the credential of the source {res:a source}
+gitlab_repository_webhook_secret_rotated|rotated the webhook secret of {name:repository_full_name:a repository}
+runner_registered|added the runner {res:a runner:runner_name}
+runner_cache_purge_requested|asked for the caches to be cleared on the runner {res:a runner}
+runner_renamed|renamed the runner {name:previous_name:a runner} to {newName:a new name}
+runner_labels_updated|changed the labels of the runner {res:a runner}|list:new_labels:No labels
+runner_concurrency_updated|changed how many builds the runner {res:a runner} runs at once|ft:previous_max_concurrent_builds:new_max_concurrent_builds
+notification_channel_created|added the notification channel {res:a channel}
+notification_channel_updated|updated the notification channel {res:a channel}
+notification_channel_deleted|deleted the notification channel {res:a channel}
+tester_group_created|created the tester group {res:a group}
+tester_group_updated|updated the tester group {res:a group}
+tester_group_deleted|deleted the tester group {res:a group}
+update_retention_policy|updated the cleanup policy|ft_off:enabled:Turned off+keep:max_age_days
+artifact_storage_updated|changed where artifacts are stored|l:provider
+external_access_network_settings_updated|updated the external access addresses|t:public_url
+external_access_preflight_checked|checked that external access is ready|ready
+external_access_oidc_configured|set up single sign-on|t:issuer_url
+external_access_enable_blocked|tried to turn on external access|aw:failed_checks:check:did not pass
+runtime_mode_changed|changed the runtime mode|ft:from_mode:to_mode
+remote_auth_mode_changed|changed how people sign in|ft:from_remote_auth_mode:to_remote_auth_mode
+retention_cleanup_completed|cleaned up old builds|clean:builds_expired,build,expired;artifacts_deleted,artifact,deleted
+artifact_expiry_cleanup_completed|cleaned up expired artifacts|clean:artifacts_deleted,artifact,deleted;tokens_deleted,install link,deleted`
+  .trim()
+  .split('\n')) {
+  const [action, pattern, metaSpec] = line.split('|')
+  TEMPLATES.set(action, (c) => ({
+    say: renderSay(pattern, c),
+    meta: metaSpec ? evalMeta(metaSpec, c) : undefined,
+  }))
 }
 
-function resource(context: Context, fallback: string, key = 'name'): AuditPart {
-  const { d, entry, name } = context
-  return named(name(entry.resource_id) ?? text(d, key), fallback)
-}
-
-function person(
-  { name }: Context,
-  id: string | null | undefined,
-  fallback = 'a user',
-) {
-  return named(name(id), fallback)
-}
-
-function cleanupMeta(d: Details, extra: Array<string | false>) {
-  const freed = count(d, 'bytes_reclaimed') ?? 0
-  const facts = [...extra, freed > 0 && `${formatFileSize(freed)} freed`]
-  const summary = joined(facts)
-  return joined([
-    flag(d, 'dry_run') === true && 'Dry run',
-    summary ?? 'Nothing to delete',
-  ])
-}
-
-function amount(d: Details, key: string, noun: string) {
-  const total = count(d, key) ?? 0
-  return total > 0 && plural(total, noun)
-}
-
-function amountWith(d: Details, key: string, noun: string, verb: string) {
-  const value = amount(d, key, noun)
-  return value && `${value} ${verb}`
-}
-
-function expires(d: Details) {
-  const at = count(d, 'expires_at')
-  return at != null && `Expires ${shortDate(at)}`
-}
-
-function percentOf(fraction: number) {
-  return `${Math.round(fraction * 1000) / 10}%`
-}
-
-function percent(d: Details, key: string) {
-  const value = count(d, key)
-  return value == null ? undefined : percentOf(value)
-}
-
-function toPercent(d: Details, key: string) {
-  const value = percent(d, key)
-  return joined([value && `To ${value}`])
-}
-
-function fromTo(d: Details, from: string, to: string) {
-  const before = text(d, from)
-  const after = text(d, to)
-  return before && after ? `${label(before)} to ${label(after)}` : null
-}
-
-interface TemplateResult {
-  meta?: string | null
-  say: Array<AuditPart>
-}
-
-type Template = (context: Context) => TemplateResult
-
-const release =
-  (verb: string, meta?: (d: Details) => string | null): Template =>
-  (c) => ({
-    say: [plain(`${verb} the release of `), build(c)],
-    meta: meta ? meta(c.d) : joined([text(c.d, 'reason')]),
-  })
-
-const promotion =
-  (verb: string): Template =>
-  (c) => ({
-    say: [
-      plain(`${verb} `),
-      build(c),
-      plain(' to '),
-      named(text(c.d, 'environment'), 'a track'),
-    ],
-    meta: joined([text(c.d, 'reason') ?? text(c.d, 'error')]),
-  })
-
-const onPipeline =
-  (words: string, meta?: (d: Details) => string | null): Template =>
-  (c) => ({ say: [plain(`${words} `), pipeline(c)], meta: meta?.(c.d) })
-
-const onResource =
-  (
-    words: string,
-    fallback: string,
-    key?: string,
-    meta?: (d: Details) => string | null,
-  ): Template =>
-  (c) => ({
-    say: [plain(`${words} `), resource(c, fallback, key)],
-    meta: meta?.(c.d),
-  })
-
-const onApp =
-  (words: string, meta?: (d: Details) => string | null): Template =>
-  (c) => ({ say: [plain(`${words} `), app(c)], meta: meta?.(c.d) })
-
-const onBuild =
-  (
-    before: string,
-    after?: string,
-    meta?: (c: Context) => string | null,
-  ): Template =>
-  (c) => ({
-    say: after
-      ? [plain(`${before} `), build(c), plain(` ${after}`)]
-      : [plain(`${before} `), build(c)],
-    meta: meta?.(c),
-  })
-
-const onUser =
-  (
-    before: string,
-    after?: string,
-    meta?: (d: Details) => string | null,
-  ): Template =>
-  (c) => ({
-    say: after
-      ? [
-          plain(`${before} `),
-          person(c, c.entry.resource_id),
-          plain(` ${after}`),
-        ]
-      : [plain(`${before} `), person(c, c.entry.resource_id)],
-    meta: meta?.(c.d),
-  })
-
-const onTrack =
-  (verb: string, preposition: string): Template =>
-  (c) => ({
-    say: [
-      plain(`${verb} the track `),
-      named(text(c.d, 'key'), 'a track'),
-      plain(` ${preposition} `),
-      app(c),
-    ],
-  })
-
-const onDevice =
-  (withProduct = false): Template =>
-  (c) => ({
-    say: [
-      plain('registered the device '),
-      named(text(c.d, 'device_name'), 'a device'),
-      plain(' for '),
-      pipeline(c),
-    ],
-    meta: withProduct ? joined([text(c.d, 'product')]) : undefined,
-  })
-
-const secret =
+const secretTpl =
   (verb: string): Template =>
   (c) => {
     const scope = text(c.d, 'scope')
@@ -409,490 +477,55 @@ const secret =
     }
   }
 
-const simple =
-  (words: string, meta?: (d: Details) => string | null): Template =>
-  (c) => ({ say: [plain(words)], meta: meta?.(c.d) })
+TEMPLATES.set('role_changed', (c) => {
+  const [from, to] = [role(c.d, 'from_role'), role(c.d, 'to_role')]
+  return {
+    say: [
+      plain('changed '),
+      named(c.name(c.entry.resource_id), 'a user'),
+      plain(from && to ? ` from ${from} to ${to}` : "'s role"),
+    ],
+  }
+})
+TEMPLATES.set('release_freeze_set', (c) => {
+  const r = text(c.d, 'reason')
+  return {
+    say:
+      c.entry.resource_type === 'project'
+        ? [plain('froze releases for '), app(c)]
+        : [plain('froze releases for every app')],
+    meta: r ? `Reason: ${r}` : null,
+  }
+})
+TEMPLATES.set('release_freeze_lifted', (c) => ({
+  say:
+    c.entry.resource_type === 'project'
+      ? [plain('lifted the release freeze for '), app(c)]
+      : [plain('lifted the release freeze for every app')],
+}))
+TEMPLATES.set('direct_macos_runner_pause_updated', (c) => ({
+  say: [
+    plain(
+      flag(c.d, 'direct_macos_runner_paused') === true
+        ? 'paused builds on this Mac'
+        : 'resumed builds on this Mac',
+    ),
+  ],
+}))
+TEMPLATES.set('secret_created', secretTpl('added'))
+TEMPLATES.set('secret_rotated', secretTpl('rotated'))
+TEMPLATES.set('secret_deleted', secretTpl('deleted'))
 
-const TEMPLATES = new Map<string, Template>(
-  Object.entries({
-    // Access
-    trusted_proxy_login_succeeded: simple('signed in', (d) =>
-      joined(['Through the proxy', text(d, 'peer_ip')]),
-    ),
-    trusted_proxy_login_blocked_untrusted_peer: simple(
-      'tried to sign in from an address that is not a trusted proxy',
-      (d) => joined([text(d, 'peer_ip')]),
-    ),
-    local_recovery_login_succeeded: simple('signed in with a recovery link'),
-    local_recovery_login_failed: simple(
-      'failed to sign in with a recovery link',
-      (d) => joined([labelled(d, 'reason')]),
-    ),
-    local_recovery_capability_minted: simple('created a recovery sign-in link'),
-    mcp_oauth_approved: (c) => ({
-      say: [plain('connected '), named(text(c.d, 'client_name'), 'an app')],
-      meta: joined([text(c.d, 'redirect_host'), text(c.d, 'abilities')]),
-    }),
-    mcp_oauth_denied: (c) => ({
-      say: [
-        plain('refused to connect '),
-        named(text(c.d, 'client_name'), 'an app'),
-      ],
-      meta: joined([text(c.d, 'ip')]),
-    }),
-    mcp_oauth_code_reused: (c) => ({
-      say: [
-        plain('revoked the token of '),
-        named(text(c.d, 'client_name'), 'an app'),
-        plain(' after its sign-in code was used twice'),
-      ],
-      meta: joined([text(c.d, 'ip')]),
-    }),
-    device_login_approved: (c) => ({
-      say: [plain('signed in '), named(text(c.d, 'client_name'), 'a device')],
-      meta: joined([text(c.d, 'ip'), text(c.d, 'abilities')]),
-    }),
-    device_login_denied: (c) => ({
-      say: [
-        plain('denied sign-in for '),
-        named(text(c.d, 'client_name'), 'a device'),
-      ],
-      meta: joined([text(c.d, 'ip')]),
-    }),
-    local_recovery_capability_mint_failed: simple(
-      'could not create a recovery sign-in link',
-      (d) => joined([labelled(d, 'reason')]),
-    ),
-    local_operator_request_failed: simple(
-      'refused a command from the local operator',
-      (d) => joined([labelled(d, 'reason')]),
-    ),
-    owner_created: simple('became the owner of this instance'),
-    owner_created_auto_local: simple('became the owner of this instance'),
-    owner_backfilled: simple('became the owner of this instance'),
-    user_invited: (c) => {
-      const assigned = role(c.d, 'role')
-      return {
-        say: [
-          plain('invited '),
-          named(text(c.d, 'email') ?? c.name(c.entry.resource_id), 'a user'),
-          ...(assigned ? [plain(` as ${assigned}`)] : []),
-        ],
-      }
-    },
-    user_activated: simple('accepted their invitation'),
-    role_changed: (c) => {
-      const from = role(c.d, 'from_role')
-      const to = role(c.d, 'to_role')
-      return {
-        say: [
-          plain('changed '),
-          person(c, c.entry.resource_id),
-          plain(from && to ? ` from ${from} to ${to}` : "'s role"),
-        ],
-      }
-    },
-    user_disabled: onUser('disabled', undefined, (d) =>
-      joined([
-        amountWith(d, 'revoked_sessions', 'session', 'ended'),
-        amountWith(d, 'revoked_api_tokens', 'API token', 'revoked'),
-      ]),
-    ),
-    service_account_created: onUser(
-      'created the service account',
-      undefined,
-      (d) => {
-        const assigned = role(d, 'role')
-        return assigned ? `${assigned} role` : null
-      },
-    ),
-    user_enabled: onUser('enabled', 'again'),
-    api_token_created: (c) => {
-      const assigned = role(c.d, 'role')
-      const prefix = text(c.d, 'prefix')
-      const account = text(c.d, 'service_account')
-      const via = text(c.d, 'via')
-      return {
-        say: [plain('created the API token '), resource(c, 'a token')],
-        meta: joined([
-          assigned && `${assigned} role`,
-          prefix && `Starts with ${prefix}`,
-          account && `For ${c.name(account) ?? 'a service account'}`,
-          via && `Through ${via}`,
-        ]),
-      }
-    },
-    api_token_revoked: onResource('revoked the API token', 'a token'),
-    project_member_added: (c) => {
-      const assigned = role(c.d, 'role')
-      return {
-        say: [
-          plain('added '),
-          person(c, text(c.d, 'added_user_id')),
-          plain(' to '),
-          app(c),
-          ...(assigned ? [plain(` as ${assigned}`)] : []),
-        ],
-      }
-    },
-    project_member_role_updated: (c) => ({
-      say: [
-        plain('made '),
-        person(c, text(c.d, 'target_user_id')),
-        plain(` ${role(c.d, 'new_role') ?? 'a new role'} in `),
-        app(c),
-      ],
-    }),
-    project_member_removed: (c) => ({
-      say: [
-        plain('removed '),
-        person(c, text(c.d, 'removed_user_id')),
-        plain(' from '),
-        app(c),
-      ],
-    }),
-    project_store_connected: (c) => ({
-      say: [plain(`connected ${storeName(c.d)} to `), app(c)],
-    }),
-    project_store_disconnected: (c) => ({
-      say: [plain(`disconnected ${storeName(c.d)} from `), app(c)],
-    }),
-    project_store_tested: (c) => {
-      const ok = flag(c.d, 'ok')
-      return {
-        say: [plain(`tested the ${storeName(c.d)} connection of `), app(c)],
-        meta: ok === true ? 'Passed' : ok === false ? 'Failed' : undefined,
-      }
-    },
-
-    // Builds and releases
-    build_created: onBuild('started'),
-    build_rerun: onBuild('reran a build as'),
-    build_step_retry: onBuild(
-      'retried failed steps as',
-      undefined,
-      ({ d }) => items(d, 'retry_steps')?.join(', ') ?? null,
-    ),
-    build_canceled: onBuild('canceled', undefined, ({ d }) => {
-      const status = text(d, 'from_status')
-      return status ? `Was ${status}` : null
-    }),
-    build_approval_requested: onBuild('asked for approval to run'),
-    build_approved: onBuild('approved', undefined, ({ d }) =>
-      joined([text(d, 'reason')]),
-    ),
-    build_rejected: onBuild('rejected', undefined, ({ d }) =>
-      joined([text(d, 'reason')]),
-    ),
-    build_sent_to_testers: onBuild('sent', 'to testers', ({ d, name }) =>
-      joined([name(text(d, 'group_id')), amount(d, 'recipients', 'person')]),
-    ),
-    build_kept: onBuild('kept', 'from cleanup'),
-    build_unkept: onBuild('stopped keeping'),
-    store_upload_completed: onBuild('uploaded', 'to the store'),
-    store_upload_record_failed: onBuild(
-      'uploaded',
-      'but could not record the release',
-      ({ d }) => joined([text(d, 'error')]),
-    ),
-    artifact_install_link_generated: onBuild(
-      'created an install link for',
-      undefined,
-      ({ d }) => joined([labelled(d, 'platform'), expires(d)]),
-    ),
-    scoped_download_token_created: onBuild(
-      'created a download link for',
-      undefined,
-      ({ d }) =>
-        joined([flag(d, 'single_use') === true && 'Works once', expires(d)]),
-    ),
-    scoped_download_token_revoked: onBuild('revoked a download link for'),
-    artifact_download_link_generated: onBuild(
-      'created a download link for',
-      undefined,
-      ({ d, name }) => joined([name(text(d, 'artifact_id'))]),
-    ),
-    latest_install_link_created: onPipeline(
-      'created a latest-build install link for',
-      (d) => joined([labelled(d, 'platform'), text(d, 'branch')]),
-    ),
-    latest_install_link_deleted: onPipeline(
-      'deleted a latest-build install link for',
-    ),
-    ios_device_self_registered: onDevice(true),
-    pipeline_ios_device_registered: onDevice(),
-    release_created: (c) => {
-      const track = labelled(c.d, 'track')
-      return {
-        say: [
-          plain('released '),
-          build(c),
-          plain(` to ${STORES.get(text(c.d, 'store') ?? '') ?? 'the store'}`),
-        ],
-        meta: joined([
-          track && `${track} track`,
-          percent(c.d, 'rollout_fraction'),
-        ]),
-      }
-    },
-    release_approved: release('approved'),
-    release_raised: release('raised', (d) => toPercent(d, 'to_fraction')),
-    release_advanced: release('advanced', (d) => toPercent(d, 'to_fraction')),
-    release_paused: release('paused'),
-    release_resumed: release('resumed'),
-    release_halted: release('halted'),
-    release_completed: release('completed'),
-    release_retried: release('rechecked'),
-    release_released_now: release('published'),
-    release_resubmitted: release('resubmitted'),
-    release_pulled_from_review: release('pulled from review'),
-    release_marked_sent_for_review: release('marked as sent for review'),
-    release_marked_rejected: release('marked as rejected'),
-    release_synced_from_store: release('synced from the store', (d) =>
-      fromTo(d, 'from_state', 'to_state'),
-    ),
-    release_schedule_attached: release('scheduled the rollout for'),
-    release_schedule_detached: release('stopped the scheduled rollout for'),
-    release_freeze_set: (c) => {
-      const reason = text(c.d, 'reason')
-      return {
-        say:
-          c.entry.resource_type === 'project'
-            ? [plain('froze releases for '), app(c)]
-            : [plain('froze releases for every app')],
-        meta: reason ? `Reason: ${reason}` : null,
-      }
-    },
-    release_freeze_lifted: (c) => ({
-      say:
-        c.entry.resource_type === 'project'
-          ? [plain('lifted the release freeze for '), app(c)]
-          : [plain('lifted the release freeze for every app')],
-    }),
-    release_notes_updated: onApp('updated the release notes of', (d) => {
-      const version = text(d, 'version_name')
-      return version ? `Version ${version}` : null
-    }),
-    promotion_requested: promotion('asked to promote'),
-    promotion_approved: promotion('approved promoting'),
-    promotion_rejected: promotion('rejected promoting'),
-    promotion_completed: promotion('promoted'),
-    promotion_failed: promotion('could not promote'),
-
-    // Settings
-    project_created: onApp('created the app'),
-    project_updated: onApp('updated the app'),
-    project_deleted: simple('deleted an app'),
-    pipeline_created: onPipeline('created the pipeline', (d) => {
-      const configPath = text(d, 'config_path')
-      return configPath ? `From ${configPath}` : null
-    }),
-    pipeline_updated: onPipeline('updated the pipeline'),
-    pipeline_deleted: (c) => ({
-      say: [plain('deleted a pipeline')],
-      meta: joined([
-        amountWith(c.d, 'artifacts_deleted', 'artifact', 'deleted'),
-      ]),
-    }),
-    pipeline_app_store_publish_updated: onPipeline(
-      'updated App Store publishing for',
-      (d) => joined([flag(d, 'enabled') === false && 'Turned off']),
-    ),
-    pipeline_google_play_publish_updated: onPipeline(
-      'updated Google Play publishing for',
-      (d) => {
-        const track = labelled(d, 'track')
-        return joined([
-          flag(d, 'enabled') === false && 'Turned off',
-          track && `${track} track`,
-        ])
-      },
-    ),
-    pipeline_google_play_credentials_tested: onPipeline(
-      'tested the Google Play credentials of',
-      (d) => {
-        const ok = flag(d, 'ok')
-        return ok === true ? 'Passed' : ok === false ? 'Did not pass' : null
-      },
-    ),
-    pipeline_android_signing_updated: onPipeline('updated Android signing for'),
-    pipeline_ios_signing_updated: onPipeline('updated iOS signing for'),
-    pipeline_ios_signing_sync: onPipeline('synced iOS signing for', (d) =>
-      joined([amountWith(d, 'updated_profiles', 'profile', 'updated')]),
-    ),
-    environment_created: onTrack('created', 'in'),
-    environment_updated: onTrack('updated', 'in'),
-    environment_deleted: onTrack('deleted', 'from'),
-    secret_created: secret('added'),
-    secret_rotated: secret('rotated'),
-    secret_deleted: secret('deleted'),
-    app_store_connect_key_created: onResource(
-      'added the App Store Connect key',
-      'a key',
-    ),
-    app_store_connect_key_updated: onResource(
-      'updated the App Store Connect key',
-      'a key',
-    ),
-    app_store_connect_key_deleted: onResource(
-      'deleted the App Store Connect key',
-      'a key',
-    ),
-    integration_created: onResource(
-      'connected the source',
-      'a source',
-      'display_name',
-      (d) => joined([labelled(d, 'provider')]),
-    ),
-    integration_deleted: onResource(
-      'removed the source',
-      'a source',
-      'display_name',
-    ),
-    integration_credential_replaced: onResource(
-      'replaced the credential of the source',
-      'a source',
-    ),
-    gitlab_repository_webhook_secret_rotated: (c) => ({
-      say: [
-        plain('rotated the webhook secret of '),
-        named(text(c.d, 'repository_full_name'), 'a repository'),
-      ],
-    }),
-    runner_registered: onResource(
-      'added the runner',
-      'a runner',
-      'runner_name',
-    ),
-    runner_renamed: (c) => ({
-      say: [
-        plain('renamed the runner '),
-        named(text(c.d, 'previous_name'), 'a runner'),
-        plain(' to '),
-        named(
-          text(c.d, 'new_name') ?? c.name(c.entry.resource_id),
-          'a new name',
-        ),
-      ],
-    }),
-    runner_labels_updated: onResource(
-      'changed the labels of the runner',
-      'a runner',
-      'name',
-      (d) => {
-        const labels = items(d, 'new_labels')
-        return joined([labels && (labels.join(', ') || 'No labels')])
-      },
-    ),
-    runner_concurrency_updated: (c) => ({
-      say: [
-        plain('changed how many builds the runner '),
-        resource(c, 'a runner'),
-        plain(' runs at once'),
-      ],
-      meta: fromTo(
-        c.d,
-        'previous_max_concurrent_builds',
-        'new_max_concurrent_builds',
-      ),
-    }),
-    runner_cache_purge_requested: onResource(
-      'asked for the caches to be cleared on the runner',
-      'a runner',
-    ),
-    notification_channel_created: onResource(
-      'added the notification channel',
-      'a channel',
-    ),
-    notification_channel_updated: onResource(
-      'updated the notification channel',
-      'a channel',
-    ),
-    notification_channel_deleted: onResource(
-      'deleted the notification channel',
-      'a channel',
-    ),
-    tester_group_created: onResource('created the tester group', 'a group'),
-    tester_group_updated: onResource('updated the tester group', 'a group'),
-    tester_group_deleted: onResource('deleted the tester group', 'a group'),
-    update_retention_policy: simple('updated the cleanup policy', (d) => {
-      const maxAge = count(d, 'max_age_days')
-      return joined([
-        flag(d, 'enabled') === false && 'Turned off',
-        maxAge != null && `Keep ${plural(maxAge, 'day')}`,
-      ])
-    }),
-    update_project_retention: onApp('set cleanup rules for'),
-    delete_project_retention: onApp('removed the cleanup rules of'),
-    artifact_storage_updated: simple(
-      'changed where artifacts are stored',
-      (d) => joined([labelled(d, 'provider')]),
-    ),
-    external_access_trusted_proxy_settings_updated: simple(
-      'updated the trusted proxy settings',
-    ),
-    external_access_network_settings_updated: simple(
-      'updated the external access addresses',
-      (d) => joined([text(d, 'public_url')]),
-    ),
-    external_access_preflight_checked: simple(
-      'checked that external access is ready',
-      (d) =>
-        flag(d, 'ready') === true
-          ? 'All checks passed'
-          : amountWith(d, 'failed_checks', 'check', 'did not pass') || null,
-    ),
-    external_access_oidc_configured: simple('set up single sign-on', (d) =>
-      joined([text(d, 'issuer_url')]),
-    ),
-    external_access_enable_blocked: simple(
-      'tried to turn on external access',
-      (d) => amountWith(d, 'failed_checks', 'check', 'did not pass') || null,
-    ),
-    external_access_enabled: simple('turned on external access'),
-    instance_preferences_updated: simple('updated the instance preferences'),
-    direct_macos_runner_pause_updated: (c) => ({
-      say: [
-        flag(c.d, 'direct_macos_runner_paused') === true
-          ? plain('paused builds on this Mac')
-          : plain('resumed builds on this Mac'),
-      ],
-    }),
-    runtime_mode_changed: simple('changed the runtime mode', (d) =>
-      fromTo(d, 'from_mode', 'to_mode'),
-    ),
-    remote_auth_mode_changed: simple('changed how people sign in', (d) =>
-      fromTo(d, 'from_remote_auth_mode', 'to_remote_auth_mode'),
-    ),
-    runtime_update_started: simple('started an update of Oore'),
-
-    // Housekeeping
-    retention_cleanup_completed: simple('cleaned up old builds', (d) =>
-      cleanupMeta(d, [
-        amountWith(d, 'builds_expired', 'build', 'expired'),
-        amountWith(d, 'artifacts_deleted', 'artifact', 'deleted'),
-      ]),
-    ),
-    artifact_expiry_cleanup_completed: simple(
-      'cleaned up expired artifacts',
-      (d) =>
-        cleanupMeta(d, [
-          amountWith(d, 'artifacts_deleted', 'artifact', 'deleted'),
-          amountWith(d, 'tokens_deleted', 'install link', 'deleted'),
-        ]),
-    ),
-  }),
-)
-
-/** Actions without a template still read as a sentence: "paused release". */
 function fallbackSay(action: string): Array<AuditPart> {
   const words = action.split(/[_.-]+/).filter(Boolean)
   const last = words.at(-1) ?? ''
-  if (words.length > 1 && /ed$/.test(last)) {
-    const rest = label(words.slice(0, -1).join('_')).toLowerCase()
-    return [plain(`${last} ${rest}`)]
-  }
-  return [plain(`did: ${label(action).toLowerCase()}`)]
+  return [
+    plain(
+      words.length > 1 && /ed$/.test(last)
+        ? `${last} ${label(words.slice(0, -1).join('_')).toLowerCase()}`
+        : `did: ${label(action).toLowerCase()}`,
+    ),
+  ]
 }
 
 export function auditProblem(action: string): AuditDescription['problem'] {
@@ -904,18 +537,17 @@ export function auditProblem(action: string): AuditDescription['problem'] {
 export function describeAuditEntry(entry: AuditLogEntry): AuditDescription {
   const { fields, note } = parseAuditDetails(entry.details)
   const names = entry.names ?? {}
-  const context: Context = {
+  const problem = auditProblem(entry.action)
+  const template = TEMPLATES.get(entry.action)
+  const described = template?.({
     d: fields,
     entry,
     name: (id) => (id ? names[id] : undefined),
-  }
-  const problem = auditProblem(entry.action)
-  const actor = entry.actor_name ?? entry.actor_email
-  const template = TEMPLATES.get(entry.action)
-  const described = template?.(context)
+  })
   return {
     actor:
-      actor ??
+      entry.actor_name ??
+      entry.actor_email ??
       (entry.actor_id ? 'A removed user' : problem ? 'Someone' : 'Oore'),
     say: described?.say ?? fallbackSay(entry.action),
     meta: described?.meta ?? (template ? null : note),
@@ -925,28 +557,19 @@ export function describeAuditEntry(entry: AuditLogEntry): AuditDescription {
 
 export interface AuditRow {
   entry: AuditLogEntry
-  /** Later runs of the same housekeeping on the same day, newest first. */
   repeats: Array<AuditLogEntry>
 }
 
 export interface AuditDay {
-  /** Local calendar day, `yyyy-MM-dd`. */
   date: string
   rows: Array<AuditRow>
 }
 
 export function localDay(epochSecs: number) {
-  const date = new Date(epochSecs * 1000)
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${date.getFullYear()}-${month}-${day}`
+  const d = new Date(epochSecs * 1000)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
-/**
- * Entries in the order given, split by local day. Housekeeping the server
- * repeats through a day folds into its first row, so three cleanups read as
- * one line with a count.
- */
 export function groupAuditEntries(
   entries: Array<AuditLogEntry>,
 ): Array<AuditDay> {
@@ -961,7 +584,7 @@ export function groupAuditEntries(
     const first =
       entry.category === 'system' && !entry.actor_id
         ? day.rows.find(
-            (row) => row.entry.action === entry.action && !row.entry.actor_id,
+            (r) => r.entry.action === entry.action && !r.entry.actor_id,
           )
         : undefined
     if (first) first.repeats.push(entry)
@@ -970,7 +593,6 @@ export function groupAuditEntries(
   return days
 }
 
-/** "Today", "Yesterday", then the weekday and date. */
 export function auditDayLabel(
   date: string,
   today = localDay(Date.now() / 1000),
@@ -990,35 +612,25 @@ export function auditDayLabel(
   return full
 }
 
-/** The whole sentence as plain words: "Alex Chen created FlutterShop". */
-export function auditSentence(
-  description: Pick<AuditDescription, 'actor' | 'say'>,
-): string {
-  return `${description.actor} ${description.say.map((part) => part.text).join('')}`
-}
+export const auditSentence = (
+  d: Pick<AuditDescription, 'actor' | 'say'>,
+): string => `${d.actor} ${d.say.map((p) => p.text).join('')}`
 
-/** "14:32" on the day the entry belongs to. */
-export function auditTime(epochSecs: number): string {
-  return new Date(epochSecs * 1000).toLocaleTimeString(undefined, {
+export const auditTime = (epochSecs: number): string =>
+  new Date(epochSecs * 1000).toLocaleTimeString(undefined, {
     hour: '2-digit',
     minute: '2-digit',
   })
-}
 
-/** "214 events · 6 people · 3 problems in 30 days". */
 export function activityLine(
   activity: { actors: number; problems: number; total: number } | undefined,
   days: number,
 ): string | undefined {
   if (!activity || activity.total === 0) return undefined
-  const count = (many: number, one: string, more: string) =>
-    `${many} ${many === 1 ? one : more}`
   return [
-    count(activity.total, 'event', 'events'),
-    count(activity.actors, 'person', 'people'),
-    activity.problems > 0
-      ? count(activity.problems, 'problem', 'problems')
-      : undefined,
+    plural(activity.total, 'event'),
+    plural(activity.actors, 'person'),
+    activity.problems > 0 ? plural(activity.problems, 'problem') : undefined,
   ]
     .filter(Boolean)
     .join(' · ')

@@ -4,6 +4,9 @@
 //! and each pipeline's iOS signing points at it instead of storing a copy. A
 //! pipeline can still keep its own key, which wins when no shared key is set.
 
+use crate::util::ApiFailure;
+use crate::util::log_internal_err;
+use crate::util::{bad_request, conflict, not_found};
 use std::sync::Arc;
 
 use axum::Json;
@@ -12,9 +15,8 @@ use axum::http::StatusCode;
 use base64::Engine;
 use jsonwebtoken::EncodingKey;
 use oore_contract::{
-    ApiError, AppStoreConnectKeyResponse, AppStoreConnectKeySummary,
-    CreateAppStoreConnectKeyRequest, ListAppStoreConnectKeysResponse, OkResponse,
-    UpdateAppStoreConnectKeyRequest,
+    AppStoreConnectKeyResponse, AppStoreConnectKeySummary, CreateAppStoreConnectKeyRequest,
+    ListAppStoreConnectKeysResponse, OkResponse, UpdateAppStoreConnectKeyRequest,
 };
 use sqlx::{FromRow, SqlitePool};
 use tracing::info;
@@ -25,9 +27,8 @@ use crate::apple_api::AppleApiCredentials;
 use crate::crypto;
 use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
-use crate::util::{api_err, is_foreign_key_violation, is_unique_violation, log_api_err, now_unix};
+use crate::util::{is_foreign_key_violation, is_unique_violation, now_unix};
 
-type ApiFailure = (StatusCode, Json<ApiError>);
 use crate::util::ApiResult;
 
 const MAX_NAME_LEN: usize = 64;
@@ -89,12 +90,11 @@ impl From<KeyRow> for AppStoreConnectKeySummary {
 use crate::util::store_error;
 
 fn invalid(message: impl Into<String>) -> ApiFailure {
-    api_err(StatusCode::BAD_REQUEST, "invalid_input", message)
+    bad_request("invalid_input", message)
 }
 
 fn name_taken(name: &str) -> ApiFailure {
-    api_err(
-        StatusCode::CONFLICT,
+    conflict(
         "key_exists",
         format!("A shared key named '{name}' already exists"),
     )
@@ -106,8 +106,7 @@ fn key_in_use(pipeline_count: i64) -> ApiFailure {
         0 | 1 => "A pipeline uses".to_string(),
         count => format!("{count} pipelines use"),
     };
-    api_err(
-        StatusCode::CONFLICT,
+    conflict(
         "key_in_use",
         format!(
             "{pipelines} this key. Switch their iOS signing to another key before deleting it."
@@ -318,7 +317,7 @@ pub async fn update_app_store_connect_key(
     let existing = load_summary(&state.db, &id)
         .await
         .map_err(|e| store_error("Failed to load the App Store Connect key", e))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Shared key not found"))?;
+        .ok_or_else(|| not_found("not_found", "Shared key not found"))?;
 
     let name = match req.name.as_deref() {
         Some(raw) => normalize_name(raw)?,
@@ -347,8 +346,7 @@ pub async fn update_app_store_connect_key(
     let encrypted = pem
         .map(|pem| crypto::encrypt(&pem, &state.encryption_key))
         .transpose()
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        .map_err(log_internal_err(
             "encryption_error",
             "Failed to encrypt the private key",
         ))?;
@@ -384,7 +382,7 @@ pub async fn update_app_store_connect_key(
     let key = load_summary(&state.db, &id)
         .await
         .map_err(|e| store_error("Failed to load the App Store Connect key", e))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Shared key not found"))?;
+        .ok_or_else(|| not_found("not_found", "Shared key not found"))?;
     Ok(Json(AppStoreConnectKeyResponse { key }))
 }
 
@@ -399,7 +397,7 @@ pub async fn delete_app_store_connect_key(
     let existing = load_summary(&state.db, &id)
         .await
         .map_err(|e| store_error("Failed to load the App Store Connect key", e))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Shared key not found"))?;
+        .ok_or_else(|| not_found("not_found", "Shared key not found"))?;
     if existing.pipeline_count > 0 {
         return Err(key_in_use(existing.pipeline_count));
     }

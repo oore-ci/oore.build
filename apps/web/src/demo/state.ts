@@ -1,26 +1,14 @@
 import type {
-  AiSettings,
   ApiTokenSummary,
   AppStoreConnectionTestResponse,
   AppStorePublishConfig,
-  ApprovalRequest,
-  Artifact,
-  ArtifactStorageSettings,
-  AuditLogEntry,
   Build,
-  BuildEvent,
   BuildExplanation,
-  BuildFeedback,
-  BuildLogChunk,
-  BuildTestResultsResponse,
   DeviceLoginRequestSummary,
   DeviceRegistration,
   ExternalAccessNetworkSettings,
   GooglePlayCredentialsTestResponse,
   GooglePlayPublishConfig,
-  InstancePreferences,
-  Integration,
-  IntegrationInstallation,
   IntegrationRepository,
   McpOAuthRequestSummary,
   NotificationChannel,
@@ -31,19 +19,15 @@ import type {
   Project,
   ProjectRole,
   ReleaseFreeze,
-  ReleaseHistoryEntry,
   RepositoryWorkflowPreview,
-  RetentionCleanupSummary,
-  RetentionPolicy,
   Runner,
   SecretSummary,
   SetupStatus,
-  SigningIdentity,
   TesterGroup,
+  TokenAbility,
   TrustedProxySettingsPublic,
   User,
   UserRole,
-  VersionReleaseNotes,
 } from '@oore/client/models'
 import { demoAiSettings, demoBuildExplanations } from './data/ai-explanations'
 import type { JsonObject } from './json'
@@ -64,23 +48,14 @@ import {
   demoNotificationChannels,
   demoNotificationDeliveries,
 } from './data/notification-channels'
-import {
-  demoEnvironments,
-  demoPromotions,
-  type DemoEnvironment,
-  type DemoPromotion,
-} from './data/environments'
+import { demoEnvironments, demoPromotions } from './data/environments'
 import { demoPipelines } from './data/pipelines'
 import {
   demoAndroidSigning,
   demoSigningIdentities,
   demoWorkflowSettings,
 } from './data/signing-identities'
-import {
-  demoReleaseHistory,
-  demoReleases,
-  type DemoRelease,
-} from './data/releases'
+import { demoReleaseHistory, demoReleases } from './data/releases'
 import {
   demoProjects,
   GITHUB_DEMO_AVATAR_URL,
@@ -116,27 +91,22 @@ export interface DemoAppStoreConnectKey {
   created_at: number
   updated_at: number
 }
-
 export interface DemoPlayConnection {
   service_account_secret: string
   package_name?: string | null
   last_check?: GooglePlayCredentialsTestResponse
   updated_at: number
 }
-
 export interface DemoAppStoreConnection {
   key_id: string
   bundle_id?: string | null
   last_check?: AppStoreConnectionTestResponse
   updated_at: number
 }
-
 export interface DemoDeviceRegistrationEntry {
   registration: DeviceRegistration
   polls: number
 }
-
-/** A stored demo app; per-person and derived fields are added when listed. */
 export type DemoProject = Omit<
   Project,
   | 'current_user_role'
@@ -145,14 +115,12 @@ export type DemoProject = Omit<
   | 'live_version'
   | 'platforms'
 >
-
 export type DemoScenario =
   | 'operating'
   | 'blocked'
   | 'degraded'
   | 'empty'
   | 'setup'
-
 export interface DemoPersona {
   userId: string
   email: string
@@ -161,103 +129,24 @@ export interface DemoPersona {
   token: string
   projectRoles: Partial<Record<string, ProjectRole>>
 }
-
-interface DemoOidcSettings {
-  configured: boolean
-  issuer: string
-  clientId: string
-  hasClientSecret: boolean
-  configuredAt: number
-}
-
-export interface DemoState {
-  scenario: DemoScenario
-  personas: Array<DemoPersona>
-  users: Array<User>
-  projects: Array<DemoProject>
-  /** Apps each user pinned, by user id. */
-  favoriteProjects: Partial<Record<string, Array<string>>>
-  projectRoles: Partial<Record<string, Record<string, ProjectRole>>>
-  pipelines: Array<Pipeline>
-  /** Files on each project's default branch. */
-  repositoryWorkflows: Partial<Record<string, Array<RepositoryWorkflowPreview>>>
-  /** Files only on other branches; a branch missing here does not exist. */
-  repositoryWorkflowBranches: Partial<
-    Record<string, Record<string, Array<RepositoryWorkflowPreview>>>
-  >
-  builds: Array<Build>
-  /** Release notes, one set per project and app version. */
-  releaseNotes: Array<VersionReleaseNotes>
-  buildEvents: Partial<Record<string, Array<BuildEvent>>>
-  buildLogs: Partial<Record<string, Array<BuildLogChunk>>>
-  buildTests: Partial<Record<string, BuildTestResultsResponse>>
-  buildFeedback: Partial<Record<string, Array<BuildFeedback>>>
-  artifacts: Partial<Record<string, Array<Artifact>>>
-  releases: Array<DemoRelease>
-  releaseHistory: Partial<Record<string, Array<ReleaseHistoryEntry>>>
-  environments: Array<DemoEnvironment>
-  promotions: Array<DemoPromotion>
-  runners: Array<Runner>
-  integrations: Array<Integration>
-  installations: Partial<Record<string, Array<IntegrationInstallation>>>
-  repositories: Partial<Record<string, Array<IntegrationRepository>>>
-  notificationChannels: Array<NotificationChannel>
-  notificationDeliveries: Array<NotificationDelivery>
-  auditLogs: Array<AuditLogEntry>
-  apiTokens: Array<ApiTokenSummary>
-  /** Devices waiting at `/device`, keyed by the code they show. */
-  deviceLogins: Array<DemoDeviceLogin>
-  approvalRequests: Array<ApprovalRequest>
-  /** Chat clients waiting at `/connect`, keyed by the id in the link. */
-  mcpOAuthRequests: Array<DemoMcpOAuthRequest>
-  artifactStorage: ArtifactStorageSettings
-  preferences: InstancePreferences
-  aiSettings: AiSettings
-  buildExplanations: Partial<Record<string, BuildExplanation>>
-  externalAccessNetwork: ExternalAccessNetworkSettings
-  trustedProxy: TrustedProxySettingsPublic
-  oidc: DemoOidcSettings
-  retentionPolicy: RetentionPolicy
-  lastCleanup: RetentionCleanupSummary | null
-  setupStatus: SetupStatus
-  /** The owner first setup has created, once it has. */
-  setupOwnerEmail: string | null
-  androidSigning: Partial<Record<string, JsonObject>>
-  iosSigning: Partial<Record<string, JsonObject>>
-  /** Project signing libraries; `used_by` is derived when listed. */
-  signingIdentities: Array<SigningIdentity>
-  /** Per-workflow settings by pipeline id. */
-  workflowSettings: Partial<Record<string, Array<PipelineWorkflowSettings>>>
-  testerGroups: Map<string, TesterGroup>
-  deviceRegistrations: Map<string, DemoDeviceRegistrationEntry>
-  notificationPreferences: Map<string, NotificationPreferences>
-  appStoreConfigs: Map<
-    string,
-    { config: AppStorePublishConfig; updated_at: number }
-  >
-  playConnections: Map<string, DemoPlayConnection>
-  appStoreConnections: Map<string, DemoAppStoreConnection>
-  secrets: Array<SecretSummary>
-  playConfigs: Map<
-    string,
-    { config: GooglePlayPublishConfig; updated_at: number }
-  >
-  playChecks: Map<string, GooglePlayCredentialsTestResponse>
-  releaseFreezes: Map<string, ReleaseFreeze>
-  appStoreConnectKeys: Array<DemoAppStoreConnectKey>
-}
+export type DemoDeviceLogin = Omit<
+  DeviceLoginRequestSummary,
+  'role' | 'available_abilities'
+>
+export type DemoMcpOAuthRequest = Omit<
+  McpOAuthRequestSummary,
+  'role' | 'available_abilities'
+> & { request: string; state: string }
+export type DemoState = ReturnType<typeof createDemoState>
 
 export const EXTRA_PROJECT_IDS = {
   developerTools: 'proj-demo-devtools-004',
   workflowOnly: 'proj-demo-workflows-005',
 } as const
-
 export const EXTRA_PIPELINE_IDS = {
   developerTools: 'pipe-demo-devtools-005',
 } as const
-
 export const PAGINATED_PIPELINE_PROJECT_ID = 'proj-demo-generated-023'
-
 export const EXTRA_BUILD_IDS = {
   scheduled: 'build-demo-scheduled-001',
   assigned: 'build-demo-assigned-001',
@@ -265,595 +154,479 @@ export const EXTRA_BUILD_IDS = {
   policyBlocked: 'build-demo-policy-blocked-001',
 } as const
 
+const D = 86_400
+const H = 3_600
+const GIB = 1024 ** 3
+const P = PROJECT_IDS
+const U = USER_IDS
+const clone = <T>(value: T): T => structuredClone(value)
+const rows = (t: string) =>
+  t
+    .trim()
+    .split('\n')
+    .map((l) => l.split('|'))
+
+const ABILITIES = new Map<string, TokenAbility>([
+  ['read', 'read'],
+  ['build', 'build'],
+  ['release_operate', 'release_operate'],
+  ['release_manage', 'release_manage'],
+  ['manage', 'manage'],
+])
+const ROLES = new Map<string, UserRole>([
+  ['owner', 'owner'],
+  ['admin', 'admin'],
+  ['developer', 'developer'],
+  ['qa_viewer', 'qa_viewer'],
+])
+const parseAbilities = (csv: string): Array<TokenAbility> =>
+  csv.split(',').flatMap((k) => {
+    const a = ABILITIES.get(k)
+    return a ? [a] : []
+  })
+
+const ALL_MAINTAINER = {
+  [P.flutterShop]: 'maintainer',
+  [P.internalAdmin]: 'maintainer',
+  [P.nativePayments]: 'maintainer',
+} satisfies Partial<Record<string, ProjectRole>>
+
 const BASE_PERSONAS: Array<DemoPersona> = [
   {
-    userId: USER_IDS.owner,
+    userId: U.owner,
     email: 'demo+owner@oore.build',
     displayName: 'Alex Chen',
     role: 'owner',
     token: 'demo-session-token-owner',
-    projectRoles: {
-      [PROJECT_IDS.flutterShop]: 'maintainer',
-      [PROJECT_IDS.internalAdmin]: 'maintainer',
-      [PROJECT_IDS.nativePayments]: 'maintainer',
-    },
+    projectRoles: ALL_MAINTAINER,
   },
   {
-    userId: USER_IDS.admin,
+    userId: U.admin,
     email: 'demo+admin@oore.build',
     displayName: 'Jamie Park',
     role: 'admin',
     token: 'demo-session-token-admin',
-    projectRoles: {
-      [PROJECT_IDS.flutterShop]: 'maintainer',
-      [PROJECT_IDS.internalAdmin]: 'maintainer',
-      [PROJECT_IDS.nativePayments]: 'maintainer',
-    },
+    projectRoles: ALL_MAINTAINER,
   },
   {
-    userId: USER_IDS.developer,
+    userId: U.developer,
     email: 'demo+developer@oore.build',
     displayName: 'Morgan Lee',
     role: 'developer',
     token: 'demo-session-token-developer',
     projectRoles: {
-      [PROJECT_IDS.flutterShop]: 'maintainer',
+      [P.flutterShop]: 'maintainer',
       [EXTRA_PROJECT_IDS.developerTools]: 'developer',
-      // Can change workflow settings but not which builds wait for approval.
-      [PROJECT_IDS.nativePayments]: 'developer',
+      [P.nativePayments]: 'developer',
     },
   },
   {
-    userId: USER_IDS.qaViewer,
+    userId: U.qaViewer,
     email: 'demo+qa@oore.build',
     displayName: 'Taylor Ruiz',
     role: 'qa_viewer',
     token: 'demo-session-token-qa',
-    projectRoles: {
-      [PROJECT_IDS.flutterShop]: 'viewer',
-      [PROJECT_IDS.nativePayments]: 'viewer',
-    },
+    projectRoles: { [P.flutterShop]: 'viewer', [P.nativePayments]: 'viewer' },
   },
 ]
-
 export const DEMO_PERSONAS = BASE_PERSONAS
 
-function clone<T>(value: T): T {
-  return structuredClone(value)
-}
+const GENERATED_APPS = rows(`
+Rider|Customer app for booking and tracking rides
+Driver|Driver app with trips, earnings and navigation
+Kitchen Display|Order screen for restaurant kitchens
+Merchant|Store owners manage menus, orders and payouts
+Loyalty|Points, rewards and member offers
+Warehouse Scanner|Barcode scanning for picking and stock counts
+Field Sales|Visits, quotes and orders for the sales team
+Support Chat|In-app chat with the support desk
+Fleet Tracker|Live vehicle positions for dispatchers
+Point of Sale|Tablet checkout for stores
+Courier|Pickup and delivery runs for couriers
+Inventory|Stock levels and transfers across stores
+Onboarding|Sign-up and identity checks for new partners
+Kiosk|Self-service ordering on a fixed tablet
+Wallet|Balance, top-ups and payment methods
+Partner Portal|Reports and settings for partner businesses
+Bookings|Appointments and table reservations
+Returns|Refunds and returned items
+Staff Rota|Shifts, swaps and time off`)
 
-/**
- * The apps that fill the list past its first page, so paging, search and
- * sorting have something believable to show.
- */
-const GENERATED_APPS: ReadonlyArray<readonly [name: string, about: string]> = [
-  ['Rider', 'Customer app for booking and tracking rides'],
-  ['Driver', 'Driver app with trips, earnings and navigation'],
-  ['Kitchen Display', 'Order screen for restaurant kitchens'],
-  ['Merchant', 'Store owners manage menus, orders and payouts'],
-  ['Loyalty', 'Points, rewards and member offers'],
-  ['Warehouse Scanner', 'Barcode scanning for picking and stock counts'],
-  ['Field Sales', 'Visits, quotes and orders for the sales team'],
-  ['Support Chat', 'In-app chat with the support desk'],
-  ['Fleet Tracker', 'Live vehicle positions for dispatchers'],
-  ['Point of Sale', 'Tablet checkout for stores'],
-  ['Courier', 'Pickup and delivery runs for couriers'],
-  ['Inventory', 'Stock levels and transfers across stores'],
-  ['Onboarding', 'Sign-up and identity checks for new partners'],
-  ['Kiosk', 'Self-service ordering on a fixed tablet'],
-  ['Wallet', 'Balance, top-ups and payment methods'],
-  ['Partner Portal', 'Reports and settings for partner businesses'],
-  ['Bookings', 'Appointments and table reservations'],
-  ['Returns', 'Refunds and returned items'],
-  ['Staff Rota', 'Shifts, swaps and time off'],
-]
-
-/** The first generated app is number 6: five demo apps come before it. */
 const FIRST_GENERATED = 6
-
-function generatedApp(number: number) {
-  return GENERATED_APPS[number - FIRST_GENERATED]
+function generatedRepoName(n: number): string {
+  if (n === 4) return 'acme-corp/developer-tools'
+  if (n === 5) return 'acme-corp/workflow-discovery'
+  const app = GENERATED_APPS[n - FIRST_GENERATED]
+  return app
+    ? `acme-corp/${app[0].toLowerCase().replaceAll(' ', '-')}`
+    : `acme-corp/service-${String(n).padStart(3, '0')}`
 }
 
-/** The repository behind a demo app, named after it. */
-function generatedRepositoryName(number: number): string {
-  if (number === 4) return 'acme-corp/developer-tools'
-  if (number === 5) return 'acme-corp/workflow-discovery'
-  const app = generatedApp(number)
-  if (!app) return `acme-corp/service-${String(number).padStart(3, '0')}`
-  return `acme-corp/${app[0].toLowerCase().replaceAll(' ', '-')}`
-}
-
-function makeGeneratedRepositories(): Array<IntegrationRepository> {
-  return Array.from({ length: 52 }, (_, index) => {
-    const number = index + 4
-    const suffix = String(number).padStart(3, '0')
+const makeGeneratedRepositories = (): Array<IntegrationRepository> =>
+  Array.from({ length: 52 }, (_, i) => {
+    const n = i + 4
     return {
-      id: `repo-${suffix}`,
+      id: `repo-${String(n).padStart(3, '0')}`,
       installation_id: 'install-001',
-      external_id: String(1_000 + number),
-      full_name: generatedRepositoryName(number),
-      default_branch: number % 3 === 0 ? 'develop' : 'main',
-      is_private: number % 4 !== 0,
-      allow_direct_macos_runner: number % 5 !== 0,
-      created_at: ago(86400 * (40 - (number % 20))),
-      updated_at: ago(3600 * number),
+      external_id: String(1_000 + n),
+      full_name: generatedRepoName(n),
+      default_branch: n % 3 === 0 ? 'develop' : 'main',
+      is_private: n % 4 !== 0,
+      allow_direct_macos_runner: n % 5 !== 0,
+      created_at: ago(D * (40 - (n % 20))),
+      updated_at: ago(H * n),
     }
   })
-}
 
-/** A valid discovered config file for demo repositories. */
-function demoWorkflowFile(
+const wf = (
   path: string,
   platforms: Array<'android' | 'ios'>,
   workflows: Array<string> = [],
   execution: Partial<NonNullable<RepositoryWorkflowPreview['execution']>> = {},
-): RepositoryWorkflowPreview {
-  return {
-    path,
-    valid: true,
-    errors: [],
-    workflows,
-    execution: {
-      platforms,
-      flutter_version: '3.24.3',
-      commands: { pre_build: ['flutter pub get'], build: [], post_build: [] },
-      isolation: 'host',
-      platform_build_args: { android: [], ios: [], macos: [] },
-      platform_commands: {},
-      env_keys: [],
-      artifact_patterns: ['build/app/outputs/flutter-apk/*.apk'],
-      ...execution,
+): RepositoryWorkflowPreview => ({
+  path,
+  valid: true,
+  errors: [],
+  workflows,
+  execution: {
+    platforms,
+    flutter_version: '3.24.3',
+    commands: { pre_build: ['flutter pub get'], build: [], post_build: [] },
+    isolation: 'host',
+    platform_build_args: { android: [], ios: [], macos: [] },
+    platform_commands: {},
+    env_keys: [],
+    artifact_patterns: ['build/app/outputs/flutter-apk/*.apk'],
+    ...execution,
+  },
+})
+
+const makePipeline = (
+  id: string,
+  project_id: string,
+  name: string,
+  config_path: string,
+  platform: 'android' | 'ios',
+  createdAgo: number,
+  updatedAgo: number,
+): Pipeline => ({
+  id,
+  project_id,
+  name,
+  config_path,
+  config_path_explicit: true,
+  execution_config: {
+    platforms: [platform],
+    flutter_version: '3.24.3',
+    commands: {
+      pre_build: ['flutter pub get'],
+      build: ['flutter test'],
+      post_build: [],
     },
-  }
-}
+    artifact_patterns: ['build/reports/**'],
+  },
+  trigger_config: { events: ['push'], branches: ['main'] },
+  concurrency: { cancel_previous: true, max_concurrent: 1 },
+  timeout_minutes: 60,
+  approval: { required: false, events: [] },
+  size_budget: { mode: 'warn', rules: [] },
+  enabled: true,
+  created_at: ago(createdAgo),
+  updated_at: ago(updatedAgo),
+})
 
-function makeGeneratedProjects(): Array<DemoProject> {
-  return GENERATED_APPS.map(([name, about], index) => {
-    const number = index + FIRST_GENERATED
-    const suffix = String(number).padStart(3, '0')
-    const hasSource = number !== 24
-    return {
-      id: `proj-demo-generated-${suffix}`,
-      name,
-      description: about,
-      repository_id: hasSource ? `repo-${suffix}` : undefined,
-      repository_full_name: hasSource
-        ? generatedRepositoryName(number)
-        : undefined,
-      repository_avatar_url:
-        number % 2 === 0 ? GITHUB_DEMO_AVATAR_URL : GITLAB_DEMO_AVATAR_URL,
-      default_branch: number % 3 === 0 ? 'develop' : 'main',
-      settings: {},
-      auto_add_pipelines: false,
-      created_by: USER_IDS.owner,
-      created_at: ago(86400 * number),
-      updated_at: ago(3600 * number),
-    }
-  })
-}
-
-function makeExtraProjects(): Array<DemoProject> {
-  return [
-    {
-      id: EXTRA_PROJECT_IDS.developerTools,
-      name: 'DeveloperTools',
-      description:
-        'Developer-owned tooling with project-level developer access',
-      repository_id: 'repo-004',
-      repository_full_name: generatedRepositoryName(4),
-      repository_avatar_url: GITHUB_DEMO_AVATAR_URL,
-      default_branch: 'main',
-      settings: {},
-      auto_add_pipelines: false,
-      created_by: USER_IDS.developer,
-      created_at: ago(86400 * 12),
-      updated_at: ago(3600 * 6),
-    },
-    {
-      id: EXTRA_PROJECT_IDS.workflowOnly,
-      name: 'WorkflowDiscovery',
-      description: 'Linked repository waiting for its first imported workflow',
-      repository_id: 'repo-005',
-      repository_full_name: generatedRepositoryName(5),
-      repository_avatar_url: GITLAB_DEMO_AVATAR_URL,
-      default_branch: 'main',
-      settings: {},
-      auto_add_pipelines: true,
-      created_by: USER_IDS.owner,
-      created_at: ago(86400 * 8),
-      updated_at: ago(3600 * 2),
-    },
-  ]
-}
-
-function makeDeveloperPipeline(): Pipeline {
-  return {
-    id: EXTRA_PIPELINE_IDS.developerTools,
-    project_id: EXTRA_PROJECT_IDS.developerTools,
-    name: 'Tooling Checks',
-    config_path: '.oore/tooling.yaml',
-    config_path_explicit: true,
-    execution_config: {
-      platforms: ['android'],
-      flutter_version: '3.24.3',
-      commands: {
-        pre_build: ['flutter pub get'],
-        build: ['flutter test'],
-        post_build: [],
-      },
-      artifact_patterns: ['build/reports/**'],
-    },
-    trigger_config: { events: ['push'], branches: ['main'] },
-    concurrency: { cancel_previous: true, max_concurrent: 1 },
-    timeout_minutes: 60,
-    approval: { required: false, events: [] },
-    size_budget: { mode: 'warn', rules: [] },
-    enabled: true,
-    created_at: ago(86400 * 10),
-    updated_at: ago(3600 * 4),
-  }
-}
-
-function makePaginatedPipelines(): Array<Pipeline> {
-  const groups = [
-    { name: 'Android smoke', count: 8, platform: 'android' },
-    { name: 'iOS regression', count: 8, platform: 'ios' },
-    { name: 'Release candidate', count: 9, platform: 'android' },
-  ] as const
-
-  return groups.flatMap((group, groupIndex) =>
-    Array.from({ length: group.count }, (_, index) => {
-      const number = String(index + 1).padStart(2, '0')
-      const sequence = groupIndex * 10 + index
-      return {
-        id: `pipe-demo-paginated-${groupIndex + 1}-${number}`,
-        project_id: PAGINATED_PIPELINE_PROJECT_ID,
-        name: `${group.name} ${number}`,
-        config_path: `.oore/${group.name.toLowerCase().replaceAll(' ', '-')}-${number}.yaml`,
-        config_path_explicit: true,
-        execution_config: {
-          platforms: [group.platform],
-          flutter_version: '3.24.3',
-          commands: {
-            pre_build: ['flutter pub get'],
-            build: ['flutter test'],
-            post_build: [],
-          },
-          artifact_patterns: ['build/reports/**'],
-        },
-        trigger_config: { events: ['push'], branches: ['main'] },
-        concurrency: { cancel_previous: true, max_concurrent: 1 },
-        timeout_minutes: 60,
-        approval: { required: false, events: [] },
-        size_budget: { mode: 'warn', rules: [] },
-        enabled: true,
-        created_at: ago(86400 * (30 - sequence)),
-        updated_at: ago(3600 * (30 - sequence)),
-      } satisfies Pipeline
+const makePaginatedPipelines = (): Array<Pipeline> =>
+  (
+    [
+      ['Android smoke', 8, 'android'],
+      ['iOS regression', 8, 'ios'],
+      ['Release candidate', 9, 'android'],
+    ] as const
+  ).flatMap(([name, count, platform], gi) =>
+    Array.from({ length: count }, (_, i) => {
+      const num = String(i + 1).padStart(2, '0')
+      const seq = gi * 10 + i
+      return makePipeline(
+        `pipe-demo-paginated-${gi + 1}-${num}`,
+        PAGINATED_PIPELINE_PROJECT_ID,
+        `${name} ${num}`,
+        `.oore/${name.toLowerCase().replaceAll(' ', '-')}-${num}.yaml`,
+        platform,
+        D * (30 - seq),
+        H * (30 - seq),
+      )
     }),
   )
-}
 
-function makeExtraBuilds(): Array<Build> {
-  const common = {
-    project_id: EXTRA_PROJECT_IDS.developerTools,
-    pipeline_id: EXTRA_PIPELINE_IDS.developerTools,
-    branch: 'main',
-    config_snapshot: {},
-  }
-  return [
-    {
-      ...common,
-      id: EXTRA_BUILD_IDS.scheduled,
-      build_number: 12,
-      status: 'scheduled',
-      trigger_type: 'schedule',
-      queued_at: ago(900),
-      created_at: ago(900),
-      updated_at: ago(900),
+const EXTRA_STATUSES = new Map<string, Build['status']>([
+  ['scheduled', 'scheduled'],
+  ['assigned', 'assigned'],
+  ['expired', 'expired'],
+  ['queued', 'queued'],
+])
+const EXTRA_TRIGGERS = new Map<string, Build['trigger_type']>([
+  ['schedule', 'schedule'],
+  ['api', 'api'],
+])
+const makeExtraBuilds = (): Array<Build> =>
+  // id|proj|pipe|num|status|trigger|branch|queued|updated|finished|runner|policy
+  rows(`
+${EXTRA_BUILD_IDS.scheduled}|${EXTRA_PROJECT_IDS.developerTools}|${EXTRA_PIPELINE_IDS.developerTools}|12|scheduled|schedule|main|900|900|||
+${EXTRA_BUILD_IDS.assigned}|${EXTRA_PROJECT_IDS.developerTools}|${EXTRA_PIPELINE_IDS.developerTools}|11|assigned|api|main|1800|1200||runner-demo-busy-003|
+${EXTRA_BUILD_IDS.expired}|${EXTRA_PROJECT_IDS.developerTools}|${EXTRA_PIPELINE_IDS.developerTools}|10|expired|schedule|main|${D * 2}|${D}|${D}||
+${EXTRA_BUILD_IDS.policyBlocked}|${P.internalAdmin}|${PIPELINE_IDS.adminAndroid}|90|queued|api|develop|600|600|||repository_unavailable`).map(
+    ([id, proj, pipe, num, st, trig, br, q, u, fin, runner, policy]) => {
+      const b: Build = {
+        id,
+        project_id: proj,
+        pipeline_id: pipe,
+        build_number: Number(num),
+        status: EXTRA_STATUSES.get(st) ?? 'queued',
+        trigger_type: EXTRA_TRIGGERS.get(trig) ?? 'api',
+        branch: br,
+        config_snapshot: {},
+        queued_at: ago(Number(q)),
+        created_at: ago(Number(q)),
+        updated_at: ago(Number(u)),
+      }
+      if (fin) b.finished_at = ago(Number(fin))
+      if (runner) b.runner_id = runner
+      if (policy === 'repository_unavailable') {
+        b.runner_policy_block_reason = policy
+      }
+      return b
     },
-    {
-      ...common,
-      id: EXTRA_BUILD_IDS.assigned,
-      build_number: 11,
-      status: 'assigned',
-      trigger_type: 'api',
-      runner_id: 'runner-demo-busy-003',
-      queued_at: ago(1800),
-      created_at: ago(1800),
-      updated_at: ago(1200),
-    },
-    {
-      ...common,
-      id: EXTRA_BUILD_IDS.expired,
-      build_number: 10,
-      status: 'expired',
-      trigger_type: 'schedule',
-      queued_at: ago(86400 * 2),
-      finished_at: ago(86400),
-      created_at: ago(86400 * 2),
-      updated_at: ago(86400),
-    },
-    {
-      id: EXTRA_BUILD_IDS.policyBlocked,
-      project_id: PROJECT_IDS.internalAdmin,
-      pipeline_id: PIPELINE_IDS.adminAndroid,
-      build_number: 90,
-      status: 'queued',
-      trigger_type: 'api',
-      branch: 'develop',
-      config_snapshot: {},
-      runner_policy_block_reason: 'repository_unavailable',
-      queued_at: ago(600),
-      created_at: ago(600),
-      updated_at: ago(600),
-    },
-  ]
-}
+  )
 
-export type DemoDeviceLogin = Omit<
-  DeviceLoginRequestSummary,
-  'role' | 'available_abilities'
->
+const makeApiTokens = (): Array<ApiTokenSummary> =>
+  rows(`
+token-demo-mcp-001|Example Chat (MCP)|oore_chat7e21|owner|${U.owner}|demo+owner@oore.build|${D * 2}|${-D * 88}|1500|read,build|1||||
+token-demo-svc-001|GitHub Actions|oore_gha7c02f|developer|${U.deployBot}|deploy-bot|${D * 4 + H * 2}|${-D * 86}|1500|read,build|1|svc||${P.flutterShop}|demo+admin@oore.build
+token-demo-001|Production deploys|oore_prod4a1c|developer|${U.owner}|demo+owner@oore.build|${D * 48}||480|read,build,release_operate,manage|0||||
+token-demo-002|Release automation|oore_rel8b20e|admin|${U.admin}|demo+admin@oore.build|${D * 21}|${-D * 30}|${H * 3}|read,build,release_operate,release_manage|1||release_manage|${P.flutterShop}|
+token-demo-003|Local CLI|oore_cli53f9d|developer|${U.developer}|demo+developer@oore.build|${D * 7}||${H * 18}|read,build|1||build||
+token-demo-004|Old build agent|oore_old0c77a|developer|${U.developer}|demo+developer@oore.build|${D * 120}|${D * 30}|${D * 31}|read,build,release_operate,manage|0|exp|||
+token-demo-005|Retired integration|oore_ret19e4b|qa_viewer|${U.owner}|demo+owner@oore.build|${D * 180}||${D * 90}|read|0|rev|||`).map(
+    ([
+      id,
+      name,
+      prefix,
+      role,
+      created_by,
+      created_by_email,
+      c,
+      exp,
+      used,
+      ab,
+      chosen,
+      flags,
+      appr,
+      projs,
+      issuedBy,
+    ]) => {
+      const token: ApiTokenSummary = {
+        id,
+        name,
+        prefix,
+        role: ROLES.get(role) ?? 'developer',
+        created_by,
+        created_by_email,
+        created_at: ago(Number(c)),
+        expires_at: exp ? ago(Number(exp)) : null,
+        last_used_at: ago(Number(used)),
+        is_expired: flags === 'exp',
+        is_revoked: flags === 'rev',
+        abilities: parseAbilities(ab),
+        abilities_chosen: chosen === '1',
+        project_ids: projs ? projs.split(',') : [],
+      }
+      if (flags === 'svc') token.service_account = true
+      if (issuedBy) token.issued_by_email = issuedBy
+      if (appr) token.approval_abilities = parseAbilities(appr)
+      return token
+    },
+  )
 
-function makeDeviceLogins(): Array<DemoDeviceLogin> {
-  return [
-    {
-      user_code: 'ABCD-EFGH',
-      client_name: 'oore CLI on build-box',
-      requester_ip: '203.0.113.24',
-      requester_user_agent: 'oore/0.1.60 (linux; x86_64)',
-      created_at: ago(40),
-      expires_at: ago(40 - 600),
+const RUNNER_STATUSES = new Map<string, Runner['status']>([
+  ['busy', 'busy'],
+  ['draining', 'draining'],
+])
+const makeExtraRunners = (): Array<Runner> =>
+  rows(`
+runner-demo-busy-003|mac-studio-busy|busy|8|${U.admin}|30|97,27,32,14,61|warning
+runner-demo-draining-004|mac-mini-draining|draining|20|${U.owner}|25|12,6,16,188,44|`).map(
+    ([id, name, st, seen, by, days, metrics, pressure]) => {
+      const [cpu, mu, mt, df, cache] = metrics.split(',').map(Number)
+      const s = Number(seen)
+      const r: Runner = {
+        id,
+        name,
+        status: RUNNER_STATUSES.get(st) ?? 'busy',
+        capabilities: { os: 'macOS', arch: 'arm64', xcode: '15.4' },
+        labels: ['arm64', 'macos', 'macos-14', 'xcode-15'],
+        custom_labels: [],
+        metrics: {
+          cpu_percent: cpu,
+          memory_used_bytes: mu * GIB,
+          memory_total_bytes: mt * GIB,
+          disk_free_bytes: df * GIB,
+          disk_total_bytes: 494 * GIB,
+          cache_bytes: cache * GIB,
+          collected_at: ago(s),
+        },
+        last_heartbeat_at: ago(s),
+        registered_by: by,
+        created_at: ago(D * Number(days)),
+        updated_at: ago(s),
+      }
+      if (pressure === 'warning') r.disk_pressure = 'warning'
+      return r
+    },
+  )
+
+const makeDeviceLogins = (): Array<DemoDeviceLogin> =>
+  rows(`
+ABCD-EFGH|oore CLI on build-box|203.0.113.24|oore/0.1.60 (linux; x86_64)|40
+BCDF-GHJK|oore CLI on ci-runner-3|198.51.100.7|oore/0.1.60 (linux; aarch64)|95`).map(
+    ([user_code, client_name, requester_ip, requester_user_agent, at]) => ({
+      user_code,
+      client_name,
+      requester_ip,
+      requester_user_agent,
+      created_at: ago(Number(at)),
+      expires_at: ago(Number(at) - 600),
       status: 'pending',
-    },
-    {
-      user_code: 'BCDF-GHJK',
-      client_name: 'oore CLI on ci-runner-3',
-      requester_ip: '198.51.100.7',
-      requester_user_agent: 'oore/0.1.60 (linux; aarch64)',
-      created_at: ago(95),
-      expires_at: ago(95 - 600),
-      status: 'pending',
-    },
-  ]
-}
+    }),
+  )
 
-export type DemoMcpOAuthRequest = Omit<
-  McpOAuthRequestSummary,
-  'role' | 'available_abilities'
-> & { request: string; state: string }
-
-function makeMcpOAuthRequests(): Array<DemoMcpOAuthRequest> {
-  return [
-    {
-      request: 'demo-chat',
-      client_id: 'https://chat.example.com/oauth/client-metadata.json',
-      client_host: 'chat.example.com',
-      client_name: 'Example Chat',
-      client_uri: 'https://chat.example.com/',
+const makeMcpOAuthRequests = (): Array<DemoMcpOAuthRequest> =>
+  rows(`
+demo-chat|https://chat.example.com/oauth/client-metadata.json|chat.example.com|Example Chat|https://chat.example.com/|https://chat.example.com/api/mcp/auth_callback|chat.example.com|0|read,build|203.0.113.80|30
+demo-local|https://tools.example.dev/mcp/client.json|tools.example.dev|Example Desktop Agent||http://127.0.0.1:33418/callback|127.0.0.1:33418|1|read,build,release_operate|198.51.100.12|70`).map(
+    ([
+      request,
+      client_id,
+      client_host,
+      client_name,
+      client_uri,
+      redirect_uri,
+      redirect_host,
+      local,
+      ab,
+      requester_ip,
+      at,
+    ]) => ({
+      request,
+      client_id,
+      client_host,
+      client_name,
+      client_uri: client_uri || null,
       logo_uri: null,
-      redirect_uri: 'https://chat.example.com/api/mcp/auth_callback',
-      redirect_host: 'chat.example.com',
-      redirect_is_local: false,
-      requested_abilities: ['read', 'build'],
-      requester_ip: '203.0.113.80',
-      created_at: ago(30),
-      expires_at: ago(30 - 600),
+      redirect_uri,
+      redirect_host,
+      redirect_is_local: local === '1',
+      requested_abilities: parseAbilities(ab),
+      requester_ip,
+      created_at: ago(Number(at)),
+      expires_at: ago(Number(at) - 600),
       status: 'pending',
       state: 'demo-state',
-    },
-    {
-      request: 'demo-local',
-      client_id: 'https://tools.example.dev/mcp/client.json',
-      client_host: 'tools.example.dev',
-      client_name: 'Example Desktop Agent',
-      client_uri: null,
-      logo_uri: null,
-      redirect_uri: 'http://127.0.0.1:33418/callback',
-      redirect_host: '127.0.0.1:33418',
-      redirect_is_local: true,
-      requested_abilities: ['read', 'build', 'release_operate'],
-      requester_ip: '198.51.100.12',
-      created_at: ago(70),
-      expires_at: ago(70 - 600),
-      status: 'pending',
-      state: 'demo-state',
-    },
-  ]
-}
+    }),
+  )
 
-function demoApiToken(
-  seed: Pick<
-    ApiTokenSummary,
-    | 'id'
-    | 'name'
-    | 'prefix'
-    | 'role'
-    | 'created_by'
-    | 'created_by_email'
-    | 'created_at'
-    | 'last_used_at'
-    | 'abilities'
-  > &
-    Partial<ApiTokenSummary>,
-): ApiTokenSummary {
-  return {
-    expires_at: null,
-    is_expired: false,
-    is_revoked: false,
-    abilities_chosen: true,
-    project_ids: [],
-    ...seed,
-  }
-}
-
-function makeApiTokens(): Array<ApiTokenSummary> {
-  return [
-    demoApiToken({
-      id: 'token-demo-mcp-001',
-      name: 'Example Chat (MCP)',
-      prefix: 'oore_chat7e21',
-      role: 'owner',
-      created_by: USER_IDS.owner,
-      created_by_email: 'demo+owner@oore.build',
-      created_at: ago(86400 * 2),
-      expires_at: ago(-86400 * 88),
-      last_used_at: ago(60 * 25),
-      abilities: ['read', 'build'],
-    }),
-    demoApiToken({
-      id: 'token-demo-svc-001',
-      name: 'GitHub Actions',
-      prefix: 'oore_gha7c02f',
-      role: 'developer',
-      created_by: USER_IDS.deployBot,
-      created_by_email: 'deploy-bot',
-      service_account: true,
-      issued_by_email: 'demo+admin@oore.build',
-      created_at: ago(86400 * 4 + 3600 * 2),
-      expires_at: ago(-86400 * 86),
-      last_used_at: ago(60 * 25),
-      abilities: ['read', 'build'],
-      project_ids: [PROJECT_IDS.flutterShop],
-    }),
-    demoApiToken({
-      id: 'token-demo-001',
-      name: 'Production deploys',
-      prefix: 'oore_prod4a1c',
-      role: 'developer',
-      created_by: USER_IDS.owner,
-      created_by_email: 'demo+owner@oore.build',
-      created_at: ago(86400 * 48),
-      last_used_at: ago(60 * 8),
-      abilities: ['read', 'build', 'release_operate', 'manage'],
-      abilities_chosen: false,
-    }),
-    demoApiToken({
-      id: 'token-demo-002',
-      name: 'Release automation',
-      prefix: 'oore_rel8b20e',
-      role: 'admin',
-      created_by: USER_IDS.admin,
-      created_by_email: 'demo+admin@oore.build',
-      created_at: ago(86400 * 21),
-      expires_at: ago(-86400 * 30),
-      last_used_at: ago(3600 * 3),
-      abilities: ['read', 'build', 'release_operate', 'release_manage'],
-      approval_abilities: ['release_manage'],
-      project_ids: [PROJECT_IDS.flutterShop],
-    }),
-    demoApiToken({
-      id: 'token-demo-003',
-      name: 'Local CLI',
-      prefix: 'oore_cli53f9d',
-      role: 'developer',
-      created_by: USER_IDS.developer,
-      created_by_email: 'demo+developer@oore.build',
-      created_at: ago(86400 * 7),
-      last_used_at: ago(3600 * 18),
-      abilities: ['read', 'build'],
-      approval_abilities: ['build'],
-    }),
-    demoApiToken({
-      id: 'token-demo-004',
-      name: 'Old build agent',
-      prefix: 'oore_old0c77a',
-      role: 'developer',
-      created_by: USER_IDS.developer,
-      created_by_email: 'demo+developer@oore.build',
-      created_at: ago(86400 * 120),
-      expires_at: ago(86400 * 30),
-      last_used_at: ago(86400 * 31),
-      is_expired: true,
-      abilities: ['read', 'build', 'release_operate', 'manage'],
-      abilities_chosen: false,
-    }),
-    demoApiToken({
-      id: 'token-demo-005',
-      name: 'Retired integration',
-      prefix: 'oore_ret19e4b',
-      role: 'qa_viewer',
-      created_by: USER_IDS.owner,
-      created_by_email: 'demo+owner@oore.build',
-      created_at: ago(86400 * 180),
-      last_used_at: ago(86400 * 90),
-      is_revoked: true,
-      abilities: ['read'],
-      abilities_chosen: false,
-    }),
-  ]
-}
-
-interface DemoUserProjectRoles {
-  [userId: string]: ProjectRole
-}
-
-interface DemoProjectRoles {
-  [projectId: string]: DemoUserProjectRoles
-}
-
-function makeProjectRoles(personas: Array<DemoPersona>): DemoProjectRoles {
-  const roles: DemoProjectRoles = {}
+const makeProjectRoles = (personas: Array<DemoPersona>) => {
+  const roles: Partial<Record<string, Record<string, ProjectRole>>> = {}
   for (const persona of personas) {
-    for (const [projectId, role] of Object.entries(persona.projectRoles)) {
-      if (!role) continue
-      roles[projectId] ??= {}
-      roles[projectId][persona.userId] = role
+    for (const [pid, role] of Object.entries(persona.projectRoles)) {
+      if (role) (roles[pid] ??= {})[persona.userId] = role
     }
   }
   return roles
 }
 
-export function createDemoState(
-  scenario: DemoScenario = 'operating',
-): DemoState {
+export function createDemoState(scenario: DemoScenario = 'operating') {
   const empty = scenario === 'empty' || scenario === 'setup'
+  const isSetup = scenario === 'setup'
   const personas = clone(BASE_PERSONAS)
-  const users = [
+  const users: Array<User> = [
     ...clone(demoUsers),
     {
       id: 'usr-demo-disabled-006',
       email: 'demo+disabled@oore.build',
       display_name: 'Riley Disabled',
-      role: 'developer' as const,
-      status: 'disabled' as const,
-      created_at: ago(86400 * 45),
-      updated_at: ago(86400 * 4),
+      role: 'developer',
+      status: 'disabled',
+      created_at: ago(D * 45),
+      updated_at: ago(D * 4),
     },
   ]
-
-  const member = (userId: string) => {
-    const user = users.find((candidate) => candidate.id === userId)
-    return user
-      ? { user_id: user.id, email: user.email, name: user.display_name }
-      : null
-  }
-  const members = (userIds: Array<string>) =>
-    userIds.flatMap((id) => member(id) ?? [])
+  const members = (ids: Array<string>) =>
+    ids.flatMap((id) => {
+      const u = users.find((c) => c.id === id)
+      return u ? [{ user_id: u.id, email: u.email, name: u.display_name }] : []
+    })
 
   const projects: Array<DemoProject> = empty
     ? []
     : [
-        ...clone(demoProjects).map((project) => ({
-          ...project,
-          repository_id: project.repository_id?.split(':').at(-1),
+        ...clone(demoProjects).map((p) => ({
+          ...p,
+          repository_id: p.repository_id?.split(':').at(-1),
         })),
-        ...makeExtraProjects(),
-        ...makeGeneratedProjects(),
+        {
+          id: EXTRA_PROJECT_IDS.developerTools,
+          name: 'DeveloperTools',
+          description:
+            'Developer-owned tooling with project-level developer access',
+          repository_id: 'repo-004',
+          repository_full_name: generatedRepoName(4),
+          repository_avatar_url: GITHUB_DEMO_AVATAR_URL,
+          default_branch: 'main',
+          settings: {},
+          auto_add_pipelines: false,
+          created_by: U.developer,
+          created_at: ago(D * 12),
+          updated_at: ago(H * 6),
+        },
+        {
+          id: EXTRA_PROJECT_IDS.workflowOnly,
+          name: 'WorkflowDiscovery',
+          description:
+            'Linked repository waiting for its first imported workflow',
+          repository_id: 'repo-005',
+          repository_full_name: generatedRepoName(5),
+          repository_avatar_url: GITLAB_DEMO_AVATAR_URL,
+          default_branch: 'main',
+          settings: {},
+          auto_add_pipelines: true,
+          created_by: U.owner,
+          created_at: ago(D * 8),
+          updated_at: ago(H * 2),
+        },
+        ...GENERATED_APPS.map(([name, description], i) => {
+          const n = i + FIRST_GENERATED
+          const s = String(n).padStart(3, '0')
+          const hasSrc = n !== 24
+          return {
+            id: `proj-demo-generated-${s}`,
+            name,
+            description,
+            repository_id: hasSrc ? `repo-${s}` : undefined,
+            repository_full_name: hasSrc ? generatedRepoName(n) : undefined,
+            repository_avatar_url:
+              n % 2 === 0 ? GITHUB_DEMO_AVATAR_URL : GITLAB_DEMO_AVATAR_URL,
+            default_branch: n % 3 === 0 ? 'develop' : 'main',
+            settings: {},
+            auto_add_pipelines: false,
+            created_by: U.owner,
+            created_at: ago(D * n),
+            updated_at: ago(H * n),
+          }
+        }),
       ]
-  const pipelines: Array<Pipeline> = empty
-    ? []
-    : [
-        ...clone(demoPipelines),
-        makeDeveloperPipeline(),
-        ...makePaginatedPipelines(),
-      ]
-  const builds: Array<Build> = empty
-    ? []
-    : [...clone(demoBuilds), ...makeExtraBuilds()]
-  const repositories = empty ? {} : clone(demoRepositories)
+
+  const repositories: Partial<Record<string, Array<IntegrationRepository>>> =
+    empty ? {} : clone(demoRepositories)
   if (!empty) {
     repositories[INTEGRATION_IDS.github] = [
       ...(repositories[INTEGRATION_IDS.github] ?? []),
@@ -861,87 +634,16 @@ export function createDemoState(
     ]
   }
 
-  const GIB = 1024 ** 3
-  const demoRunner = (
-    id: string,
-    name: string,
-    status: Runner['status'],
-    seenAgo: number,
-    registeredBy: string,
-    createdDaysAgo: number,
-    cpuPercent: number,
-    memUsedGb: number,
-    memTotalGb: number,
-    diskFreeGb: number,
-    cacheGb: number,
-    diskPressure?: Runner['disk_pressure'],
-  ): Runner => {
-    const runner: Runner = {
-      id,
-      name,
-      status,
-      capabilities: { os: 'macOS', arch: 'arm64', xcode: '15.4' },
-      labels: ['arm64', 'macos', 'macos-14', 'xcode-15'],
-      custom_labels: [],
-      metrics: {
-        cpu_percent: cpuPercent,
-        memory_used_bytes: memUsedGb * GIB,
-        memory_total_bytes: memTotalGb * GIB,
-        disk_free_bytes: diskFreeGb * GIB,
-        disk_total_bytes: 494 * GIB,
-        cache_bytes: cacheGb * GIB,
-        collected_at: ago(seenAgo),
-      },
-      last_heartbeat_at: ago(seenAgo),
-      registered_by: registeredBy,
-      created_at: ago(86400 * createdDaysAgo),
-      updated_at: ago(seenAgo),
-    }
-    if (diskPressure) runner.disk_pressure = diskPressure
-    return runner
-  }
-
-  // A Complete profile install enrolls this Mac as the first runner.
-  const runners: Array<Runner> =
-    scenario === 'setup'
-      ? []
-      : scenario === 'empty'
-        ? demoRunners.slice(1, 2).map((runner) => ({
-            ...clone(runner),
-            name: 'this-mac',
-            status: 'online' as const,
-            last_heartbeat_at: ago(10),
-          }))
-        : [
-            ...clone(demoRunners),
-            demoRunner(
-              'runner-demo-busy-003',
-              'mac-studio-busy',
-              'busy',
-              8,
-              USER_IDS.admin,
-              30,
-              97,
-              27,
-              32,
-              14,
-              61,
-              'warning',
-            ),
-            demoRunner(
-              'runner-demo-draining-004',
-              'mac-mini-draining',
-              'draining',
-              20,
-              USER_IDS.owner,
-              25,
-              12,
-              6,
-              16,
-              188,
-              44,
-            ),
-          ]
+  const runners: Array<Runner> = isSetup
+    ? []
+    : scenario === 'empty'
+      ? demoRunners.slice(1, 2).map((r) => ({
+          ...clone(r),
+          name: 'this-mac',
+          status: 'online' as const,
+          last_heartbeat_at: ago(10),
+        }))
+      : [...clone(demoRunners), ...makeExtraRunners()]
 
   const notificationChannels: Array<NotificationChannel> = empty
     ? []
@@ -950,30 +652,16 @@ export function createDemoState(
         {
           id: 'notif-demo-disabled-004',
           name: 'Paused release webhook',
-          channel_type: 'webhook' as const,
+          channel_type: 'webhook',
           enabled: false,
           events: ['succeeded'],
           has_url: true,
           has_secret: false,
           has_smtp_config: false,
           slack_mentions: [],
-          created_by: USER_IDS.admin,
-          created_at: ago(86400 * 20),
-          updated_at: ago(86400 * 5),
-        },
-      ]
-  const notificationDeliveries: Array<NotificationDelivery> = empty
-    ? []
-    : [
-        ...clone(demoNotificationDeliveries),
-        {
-          id: 'delivery-demo-pending-006',
-          channel_id: notificationChannels[0].id,
-          build_id: EXTRA_BUILD_IDS.scheduled,
-          event_type: 'timed_out',
-          status: 'pending' as const,
-          attempt_count: 0,
-          created_at: ago(120),
+          created_by: U.admin,
+          created_at: ago(D * 20),
+          updated_at: ago(D * 5),
         },
       ]
   const artifacts = empty ? {} : clone(demoArtifacts)
@@ -1006,9 +694,17 @@ export function createDemoState(
     ]
   }
 
-  const DAY = 86_400
   const PLAY_EMAIL = 'oore-publisher@oore-demo.iam.gserviceaccount.com'
   const NOT_INVITED = 'build.oore.demo.payments'
+  const shopPlayCheck: GooglePlayCredentialsTestResponse = {
+    ok: true,
+    service_account_secret: 'PLAY_SERVICE_ACCOUNT',
+    message: `${PLAY_EMAIL} can publish build.oore.demo.shop on Google Play.`,
+    package_name: 'build.oore.demo.shop',
+    service_account_email: PLAY_EMAIL,
+    checked_at: ago(2 * H),
+  }
+
   const testerGroups = new Map<string, TesterGroup>()
   const appStoreConfigs = new Map<
     string,
@@ -1023,20 +719,18 @@ export function createDemoState(
   const playChecks = new Map<string, GooglePlayCredentialsTestResponse>()
 
   if (!empty) {
-    testerGroups.set('tg-demo-qa', {
-      id: 'tg-demo-qa',
-      name: 'QA team',
-      members: members([USER_IDS.qaViewer, USER_IDS.developer, USER_IDS.admin]),
-      created_at: ago(DAY * 20),
-      updated_at: ago(DAY * 3),
-    })
-    testerGroups.set('tg-demo-design', {
-      id: 'tg-demo-design',
-      name: 'Design review',
-      members: members([USER_IDS.owner, USER_IDS.qaViewer]),
-      created_at: ago(DAY * 12),
-      updated_at: ago(DAY * 12),
-    })
+    for (const [id, name, ids, c, u] of [
+      ['tg-demo-qa', 'QA team', [U.qaViewer, U.developer, U.admin], 20, 3],
+      ['tg-demo-design', 'Design review', [U.owner, U.qaViewer], 12, 12],
+    ] as const) {
+      testerGroups.set(id, {
+        id,
+        name,
+        members: members([...ids]),
+        created_at: ago(D * c),
+        updated_at: ago(D * u),
+      })
+    }
     appStoreConfigs.set(PIPELINE_IDS.paymentsAll, {
       config: {
         enabled: true,
@@ -1052,23 +746,15 @@ export function createDemoState(
         submit_for_review: false,
         phased_release: false,
       },
-      updated_at: ago(DAY * 2),
+      updated_at: ago(D * 2),
     })
-    playConnections.set(PROJECT_IDS.flutterShop, {
+    playConnections.set(P.flutterShop, {
       service_account_secret: 'PLAY_SERVICE_ACCOUNT',
       package_name: 'build.oore.demo.shop',
-      last_check: {
-        ok: true,
-        service_account_secret: 'PLAY_SERVICE_ACCOUNT',
-        message: `${PLAY_EMAIL} can publish build.oore.demo.shop on Google Play.`,
-        package_name: 'build.oore.demo.shop',
-        service_account_email: PLAY_EMAIL,
-        checked_at: ago(2 * 3_600),
-      },
-      updated_at: ago(5 * DAY),
+      last_check: shopPlayCheck,
+      updated_at: ago(5 * D),
     })
-    // Google refuses this one: the service account was never invited.
-    playConnections.set(PROJECT_IDS.nativePayments, {
+    playConnections.set(P.nativePayments, {
       service_account_secret: 'PLAY_SERVICE_ACCOUNT',
       package_name: NOT_INVITED,
       last_check: {
@@ -1077,11 +763,11 @@ export function createDemoState(
         message: `${PLAY_EMAIL} is not invited for ${NOT_INVITED} in Play Console.`,
         package_name: NOT_INVITED,
         service_account_email: PLAY_EMAIL,
-        checked_at: ago(26 * 3_600),
+        checked_at: ago(26 * H),
       },
-      updated_at: ago(2 * DAY),
+      updated_at: ago(2 * D),
     })
-    appStoreConnections.set(PROJECT_IDS.flutterShop, {
+    appStoreConnections.set(P.flutterShop, {
       key_id: DEMO_SHARED_KEY_ID,
       bundle_id: 'build.oore.demo.shop',
       last_check: {
@@ -1089,14 +775,13 @@ export function createDemoState(
         message:
           'Key T8K2L4M6NP can reach build.oore.demo.shop in App Store Connect.',
         bundle_id: 'build.oore.demo.shop',
-        checked_at: ago(3 * 3_600),
+        checked_at: ago(3 * H),
       },
-      updated_at: ago(5 * DAY),
+      updated_at: ago(5 * D),
     })
     playConfigs.set(PIPELINE_IDS.shopAndroid, {
       config: {
         enabled: true,
-        // Follows the app's Google Play connection.
         service_account_secret: '',
         track: 'production',
         rollout_percent: 5,
@@ -1105,180 +790,245 @@ export function createDemoState(
         release_notes_locale: 'en-US',
         upload_mapping: true,
       },
-      updated_at: ago(5 * DAY),
+      updated_at: ago(5 * D),
     })
-    playChecks.set(PIPELINE_IDS.shopAndroid, {
-      ok: true,
-      service_account_secret: 'PLAY_SERVICE_ACCOUNT',
-      message: `${PLAY_EMAIL} can publish build.oore.demo.shop on Google Play.`,
-      package_name: 'build.oore.demo.shop',
-      service_account_email: PLAY_EMAIL,
-      checked_at: ago(2 * 3_600),
-    })
+    playChecks.set(PIPELINE_IDS.shopAndroid, { ...shopPlayCheck })
   }
 
+  const secret = (
+    name: string,
+    scope: SecretSummary['scope'],
+    c: number,
+    u: number,
+    project_id?: string,
+    pipeline_id?: string,
+  ): SecretSummary => {
+    const s: SecretSummary = {
+      name,
+      scope,
+      created_at: ago(c),
+      updated_at: ago(u),
+    }
+    if (project_id) s.project_id = project_id
+    if (pipeline_id) s.pipeline_id = pipeline_id
+    return s
+  }
   const secrets: Array<SecretSummary> = [
-    {
-      name: 'SENTRY_AUTH_TOKEN',
-      scope: 'instance',
-      created_at: ago(30 * DAY),
-      updated_at: ago(12 * DAY),
-    },
-    {
-      // The shared Google Play service account, shown under store keys.
-      name: 'PLAY_SERVICE_ACCOUNT',
-      scope: 'instance',
-      created_at: ago(40 * DAY),
-      updated_at: ago(40 * DAY),
-    },
+    secret('SENTRY_AUTH_TOKEN', 'instance', 30 * D, 12 * D),
+    secret('PLAY_SERVICE_ACCOUNT', 'instance', 40 * D, 40 * D),
     ...(empty
       ? []
       : [
-          {
-            name: 'PLAY_SERVICE_ACCOUNT',
-            scope: 'project' as const,
-            project_id: PROJECT_IDS.flutterShop,
-            created_at: ago(9 * DAY),
-            updated_at: ago(9 * DAY),
-          },
-          {
-            name: 'SENTRY_AUTH_TOKEN',
-            scope: 'pipeline' as const,
-            project_id: PROJECT_IDS.flutterShop,
-            pipeline_id: PIPELINE_IDS.shopAndroid,
-            created_at: ago(2 * DAY),
-            updated_at: ago(3_600),
-          },
+          secret(
+            'PLAY_SERVICE_ACCOUNT',
+            'project',
+            9 * D,
+            9 * D,
+            P.flutterShop,
+          ),
+          secret(
+            'SENTRY_AUTH_TOKEN',
+            'pipeline',
+            2 * D,
+            H,
+            P.flutterShop,
+            PIPELINE_IDS.shopAndroid,
+          ),
         ]),
   ]
 
-  const state: DemoState = {
+  const record = <V>(init: Partial<Record<string, V>> = {}) => init
+  const externalAccessNetwork: ExternalAccessNetworkSettings = {
+    allowed_origins: [],
+    source: 'default',
+    updated_at: ago(D * 30),
+  }
+  const trustedProxy: TrustedProxySettingsPublic = {
+    user_email_header: 'x-oore-user-email',
+    trusted_proxy_cidrs: [],
+    has_shared_secret: false,
+    has_warpgate_ticket: false,
+    updated_at: ago(D * 30),
+  }
+  const setupStatus: SetupStatus = {
+    instance_id: DEMO_INSTANCE_ID,
+    state: isSetup ? 'bootstrap_pending' : 'ready',
+    runtime_mode: empty ? 'local' : 'remote',
+    remote_auth_mode: 'oidc',
+    setup_mode: isSetup,
+    is_configured: !isSetup,
+  }
+
+  const pipelines: Array<Pipeline> = empty
+    ? []
+    : [
+        ...clone(demoPipelines),
+        makePipeline(
+          EXTRA_PIPELINE_IDS.developerTools,
+          EXTRA_PROJECT_IDS.developerTools,
+          'Tooling Checks',
+          '.oore/tooling.yaml',
+          'android',
+          D * 10,
+          H * 4,
+        ),
+        ...makePaginatedPipelines(),
+      ]
+  const builds: Array<Build> = empty
+    ? []
+    : [...clone(demoBuilds), ...makeExtraBuilds()]
+  const notificationDeliveries: Array<NotificationDelivery> = empty
+    ? []
+    : [
+        ...clone(demoNotificationDeliveries),
+        {
+          id: 'delivery-demo-pending-006',
+          channel_id: notificationChannels[0].id,
+          build_id: EXTRA_BUILD_IDS.scheduled,
+          event_type: 'timed_out',
+          status: 'pending',
+          attempt_count: 0,
+          created_at: ago(120),
+        },
+      ]
+
+  const state = {
     scenario,
     personas,
     users,
     projects,
-    favoriteProjects: empty
-      ? {}
-      : { [USER_IDS.owner]: [PROJECT_IDS.flutterShop] },
-    projectRoles: empty ? {} : makeProjectRoles(personas),
+    favoriteProjects: record<Array<string>>(
+      empty ? {} : { [U.owner]: [P.flutterShop] },
+    ),
+    projectRoles: empty
+      ? record<Record<string, ProjectRole>>()
+      : makeProjectRoles(personas),
     pipelines,
-    repositoryWorkflows: empty
-      ? {}
-      : {
-          [EXTRA_PROJECT_IDS.workflowOnly]: [
-            demoWorkflowFile('.oore/release.yaml', ['android', 'ios'], [], {
-              artifact_patterns: [
-                'build/app/outputs/**/*.apk',
-                'build/ios/**/*.ipa',
-              ],
-            }),
-            {
-              path: '.oore/invalid.yaml',
-              valid: false,
-              errors: [
-                'execution.platforms must contain at least one platform',
-              ],
-              workflows: [],
-            },
-          ],
-          // A root `.oore.<name>.yaml` beside a version 1 file in `.oore/`.
-          [PROJECT_IDS.flutterShop]: [
-            demoWorkflowFile(
-              '.oore.release.yaml',
-              ['android', 'ios'],
-              ['beta', 'production'],
-              {
-                isolation: 'vm',
-                platform_commands: {
-                  android: 'flutter build appbundle --release',
-                  ios: 'flutter build ipa --release',
-                },
-                env_keys: ['SENTRY_DSN'],
+    repositoryWorkflows: record<Array<RepositoryWorkflowPreview>>(
+      empty
+        ? {}
+        : {
+            [EXTRA_PROJECT_IDS.workflowOnly]: [
+              wf('.oore/release.yaml', ['android', 'ios'], [], {
                 artifact_patterns: [
-                  'build/app/outputs/bundle/release/*.aab',
-                  'build/ios/ipa/*.ipa',
+                  'build/app/outputs/**/*.apk',
+                  'build/ios/**/*.ipa',
                 ],
-              },
-            ),
-            demoWorkflowFile('.oore/android-release.yaml', ['android']),
-            // No pipeline builds from these yet: Found in repository lists them.
-            demoWorkflowFile('.oore.nightly.yaml', ['android', 'ios']),
-            demoWorkflowFile(
-              '.oore/qa/smoke.yml',
-              ['android'],
-              ['smoke', 'full'],
-            ),
-          ],
-          // Only found when its path is typed: discovery lists `.oore*` files.
-          [PROJECT_IDS.internalAdmin]: [
-            demoWorkflowFile(
-              'ci/oore.yaml',
-              ['android'],
-              ['debug', 'staging'],
+              }),
               {
-                flutter_version: null,
-                platform_commands: { android: 'flutter build apk --debug' },
-              },
-            ),
-          ],
-          [PROJECT_IDS.nativePayments]: [
-            demoWorkflowFile(
-              '.oore/release.yaml',
-              ['android', 'ios'],
-              ['adhoc', 'release', 'nightly'],
-              {
-                commands: {
-                  pre_build: ['flutter pub get', 'flutter analyze'],
-                  build: [],
-                  post_build: ['flutter test'],
-                },
-                platform_commands: {
-                  android: 'flutter build apk --release',
-                  ios: 'flutter build ipa --release',
-                },
-                env_keys: ['PAYMENT_ENV'],
-                artifact_patterns: [
-                  'build/app/outputs/flutter-apk/*.apk',
-                  'build/ios/ipa/*.ipa',
+                path: '.oore/invalid.yaml',
+                valid: false,
+                errors: [
+                  'execution.platforms must contain at least one platform',
                 ],
+                workflows: [],
               },
-            ),
-          ],
-        },
-    repositoryWorkflowBranches: empty
-      ? {}
-      : {
-          // The iOS file was committed to develop and not merged yet.
-          [PROJECT_IDS.flutterShop]: {
-            develop: [
-              demoWorkflowFile(
-                '.oore/ios-release.yaml',
-                ['ios'],
-                ['testflight', 'app-store'],
+            ],
+            [P.flutterShop]: [
+              wf(
+                '.oore.release.yaml',
+                ['android', 'ios'],
+                ['beta', 'production'],
                 {
                   isolation: 'vm',
-                  platform_commands: { ios: 'flutter build ipa --release' },
-                  artifact_patterns: ['build/ios/ipa/*.ipa'],
+                  platform_commands: {
+                    android: 'flutter build appbundle --release',
+                    ios: 'flutter build ipa --release',
+                  },
+                  env_keys: ['SENTRY_DSN'],
+                  artifact_patterns: [
+                    'build/app/outputs/bundle/release/*.aab',
+                    'build/ios/ipa/*.ipa',
+                  ],
+                },
+              ),
+              wf('.oore/android-release.yaml', ['android']),
+              wf('.oore.nightly.yaml', ['android', 'ios']),
+              wf('.oore/qa/smoke.yml', ['android'], ['smoke', 'full']),
+            ],
+            [P.internalAdmin]: [
+              wf('ci/oore.yaml', ['android'], ['debug', 'staging'], {
+                flutter_version: null,
+                platform_commands: { android: 'flutter build apk --debug' },
+              }),
+            ],
+            [P.nativePayments]: [
+              wf(
+                '.oore/release.yaml',
+                ['android', 'ios'],
+                ['adhoc', 'release', 'nightly'],
+                {
+                  commands: {
+                    pre_build: ['flutter pub get', 'flutter analyze'],
+                    build: [],
+                    post_build: ['flutter test'],
+                  },
+                  platform_commands: {
+                    android: 'flutter build apk --release',
+                    ios: 'flutter build ipa --release',
+                  },
+                  env_keys: ['PAYMENT_ENV'],
+                  artifact_patterns: [
+                    'build/app/outputs/flutter-apk/*.apk',
+                    'build/ios/ipa/*.ipa',
+                  ],
                 },
               ),
             ],
           },
-        },
+    ),
+    repositoryWorkflowBranches: record<
+      Record<string, Array<RepositoryWorkflowPreview>>
+    >(
+      empty
+        ? {}
+        : {
+            [P.flutterShop]: {
+              develop: [
+                wf(
+                  '.oore/ios-release.yaml',
+                  ['ios'],
+                  ['testflight', 'app-store'],
+                  {
+                    isolation: 'vm',
+                    platform_commands: { ios: 'flutter build ipa --release' },
+                    artifact_patterns: ['build/ios/ipa/*.ipa'],
+                  },
+                ),
+              ],
+            },
+          },
+    ),
     builds,
-    buildEvents: empty ? {} : clone(demoBuildEvents),
+    buildEvents: record<(typeof demoBuildEvents)[keyof typeof demoBuildEvents]>(
+      empty ? {} : clone(demoBuildEvents),
+    ),
     releaseNotes: empty ? [] : clone(demoReleaseNotes),
     releases: empty ? [] : clone(demoReleases),
-    releaseHistory: empty ? {} : clone(demoReleaseHistory),
+    releaseHistory: record<
+      NonNullable<(typeof demoReleaseHistory)[keyof typeof demoReleaseHistory]>
+    >(empty ? {} : clone(demoReleaseHistory)),
     environments: empty ? [] : clone(demoEnvironments),
     promotions: empty ? [] : clone(demoPromotions),
-    buildLogs: empty ? {} : clone(demoBuildLogs),
-    buildTests: empty ? {} : clone(demoBuildTests),
-    buildFeedback: empty ? {} : clone(demoBuildFeedback),
-    artifacts,
+    buildLogs: record<(typeof demoBuildLogs)[keyof typeof demoBuildLogs]>(
+      empty ? {} : clone(demoBuildLogs),
+    ),
+    buildTests: record<(typeof demoBuildTests)[keyof typeof demoBuildTests]>(
+      empty ? {} : clone(demoBuildTests),
+    ),
+    buildFeedback: record<
+      (typeof demoBuildFeedback)[keyof typeof demoBuildFeedback]
+    >(empty ? {} : clone(demoBuildFeedback)),
+    artifacts: record<(typeof demoArtifacts)[string]>(artifacts),
     runners,
     integrations: empty ? [] : clone(demoIntegrations),
-    installations: empty ? {} : clone(demoInstallations),
-    repositories,
+    installations: record<
+      (typeof demoInstallations)[keyof typeof demoInstallations]
+    >(empty ? {} : clone(demoInstallations)),
+    repositories:
+      record<(typeof demoRepositories)[keyof typeof demoRepositories]>(
+        repositories,
+      ),
     notificationChannels,
     notificationDeliveries,
     auditLogs: empty ? [] : clone(demoAuditLogs),
@@ -1289,117 +1039,79 @@ export function createDemoState(
     artifactStorage: clone(demoArtifactStorageSettings),
     preferences: clone(demoInstancePreferences),
     aiSettings: clone(demoAiSettings),
-    buildExplanations: empty ? {} : clone(demoBuildExplanations),
-    externalAccessNetwork: {
-      allowed_origins: [],
-      source: 'default',
-      updated_at: ago(86400 * 30),
-    },
-    trustedProxy: {
-      user_email_header: 'x-oore-user-email',
-      trusted_proxy_cidrs: [],
-      has_shared_secret: false,
-      has_warpgate_ticket: false,
-      updated_at: ago(86400 * 30),
-    },
-    oidc:
-      scenario === 'setup'
-        ? {
-            configured: false,
-            issuer: '',
-            clientId: '',
-            hasClientSecret: false,
-            configuredAt: 0,
-          }
-        : {
-            configured: true,
-            issuer: 'https://accounts.google.com',
-            clientId: '418220617342-oore.apps.googleusercontent.com',
-            hasClientSecret: false,
-            configuredAt: ago(86400 * 30),
-          },
+    buildExplanations: record<BuildExplanation>(
+      empty ? {} : clone(demoBuildExplanations),
+    ),
+    externalAccessNetwork,
+    trustedProxy,
+    oidc: isSetup
+      ? {
+          configured: false,
+          issuer: '',
+          clientId: '',
+          hasClientSecret: false,
+          configuredAt: 0,
+        }
+      : {
+          configured: true,
+          issuer: 'https://accounts.google.com',
+          clientId: '418220617342-oore.apps.googleusercontent.com',
+          hasClientSecret: false,
+          configuredAt: ago(D * 30),
+        },
     retentionPolicy: clone(demoRetentionPolicy),
-    lastCleanup: clone(demoLastCleanup),
-    setupStatus:
-      scenario === 'setup'
-        ? {
-            instance_id: DEMO_INSTANCE_ID,
-            state: 'bootstrap_pending',
-            runtime_mode: 'local',
-            remote_auth_mode: 'oidc',
-            setup_mode: true,
-            is_configured: false,
-          }
-        : {
-            instance_id: DEMO_INSTANCE_ID,
-            state: 'ready',
-            runtime_mode: empty ? 'local' : 'remote',
-            remote_auth_mode: 'oidc',
-            setup_mode: false,
-            is_configured: true,
-          },
-    setupOwnerEmail: scenario === 'setup' ? null : DEMO_USER_EMAIL,
-    androidSigning: empty ? {} : clone(demoAndroidSigning),
-    iosSigning: {},
+    lastCleanup: clone(demoLastCleanup) || null,
+    setupStatus,
+    setupOwnerEmail: isSetup ? null : DEMO_USER_EMAIL,
+    androidSigning: record<JsonObject>(empty ? {} : clone(demoAndroidSigning)),
+    iosSigning: record<JsonObject>(),
     signingIdentities: empty ? [] : clone(demoSigningIdentities),
-    workflowSettings: empty ? {} : clone(demoWorkflowSettings),
+    workflowSettings: record<Array<PipelineWorkflowSettings>>(
+      empty ? {} : clone(demoWorkflowSettings),
+    ),
     testerGroups,
-    deviceRegistrations: new Map(),
-    notificationPreferences: new Map(),
+    deviceRegistrations: new Map<string, DemoDeviceRegistrationEntry>(),
+    notificationPreferences: new Map<string, NotificationPreferences>(),
     appStoreConfigs,
     playConnections,
     appStoreConnections,
     secrets,
     playConfigs,
     playChecks,
-    releaseFreezes: new Map(),
+    releaseFreezes: new Map<string, ReleaseFreeze>(),
     appStoreConnectKeys: [
       {
         id: DEMO_SHARED_KEY_ID,
         name: 'Example team key',
         key_id: 'T8K2L4M6NP',
         issuer_id: '69d2de96-0000-47e3-e053-0824d011072a',
-        created_at: ago(40 * DAY),
-        updated_at: ago(40 * DAY),
+        created_at: ago(40 * D),
+        updated_at: ago(40 * D),
       },
-    ],
+    ] satisfies Array<DemoAppStoreConnectKey>,
   }
 
+  const blocked = state.builds.find(
+    (b) => b.id === EXTRA_BUILD_IDS.policyBlocked,
+  )
   if (scenario === 'blocked') {
     state.preferences.direct_macos_runner_paused = true
-    const blocked = state.builds.find(
-      (build) => build.id === EXTRA_BUILD_IDS.policyBlocked,
-    )
     if (blocked) blocked.runner_policy_block_reason = 'instance_paused'
-  }
-
-  if (scenario === 'degraded') {
-    const github = state.integrations.find(
-      (integration) => integration.id === INTEGRATION_IDS.github,
-    )
-    if (github) github.status = 'error'
-    const gitlab = state.integrations.find(
-      (integration) => integration.id === INTEGRATION_IDS.gitlab,
-    )
-    if (gitlab) {
-      gitlab.status = 'error'
-      gitlab.status_reason = 'rejected'
-      gitlab.status_checked_at = Math.floor(Date.now() / 1000) - 600
+  } else if (scenario === 'degraded') {
+    for (const i of state.integrations) {
+      if (i.id === INTEGRATION_IDS.github) i.status = 'error'
+      if (i.id === INTEGRATION_IDS.gitlab) {
+        i.status = 'error'
+        i.status_reason = 'rejected'
+        i.status_checked_at = Math.floor(Date.now() / 1000) - 600
+      }
     }
-    for (const runner of state.runners) {
-      runner.status =
-        runner.id === RUNNER_IDS.macStudio ? 'draining' : 'offline'
+    for (const r of state.runners) {
+      r.status = r.id === RUNNER_IDS.macStudio ? 'draining' : 'offline'
     }
-    const blocked = state.builds.find(
-      (build) => build.id === EXTRA_BUILD_IDS.policyBlocked,
-    )
     if (blocked) blocked.runner_policy_block_reason = 'repository_unavailable'
   }
-
-  if (scenario === 'empty' || scenario === 'setup') {
-    state.preferences.runtime_mode = 'local'
-  }
-
+  if (empty) state.preferences.runtime_mode = 'local'
   return state
 }
 
@@ -1413,15 +1125,10 @@ export function resetDemoState(
 }
 
 export function readDemoScenario(search: string): DemoScenario {
-  const candidate = new URLSearchParams(search).get('demoScenario')
-  return candidate === 'blocked' ||
-    candidate === 'degraded' ||
-    candidate === 'empty' ||
-    candidate === 'setup'
-    ? candidate
+  const c = new URLSearchParams(search).get('demoScenario')
+  return c === 'blocked' || c === 'degraded' || c === 'empty' || c === 'setup'
+    ? c
     : 'operating'
 }
 
-export function demoSessionExpiresAt(): number {
-  return DEMO_AUTH_EXPIRES_AT
-}
+export const demoSessionExpiresAt = (): number => DEMO_AUTH_EXPIRES_AT

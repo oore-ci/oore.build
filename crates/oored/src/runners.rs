@@ -1,3 +1,5 @@
+use crate::util::ApiFailure;
+use crate::util::{bad_request, conflict, forbidden, not_found, unauthorized};
 use std::sync::Arc;
 
 use axum::Json;
@@ -5,7 +7,7 @@ use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use oore_contract::{
-    ApiError, BuildDetailResponse, BuildStatus, ClaimJobRequest, ClaimJobResponse, ClaimedJob,
+    BuildDetailResponse, BuildStatus, ClaimJobRequest, ClaimJobResponse, ClaimedJob,
     JobStatusResponse, ListRunnersResponse, MAX_RUNNER_CONCURRENT_BUILDS, RUNNER_PROTOCOL_VERSION,
     RegisterRunnerRequest, RegisterRunnerResponse, ReportBuildIdentityRequest, Runner,
     RunnerDiskPressure, RunnerHeartbeatRequest, RunnerHeartbeatResponse, RunnerMetrics,
@@ -25,7 +27,7 @@ use crate::extractors::AuthUser;
 use crate::incidents::{self, IncidentInput};
 use crate::rbac::check_permission;
 use crate::token::{generate_token, hash_token};
-use crate::util::{api_err, extract_bearer, map_store_error, now_unix};
+use crate::util::{extract_bearer, map_store_error, now_unix};
 
 use crate::util::ApiResult;
 
@@ -37,7 +39,7 @@ pub(crate) async fn require_active_job_signing_grant(
     job_id: &str,
     runner_id: &str,
     headers: &HeaderMap,
-) -> Result<String, (StatusCode, Json<ApiError>)> {
+) -> Result<String, ApiFailure> {
     let row = sqlx::query(
         "SELECT pipeline_id, status, runner_id, signing_token_hash FROM builds WHERE id = ?1",
     )
@@ -47,12 +49,11 @@ pub(crate) async fn require_active_job_signing_grant(
     .map_err(crate::util::map_store_error(
         "Failed to authorize runner job",
     ))?
-    .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
+    .ok_or_else(|| not_found("not_found", "Build not found"))?;
 
     let status: String = row.get("status");
     if !matches!(status.as_str(), "assigned" | "running") {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "job_not_active",
             "Signing material is available only while the job is active",
         ));
@@ -60,8 +61,7 @@ pub(crate) async fn require_active_job_signing_grant(
 
     let assigned_runner: Option<String> = row.get("runner_id");
     if assigned_runner.as_deref() != Some(runner_id) {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "runner_mismatch",
             "This build is not assigned to your runner",
         ));
@@ -72,8 +72,7 @@ pub(crate) async fn require_active_job_signing_grant(
         .and_then(|value| value.to_str().ok())
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
-            api_err(
-                StatusCode::UNAUTHORIZED,
+            unauthorized(
                 "signing_grant_required",
                 "A job-scoped signing grant is required",
             )
@@ -81,8 +80,7 @@ pub(crate) async fn require_active_job_signing_grant(
     let expected_hash: Option<String> = row.get("signing_token_hash");
     let supplied_hash = hash_token(supplied_token);
     if expected_hash.as_deref() != Some(supplied_hash.as_str()) {
-        return Err(api_err(
-            StatusCode::UNAUTHORIZED,
+        return Err(unauthorized(
             "invalid_signing_grant",
             "The job-scoped signing grant is invalid or expired",
         ));
@@ -100,7 +98,7 @@ pub struct RunnerAuth {
 }
 
 impl FromRequestParts<Arc<AppState>> for RunnerAuth {
-    type Rejection = (StatusCode, Json<ApiError>);
+    type Rejection = ApiFailure;
 
     fn from_request_parts(
         parts: &mut Parts,
@@ -110,13 +108,8 @@ impl FromRequestParts<Arc<AppState>> for RunnerAuth {
         let headers = parts.headers.clone();
 
         async move {
-            let token = extract_bearer(&headers).ok_or_else(|| {
-                api_err(
-                    StatusCode::UNAUTHORIZED,
-                    "missing_auth",
-                    "Authorization header required",
-                )
-            })?;
+            let token = extract_bearer(&headers)
+                .ok_or_else(|| unauthorized("missing_auth", "Authorization header required"))?;
 
             let token_hash = hash_token(token);
 
@@ -127,13 +120,7 @@ impl FromRequestParts<Arc<AppState>> for RunnerAuth {
                 .fetch_optional(pool)
                 .await
                 .map_err(map_store_error("Failed to authenticate runner"))?
-                .ok_or_else(|| {
-                    api_err(
-                        StatusCode::UNAUTHORIZED,
-                        "invalid_token",
-                        "Invalid runner token",
-                    )
-                })?;
+                .ok_or_else(|| unauthorized("invalid_token", "Invalid runner token"))?;
 
             Ok(RunnerAuth {
                 runner_id: row.get("id"),
@@ -202,15 +189,14 @@ pub async fn register_runner(
     // Validate name
     let name = req.name.trim();
     if name.is_empty() || name.len() > 255 {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_name",
             "Runner name must be between 1 and 255 characters",
         ));
     }
 
     let custom_labels = normalize_runner_labels(&req.labels)
-        .map_err(|error| api_err(StatusCode::BAD_REQUEST, "invalid_labels", error))?;
+        .map_err(|error| bad_request("invalid_labels", error))?;
     let labels = effective_runner_labels(&req.capabilities, &custom_labels);
 
     let token = generate_token();
@@ -285,8 +271,7 @@ pub async fn runner_heartbeat(
 ) -> ApiResult<RunnerHeartbeatResponse> {
     // Prevent cross-runner access
     if runner_auth.runner_id != runner_id {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "runner_mismatch",
             "Runner token does not match the requested runner ID",
         ));
@@ -294,8 +279,7 @@ pub async fn runner_heartbeat(
 
     // Validate status
     let _status: RunnerStatus = req.status.parse().map_err(|_| {
-        api_err(
-            StatusCode::BAD_REQUEST,
+        bad_request(
             "invalid_status",
             "Status must be one of: online, offline, busy, draining",
         )
@@ -311,7 +295,7 @@ pub async fn runner_heartbeat(
         .fetch_optional(pool)
         .await
         .map_err(crate::util::map_store_error("Failed to update runner"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Runner not found"))?;
+        .ok_or_else(|| not_found("not_found", "Runner not found"))?;
     let runner_name: String = previous.get("name");
     let previous_pressure = previous
         .get::<Option<String>, _>("metrics")
@@ -355,11 +339,7 @@ pub async fn runner_heartbeat(
         .map_err(crate::util::map_store_error("Failed to update runner"))?;
 
     if result.rows_affected() == 0 {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Runner not found",
-        ));
+        return Err(not_found("not_found", "Runner not found"));
     }
 
     if let Some(metrics) = &metrics {
@@ -438,7 +418,7 @@ pub async fn purge_runner_caches(
     .map_err(crate::util::map_store_error(
         "Failed to request cache purge",
     ))?
-    .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Runner not found"))?;
+    .ok_or_else(|| not_found("not_found", "Runner not found"))?;
 
     let details = serde_json::json!({ "requested_by": auth.0.email }).to_string();
     crate::store::audit_event(
@@ -542,7 +522,7 @@ pub(crate) async fn claim_eligible_direct_runner_build(
     runner_id: &str,
     actor: &str,
     signing_token_hash: &str,
-) -> Result<bool, (StatusCode, Json<ApiError>)> {
+) -> Result<bool, ApiFailure> {
     let mut tx = pool
         .begin()
         .await
@@ -640,9 +620,7 @@ pub(crate) async fn claim_eligible_direct_runner_build(
     Ok(true)
 }
 
-async fn fail_credential_blocked_builds(
-    pool: &sqlx::SqlitePool,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+async fn fail_credential_blocked_builds(pool: &sqlx::SqlitePool) -> Result<(), ApiFailure> {
     let blocked = sqlx::query(
         "SELECT b.id, incident.repair_url \
          FROM builds b \
@@ -821,15 +799,13 @@ pub async fn claim_job(
     Json(req): Json<ClaimJobRequest>,
 ) -> ApiResult<ClaimJobResponse> {
     if runner_auth.runner_id != runner_id {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "runner_mismatch",
             "Runner token does not match the requested runner ID",
         ));
     }
     if req.protocol_version != RUNNER_PROTOCOL_VERSION {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "runner_protocol_mismatch",
             format!(
                 "Runner protocol {} is unsupported; expected {}",
@@ -976,8 +952,7 @@ pub async fn update_job_status(
     Json(req): Json<UpdateJobStatusRequest>,
 ) -> ApiResult<BuildDetailResponse> {
     if runner_auth.runner_id != runner_id {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "runner_mismatch",
             "Runner token does not match the requested runner ID",
         ));
@@ -991,12 +966,11 @@ pub async fn update_job_status(
         .fetch_optional(pool)
         .await
         .map_err(map_store_error("Failed to fetch build"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
+        .ok_or_else(|| not_found("not_found", "Build not found"))?;
 
     let build_runner_id: Option<String> = build_row.get("runner_id");
     if build_runner_id.as_deref() != Some(&runner_id) {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "runner_mismatch",
             "This build is not assigned to your runner",
         ));
@@ -1004,8 +978,7 @@ pub async fn update_job_status(
 
     // Parse target status
     let target_status: BuildStatus = req.status.parse().map_err(|_| {
-        api_err(
-            StatusCode::BAD_REQUEST,
+        bad_request(
             "invalid_status",
             format!("Unknown build status: {}", req.status),
         )
@@ -1016,8 +989,7 @@ pub async fn update_job_status(
         target_status,
         BuildStatus::Running | BuildStatus::Succeeded | BuildStatus::Failed
     ) {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_runner_status",
             format!(
                 "Runners can only set status to running, succeeded, or failed (got: {})",
@@ -1140,10 +1112,9 @@ pub async fn report_build_identity(
     Path((runner_id, job_id)): Path<(String, String)>,
     runner_auth: RunnerAuth,
     Json(req): Json<ReportBuildIdentityRequest>,
-) -> Result<StatusCode, (StatusCode, Json<ApiError>)> {
+) -> Result<StatusCode, ApiFailure> {
     if runner_auth.runner_id != runner_id {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "runner_mismatch",
             "Runner token does not match the requested runner ID",
         ));
@@ -1154,8 +1125,7 @@ pub async fn report_build_identity(
             "Failed to store build identity",
         ))?;
     if !updated {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "runner_mismatch",
             "This build is not assigned to your runner",
         ));
@@ -1179,8 +1149,7 @@ pub async fn get_job_status(
     runner_auth: RunnerAuth,
 ) -> ApiResult<JobStatusResponse> {
     if runner_auth.runner_id != runner_id {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "runner_mismatch",
             "Runner token does not match the requested runner ID",
         ));
@@ -1193,12 +1162,11 @@ pub async fn get_job_status(
         .fetch_optional(pool)
         .await
         .map_err(map_store_error("Failed to fetch build"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
+        .ok_or_else(|| not_found("not_found", "Build not found"))?;
 
     let build_runner_id: Option<String> = row.get("runner_id");
     if build_runner_id.as_deref() != Some(&runner_id) {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "runner_mismatch",
             "This build is not assigned to your runner",
         ));
@@ -1223,7 +1191,7 @@ pub async fn get_runner(
         .fetch_optional(pool)
         .await
         .map_err(crate::util::map_store_error("Failed to fetch runner"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Runner not found"))?;
+        .ok_or_else(|| not_found("not_found", "Runner not found"))?;
 
     Ok(Json(UpdateRunnerResponse {
         runner: row_to_runner(&row),
@@ -1342,8 +1310,7 @@ pub async fn update_runner(
 
     let name = req.name.as_deref().map(str::trim);
     if name.is_none() && req.custom_labels.is_none() && req.max_concurrent_builds.is_none() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "Provide a runner name, custom labels or a concurrent build limit",
         ));
@@ -1352,15 +1319,13 @@ pub async fn update_runner(
         .max_concurrent_builds
         .is_some_and(|max| !(1..=MAX_RUNNER_CONCURRENT_BUILDS).contains(&max))
     {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_max_concurrent_builds",
             format!("Concurrent builds must be between 1 and {MAX_RUNNER_CONCURRENT_BUILDS}"),
         ));
     }
     if name.is_some_and(|name| name.is_empty() || name.len() > 255) {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_name",
             "Runner name must be between 1 and 255 characters",
         ));
@@ -1370,7 +1335,7 @@ pub async fn update_runner(
         .as_deref()
         .map(normalize_runner_labels)
         .transpose()
-        .map_err(|error| api_err(StatusCode::BAD_REQUEST, "invalid_labels", error))?;
+        .map_err(|error| bad_request("invalid_labels", error))?;
 
     let now = now_unix();
     let pool = &state.db;
@@ -1383,7 +1348,7 @@ pub async fn update_runner(
     .fetch_optional(pool)
     .await
     .map_err(crate::util::map_store_error("Failed to fetch runner"))?
-    .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Runner not found"))?;
+    .ok_or_else(|| not_found("not_found", "Runner not found"))?;
 
     let previous_name: String = existing.get("name");
     let registered_by: Option<String> = existing.get("registered_by");
@@ -1394,8 +1359,7 @@ pub async fn update_runner(
         // Labels are scheduling policy, not identity, so managed runners keep
         // them editable; only the name is owned by the daemon.
         if registered_by.is_none() {
-            return Err(api_err(
-                StatusCode::CONFLICT,
+            return Err(conflict(
                 "managed_runner_locked",
                 "Managed runner name cannot be changed",
             ));
@@ -1514,7 +1478,7 @@ pub async fn delete_runner(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path(runner_id): Path<String>,
-) -> Result<StatusCode, (StatusCode, Json<ApiError>)> {
+) -> Result<StatusCode, ApiFailure> {
     check_permission(&state.enforcer, &auth.0.role, "runners", "delete").await?;
 
     let pool = &state.db;
@@ -1553,30 +1517,23 @@ pub async fn delete_runner(
         transaction.rollback().await.ok();
 
         let Some(existing) = existing else {
-            return Err(api_err(
-                StatusCode::NOT_FOUND,
-                "not_found",
-                "Runner not found",
-            ));
+            return Err(not_found("not_found", "Runner not found"));
         };
         let registered_by: Option<String> = existing.get("registered_by");
         if registered_by.is_none() {
-            return Err(api_err(
-                StatusCode::CONFLICT,
+            return Err(conflict(
                 "managed_runner_locked",
                 "Managed runners cannot be deleted through this endpoint",
             ));
         }
         let has_builds: bool = existing.get("has_builds");
         if has_builds {
-            return Err(api_err(
-                StatusCode::CONFLICT,
+            return Err(conflict(
                 "runner_has_builds",
                 "Runners with builds cannot be deleted",
             ));
         }
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "runner_delete_conflict",
             "Runner state changed before it could be deleted",
         ));

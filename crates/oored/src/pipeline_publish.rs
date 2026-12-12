@@ -1,14 +1,16 @@
+use crate::util::ApiFailure;
+use crate::util::SqliteRowExt;
+use crate::util::{bad_request, forbidden, internal_err};
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use oore_contract::{
-    ApiError, GooglePlayCredentialsTestRequest, GooglePlayCredentialsTestResponse,
-    GooglePlayPublishConfig, GooglePlayReleaseNotesSource, OkResponse,
-    PipelineGooglePlayPublishResponse, ProjectEnvironment, PublishStore, ReleaseState,
-    ReleaseStore, RunnerPublishPlan, RunnerPublishResult, RunnerRehearsalPlan,
-    validate_google_play_publish_config,
+    GooglePlayCredentialsTestRequest, GooglePlayCredentialsTestResponse, GooglePlayPublishConfig,
+    GooglePlayReleaseNotesSource, OkResponse, PipelineGooglePlayPublishResponse,
+    ProjectEnvironment, PublishStore, ReleaseState, ReleaseStore, RunnerPublishPlan,
+    RunnerPublishResult, RunnerRehearsalPlan, validate_google_play_publish_config,
 };
 use sqlx::{Row, SqlitePool};
 use tracing::{error, info, warn};
@@ -22,9 +24,8 @@ use crate::releases::{
 };
 use crate::runners::{RunnerAuth, require_active_job_signing_grant};
 use crate::secrets::{resolve_secret_value, secret_name_visible, visible_secret_version};
-use crate::util::{api_err, now_unix};
+use crate::util::now_unix;
 
-type ApiFailure = (StatusCode, Json<ApiError>);
 use crate::util::ApiResult;
 
 const GOOGLE_PLAY: &str = "google_play";
@@ -137,7 +138,7 @@ async fn load_credentials_check(
         return Ok(None);
     }
     Ok(Some(GooglePlayCredentialsTestResponse {
-        ok: row.get::<i64, _>("ok") != 0,
+        ok: row.flag("ok"),
         service_account_secret: secret,
         message: row.get("message"),
         package_name: row.get("package_name"),
@@ -230,11 +231,7 @@ pub async fn update_pipeline_google_play_publish(
         );
     }
     if !errors.is_empty() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_publish_config",
-            errors.join("; "),
-        ));
+        return Err(bad_request("invalid_publish_config", errors.join("; ")));
     }
 
     let serialized = serde_json::to_string(&config)
@@ -317,8 +314,7 @@ pub async fn test_pipeline_google_play_credentials(
         .as_deref()
         .unwrap_or_else(|| request.service_account_secret.trim());
     if let Err(error) = oore_contract::validate_secret_name(secret_name) {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_secret_name",
             format!("service_account_secret {error}"),
         ));
@@ -508,8 +504,7 @@ async fn open_and_discard_edit(
 
 fn require_runner(runner_auth: &RunnerAuth, runner_id: &str) -> Result<(), ApiFailure> {
     if runner_auth.runner_id != runner_id {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "runner_mismatch",
             "Runner token does not match the requested runner ID",
         ));
@@ -802,8 +797,7 @@ pub async fn report_job_publish_result(
                 Some(&details),
             )
             .await;
-            return Err(api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
+            return Err(internal_err(
                 "release_record_failed",
                 format!("The store upload finished, but the release was not recorded: {error:#}"),
             ));

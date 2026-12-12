@@ -14,7 +14,7 @@ use axum::http::StatusCode;
 use base64::Engine;
 use oore_contract::pipeline_config::{EnvironmentPublishSpec, PlannedPublish};
 use oore_contract::{
-    AndroidKeystoreInput, AndroidSigningBuildType, ApiError, CreateSigningIdentityRequest,
+    AndroidKeystoreInput, AndroidSigningBuildType, CreateSigningIdentityRequest,
     IosDistributionInput, IosExportMethod, IosSigningMode, ListPipelineWorkflowSettingsResponse,
     ListSigningIdentitiesResponse, OkResponse, PipelineWorkflowSettings,
     RunnerAndroidSigningProfile, RunnerIosProvisioningProfile, RunnerIosSigningBundle,
@@ -36,10 +36,10 @@ use crate::project_rbac::{
     ProjectPermission, require_pipeline_project_permission, require_project_permission,
     resolve_effective_project_role,
 };
-use crate::util::{api_err, now_unix};
-
-type ApiFailure = (StatusCode, Json<ApiError>);
-use crate::util::ApiResult;
+use crate::util::{
+    ApiFailure, ApiResult, SqliteRowExt, bad_request, conflict, is_unique_violation,
+    map_store_error, not_found, now_unix, store_error,
+};
 
 const MAX_NAME_LEN: usize = 64;
 const MAX_KEYSTORE_BYTES: usize = 1024 * 1024;
@@ -47,10 +47,8 @@ const MAX_P12_BYTES: usize = 256 * 1024;
 const MAX_PROFILE_BYTES: usize = 256 * 1024;
 const MAX_PROFILES: usize = 32;
 
-use crate::util::store_error;
-
 fn invalid(message: impl Into<String>) -> ApiFailure {
-    api_err(StatusCode::BAD_REQUEST, "invalid_input", message)
+    bad_request("invalid_input", message)
 }
 
 pub(crate) fn kind_str(kind: SigningIdentityKind) -> &'static str {
@@ -168,6 +166,10 @@ pub(crate) struct Summary {
     pub profiles: Vec<SigningIdentityProfile>,
 }
 
+fn parse_summary(raw: &str) -> Summary {
+    serde_json::from_str(raw).unwrap_or_default()
+}
+
 fn base64_bytes(value: &str) -> Vec<u8> {
     base64::engine::general_purpose::STANDARD
         .decode(value.trim())
@@ -227,25 +229,19 @@ fn android_material(input: &AndroidKeystoreInput) -> Result<(Material, Summary),
         "android.keystore_base64",
         MAX_KEYSTORE_BYTES,
     )?;
-    let material = Material::AndroidKeystore {
-        keystore_filename: required(&input.keystore_filename, "android.keystore_filename")?,
-        keystore_base64: input.keystore_base64.trim().to_string(),
-        store_password: required(&input.store_password, "android.store_password")?,
-        key_alias: required(&input.key_alias, "android.key_alias")?,
-        key_password: required(&input.key_password, "android.key_password")?,
-    };
-    let Material::AndroidKeystore {
-        keystore_filename,
-        key_alias,
-        ..
-    } = &material
-    else {
-        unreachable!("built as android");
-    };
+    let keystore_filename = required(&input.keystore_filename, "android.keystore_filename")?;
+    let key_alias = required(&input.key_alias, "android.key_alias")?;
     let summary = Summary {
         filename: Some(keystore_filename.clone()),
         key_alias: Some(key_alias.clone()),
         ..Summary::default()
+    };
+    let material = Material::AndroidKeystore {
+        keystore_filename,
+        keystore_base64: input.keystore_base64.trim().to_string(),
+        store_password: required(&input.store_password, "android.store_password")?,
+        key_alias,
+        key_password: required(&input.key_password, "android.key_password")?,
     };
     Ok((material, summary))
 }
@@ -369,6 +365,21 @@ async fn material_for(
     }
 }
 
+fn serialize_material(
+    material: &Material,
+    summary: &Summary,
+    encryption_key: &[u8],
+) -> Result<(String, String, String), ApiFailure> {
+    let encrypted = crypto::encrypt(
+        &serde_json::to_string(material).expect("material serializes"),
+        encryption_key,
+    )
+    .map_err(map_store_error("Failed to encrypt the signing identity"))?;
+    let summary_json = serde_json::to_string(summary).expect("summary serializes");
+    let hash = content_hash(material, encryption_key);
+    Ok((encrypted, summary_json, hash))
+}
+
 // ── Reading ─────────────────────────────────────────────────────
 
 async fn uses_of(
@@ -384,7 +395,7 @@ async fn uses_of(
     .bind(identity_id)
     .fetch_all(pool)
     .await
-    .map_err(|e| store_error("Failed to load where the identity is used", e))?;
+    .map_err(map_store_error("Failed to load where the identity is used"))?;
     Ok(rows
         .iter()
         .map(|row| SigningIdentityUse {
@@ -412,7 +423,7 @@ async fn pipeline_uses_of(
     .bind(identity_id)
     .fetch_all(pool)
     .await
-    .map_err(|e| store_error("Failed to load where the identity is used", e))?;
+    .map_err(map_store_error("Failed to load where the identity is used"))?;
     Ok(rows
         .iter()
         .map(|row| SigningIdentityPipelineUse {
@@ -432,8 +443,7 @@ async fn row_to_identity(
     pool: &SqlitePool,
     row: &sqlx::sqlite::SqliteRow,
 ) -> Result<SigningIdentity, ApiFailure> {
-    let summary: Summary =
-        serde_json::from_str(&row.get::<String, _>("summary")).unwrap_or_default();
+    let summary = parse_summary(&row.get::<String, _>("summary"));
     let id: String = row.get("id");
     Ok(SigningIdentity {
         used_by: uses_of(pool, &id).await?,
@@ -463,14 +473,19 @@ async fn load_identity_row(
         .bind(project_id)
         .fetch_optional(pool)
         .await
-        .map_err(|e| store_error("Failed to load the signing identity", e))?
-        .ok_or_else(|| {
-            api_err(
-                StatusCode::NOT_FOUND,
-                "not_found",
-                "Signing identity not found",
-            )
-        })
+        .map_err(map_store_error("Failed to load the signing identity"))?
+        .ok_or_else(|| not_found("not_found", "Signing identity not found"))
+}
+
+async fn load_identity_response(
+    pool: &SqlitePool,
+    project_id: &str,
+    identity_id: &str,
+) -> Result<SigningIdentityResponse, ApiFailure> {
+    let row = load_identity_row(pool, project_id, identity_id).await?;
+    Ok(SigningIdentityResponse {
+        identity: row_to_identity(pool, &row).await?,
+    })
 }
 
 async fn require_project(
@@ -490,16 +505,15 @@ async fn require_project(
     require_project_permission(&effective, permission)
 }
 
-fn name_taken(e: &sqlx::Error, name: &str) -> Option<ApiFailure> {
-    e.as_database_error()
-        .filter(|db| db.is_unique_violation())
-        .map(|_| {
-            api_err(
-                StatusCode::CONFLICT,
-                "name_taken",
-                format!("This project already has a signing identity named {name}"),
-            )
-        })
+fn map_save_identity_err(e: sqlx::Error, name: &str) -> ApiFailure {
+    if is_unique_violation(&e) {
+        conflict(
+            "name_taken",
+            format!("This project already has a signing identity named {name}"),
+        )
+    } else {
+        store_error("Failed to save the signing identity", e)
+    }
 }
 
 // ── Handlers ────────────────────────────────────────────────────
@@ -517,7 +531,7 @@ pub async fn list_signing_identities(
     .bind(&project_id)
     .fetch_all(&state.db)
     .await
-    .map_err(|e| store_error("Failed to list signing identities", e))?;
+    .map_err(map_store_error("Failed to list signing identities"))?;
     let mut identities = Vec::with_capacity(rows.len());
     for row in &rows {
         identities.push(row_to_identity(&state.db, row).await?);
@@ -542,14 +556,9 @@ pub async fn create_signing_identity(
     let name = normalize_name(&req.name)?;
     let (material, summary) =
         material_for(req.kind, req.android.as_ref(), req.ios.as_ref()).await?;
-    let hash = content_hash(&material, &state.encryption_key);
-    let encrypted = crypto::encrypt(
-        &serde_json::to_string(&material).expect("material serializes"),
-        &state.encryption_key,
-    )
-    .map_err(|e| store_error("Failed to encrypt the signing identity", e))?;
+    let (encrypted, summary_json, hash) =
+        serialize_material(&material, &summary, &state.encryption_key)?;
     let id = Uuid::new_v4().to_string();
-    let now = now_unix();
     sqlx::query(
         "INSERT INTO project_signing_identities \
          (id, project_id, name, kind, summary, material_encrypted, created_by, updated_by, created_at, updated_at, content_hash) \
@@ -559,20 +568,17 @@ pub async fn create_signing_identity(
     .bind(&project_id)
     .bind(&name)
     .bind(kind_str(req.kind))
-    .bind(serde_json::to_string(&summary).expect("summary serializes"))
+    .bind(&summary_json)
     .bind(&encrypted)
     .bind(&auth.0.user_id)
-    .bind(now)
+    .bind(now_unix())
     .bind(&hash)
     .execute(&state.db)
     .await
-    .map_err(|e| name_taken(&e, &name).unwrap_or_else(|| store_error("Failed to save the signing identity", e)))?;
-    let row = load_identity_row(&state.db, &project_id, &id).await?;
+    .map_err(|e| map_save_identity_err(e, &name))?;
     Ok((
         StatusCode::CREATED,
-        Json(SigningIdentityResponse {
-            identity: row_to_identity(&state.db, &row).await?,
-        }),
+        Json(load_identity_response(&state.db, &project_id, &id).await?),
     ))
 }
 
@@ -596,28 +602,19 @@ pub async fn update_signing_identity(
         Some(name) => normalize_name(name)?,
         None => row.get("name"),
     };
-    let replaced = if req.android.is_some() || req.ios.is_some() {
+    let (encrypted, summary, hash) = if req.android.is_some() || req.ios.is_some() {
         let (material, summary) =
             material_for(kind, req.android.as_ref(), req.ios.as_ref()).await?;
-        Some((
-            crypto::encrypt(
-                &serde_json::to_string(&material).expect("material serializes"),
-                &state.encryption_key,
-            )
-            .map_err(|e| store_error("Failed to encrypt the signing identity", e))?,
-            serde_json::to_string(&summary).expect("summary serializes"),
-            Some(content_hash(&material, &state.encryption_key)),
-        ))
+        let (encrypted, summary_json, hash) =
+            serialize_material(&material, &summary, &state.encryption_key)?;
+        (encrypted, summary_json, Some(hash))
     } else {
-        None
-    };
-    let (encrypted, summary, hash) = replaced.unwrap_or_else(|| {
         (
             row.get("material_encrypted"),
             row.get::<String, _>("summary"),
             row.get::<Option<String>, _>("content_hash"),
         )
-    });
+    };
     sqlx::query(
         "UPDATE project_signing_identities \
          SET name = ?1, summary = ?2, material_encrypted = ?3, updated_by = ?4, updated_at = ?5, \
@@ -633,18 +630,16 @@ pub async fn update_signing_identity(
     .bind(&hash)
     .execute(&state.db)
     .await
-    .map_err(|e| {
-        name_taken(&e, &name)
-            .unwrap_or_else(|| store_error("Failed to save the signing identity", e))
-    })?;
+    .map_err(|e| map_save_identity_err(e, &name))?;
     // Pipelines that sign iOS with it follow its team, export and bundles.
     sync_ios_pipelines(&state.db, &identity_id)
         .await
-        .map_err(|e| store_error("Failed to update the pipelines that use the identity", e))?;
-    let row = load_identity_row(&state.db, &project_id, &identity_id).await?;
-    Ok(Json(SigningIdentityResponse {
-        identity: row_to_identity(&state.db, &row).await?,
-    }))
+        .map_err(map_store_error(
+            "Failed to update the pipelines that use the identity",
+        ))?;
+    load_identity_response(&state.db, &project_id, &identity_id)
+        .await
+        .map(Json)
 }
 
 /// `DELETE /v1/projects/{project_id}/signing-identities/{identity_id}`.
@@ -669,8 +664,7 @@ pub async fn delete_signing_identity(
             .map(|usage| usage.pipeline_name.as_str())
             .collect();
         names.dedup();
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "identity_in_use",
             format!(
                 "Pipelines sign with this identity: {}. Pick another in their signing settings first.",
@@ -685,8 +679,7 @@ pub async fn delete_signing_identity(
             .map(|usage| format!("{} ({})", usage.pipeline_name, usage.workflow))
             .collect::<Vec<_>>()
             .join(", ");
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "identity_in_use",
             format!("Workflow settings use this identity: {list}. Pick another there first."),
         ));
@@ -695,7 +688,7 @@ pub async fn delete_signing_identity(
         .bind(&identity_id)
         .execute(&state.db)
         .await
-        .map_err(|e| store_error("Failed to delete the signing identity", e))?;
+        .map_err(map_store_error("Failed to delete the signing identity"))?;
     Ok(Json(OkResponse { ok: true }))
 }
 
@@ -706,14 +699,10 @@ fn settings_from_row(row: &sqlx::sqlite::SqliteRow) -> PipelineWorkflowSettings 
         workflow: row.get("workflow"),
         android_identity_id: row.get("android_identity_id"),
         ios_identity_id: row.get("ios_identity_id"),
-        publish_enabled: row.get::<Option<i64>, _>("publish_enabled").map(|v| v != 0),
-        approval_required: row
-            .get::<Option<i64>, _>("approval_required")
-            .map(|v| v != 0),
+        publish_enabled: row.opt::<i64>("publish_enabled").map(|v| v != 0),
+        approval_required: row.opt::<i64>("approval_required").map(|v| v != 0),
         testflight_groups: row
-            .try_get::<Option<String>, _>("testflight_groups")
-            .ok()
-            .flatten()
+            .opt::<String>("testflight_groups")
             .and_then(|json| serde_json::from_str(&json).ok()),
         updated_at: Some(row.get("updated_at")),
     }
@@ -756,7 +745,7 @@ pub async fn list_pipeline_workflow_settings(
     .bind(&pipeline_id)
     .fetch_all(&state.db)
     .await
-    .map_err(|e| store_error("Failed to load workflow settings", e))?;
+    .map_err(map_store_error("Failed to load workflow settings"))?;
     Ok(Json(ListPipelineWorkflowSettingsResponse {
         pipeline_id,
         settings: rows.iter().map(settings_from_row).collect(),
@@ -780,7 +769,7 @@ async fn check_identity(
     .bind(project_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| store_error("Failed to load the signing identity", e))?;
+    .map_err(map_store_error("Failed to load the signing identity"))?;
     match stored {
         None => Err(invalid(format!(
             "{field} is not a signing identity of this project"
@@ -839,7 +828,7 @@ pub async fn update_pipeline_workflow_settings(
     }
     let existing = load_workflow_settings(&state.db, &pipeline_id, &workflow)
         .await
-        .map_err(|e| store_error("Failed to load workflow settings", e))?;
+        .map_err(map_store_error("Failed to load workflow settings"))?;
     // Changing a gate takes the same role as changing the pipeline's policy.
     if existing.as_ref().and_then(|s| s.approval_required) != req.approval_required {
         require_project(&state, &auth, &project_id, ProjectPermission::ApproveBuild).await?;
@@ -875,7 +864,7 @@ pub async fn update_pipeline_workflow_settings(
         .bind(&workflow)
         .execute(&state.db)
         .await
-        .map_err(|e| store_error("Failed to save workflow settings", e))?;
+        .map_err(map_store_error("Failed to save workflow settings"))?;
         return Ok(Json(PipelineWorkflowSettings {
             workflow,
             ..PipelineWorkflowSettings::default()
@@ -909,10 +898,10 @@ pub async fn update_pipeline_workflow_settings(
     )
     .execute(&state.db)
     .await
-    .map_err(|e| store_error("Failed to save workflow settings", e))?;
+    .map_err(map_store_error("Failed to save workflow settings"))?;
     let saved = load_workflow_settings(&state.db, &pipeline_id, &workflow)
         .await
-        .map_err(|e| store_error("Failed to load workflow settings", e))?
+        .map_err(map_store_error("Failed to load workflow settings"))?
         .expect("just saved");
     Ok(Json(saved))
 }
@@ -1039,30 +1028,23 @@ struct NamedIdentity {
 async fn identity_by(
     pool: &SqlitePool,
     project_id: &str,
-    column: &str,
+    by_id: bool,
     value: &str,
 ) -> Result<Option<NamedIdentity>, sqlx::Error> {
-    let sql = match column {
-        "id" => {
-            "SELECT id, kind, summary FROM project_signing_identities WHERE project_id = ?1 AND id = ?2"
-        }
-        _ => {
-            "SELECT id, kind, summary FROM project_signing_identities WHERE project_id = ?1 AND name = ?2"
-        }
+    let sql = if by_id {
+        "SELECT id, kind, summary FROM project_signing_identities WHERE project_id = ?1 AND id = ?2"
+    } else {
+        "SELECT id, kind, summary FROM project_signing_identities WHERE project_id = ?1 AND name = ?2"
     };
     Ok(sqlx::query(sql)
         .bind(project_id)
         .bind(value)
         .fetch_optional(pool)
         .await?
-        .map(|row| {
-            let summary: Summary =
-                serde_json::from_str(&row.get::<String, _>("summary")).unwrap_or_default();
-            NamedIdentity {
-                id: row.get("id"),
-                kind: parse_kind(&row.get::<String, _>("kind")),
-                export_method: summary.export_method,
-            }
+        .map(|row| NamedIdentity {
+            id: row.get("id"),
+            kind: parse_kind(&row.get::<String, _>("kind")),
+            export_method: parse_summary(&row.get::<String, _>("summary")).export_method,
         }))
 }
 
@@ -1101,10 +1083,7 @@ pub(crate) async fn resolve_workflow_binding(
     };
     binding.app_store_upload = needs_app_store_export && !binding.publish_disabled;
     // A key that fails the file's own checks fails the publish step instead.
-    for planned in environments
-        .iter()
-        .filter(|planned| planned.error.is_none())
-    {
+    for planned in environments.iter().filter(|p| p.error.is_none()) {
         let key = &planned.spec.environment;
         let platform = oore_contract::pipeline_config::platform_key(&planned.spec.platform);
         let row: Option<(String, String, i64)> = sqlx::query_as(
@@ -1164,8 +1143,8 @@ pub(crate) async fn resolve_workflow_binding(
         ),
     ] {
         let lookup = match (picked, named) {
-            (Some(id), _) => identity_by(pool, project_id, "id", id).await,
-            (None, Some(name)) => identity_by(pool, project_id, "name", name.trim()).await,
+            (Some(id), _) => identity_by(pool, project_id, true, id).await,
+            (None, Some(name)) => identity_by(pool, project_id, false, name.trim()).await,
             (None, None) => continue,
         }
         .map_err(|e| {
@@ -1219,18 +1198,17 @@ async fn snapshot_identity(
             .bind(job_id)
             .fetch_optional(pool)
             .await
-            .map_err(|e| store_error("Failed to load build signing settings", e))?;
+            .map_err(map_store_error("Failed to load build signing settings"))?;
     let snapshot = snapshot.and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
     if let Some(message) = snapshot
         .as_ref()
-        .and_then(|snapshot| snapshot.get("signing_error"))
+        .and_then(|s| s.get("signing_error"))
         .and_then(serde_json::Value::as_str)
     {
-        return Err(api_err(StatusCode::CONFLICT, "invalid_signing", message));
+        return Err(conflict("invalid_signing", message));
     }
-    let Some(identity_id) = snapshot.and_then(|snapshot| {
-        snapshot
-            .get("signing_identities")
+    let Some(identity_id) = snapshot.and_then(|s| {
+        s.get("signing_identities")
             .and_then(|ids| ids.get(platform))
             .and_then(serde_json::Value::as_str)
             .map(str::to_string)
@@ -1246,10 +1224,9 @@ async fn snapshot_identity(
     .bind(job_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| store_error("Failed to load build signing settings", e))?;
+    .map_err(map_store_error("Failed to load build signing settings"))?;
     let Some(encrypted) = encrypted else {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "signing_identity_missing",
             format!("The {platform} signing identity this build was created with was deleted"),
         ));
@@ -1264,7 +1241,7 @@ fn decrypt_material(encrypted: &str, encryption_key: &[u8]) -> Result<Material, 
         "Failed to load build signing settings",
     )?;
     let material = serde_json::from_str::<Material>(&plain)
-        .map_err(|e| store_error("Failed to load build signing settings", e));
+        .map_err(map_store_error("Failed to load build signing settings"));
     plain.zeroize();
     material
 }
@@ -1282,7 +1259,7 @@ async fn identity_material(
     .bind(identity_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| store_error("Failed to load build signing settings", e))?;
+    .map_err(map_store_error("Failed to load build signing settings"))?;
     encrypted
         .map(|encrypted| decrypt_material(&encrypted, encryption_key))
         .transpose()
@@ -1388,8 +1365,7 @@ pub(crate) async fn pipeline_ios_bundle(
 }
 
 fn missing_pipeline_identity() -> ApiFailure {
-    api_err(
-        StatusCode::CONFLICT,
+    conflict(
         "signing_identity_missing",
         "The pipeline's signing identity is missing from the app's signing library; pick another in the pipeline's signing settings",
     )
@@ -1419,22 +1395,17 @@ pub(crate) async fn pick_for_pipeline(
     .bind(identity_id.trim())
     .fetch_optional(pool)
     .await
-    .map_err(|e| store_error("Failed to load the signing identity", e))?
+    .map_err(map_store_error("Failed to load the signing identity"))?
     .ok_or_else(|| invalid("The signing identity is not in this app's signing library"))?;
     if parse_kind(&row.get::<String, _>("kind")) != kind {
         return Err(invalid(format!("Pick an {} identity here", kind_str(kind))));
     }
-    let summary: Summary =
-        serde_json::from_str(&row.get::<String, _>("summary")).unwrap_or_default();
+    let summary = parse_summary(&row.get::<String, _>("summary"));
     Ok(PickedIdentity {
         id: row.get("id"),
         team_id: summary.team_id,
         export_method: summary.export_method,
-        bundle_ids: summary
-            .profiles
-            .into_iter()
-            .map(|profile| profile.bundle_id)
-            .collect(),
+        bundle_ids: summary.profiles.into_iter().map(|p| p.bundle_id).collect(),
     })
 }
 
@@ -1486,7 +1457,7 @@ pub(crate) async fn job_publish_disabled(
     .bind(job_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| store_error("Failed to load publish settings", e))?;
+    .map_err(map_store_error("Failed to load publish settings"))?;
     Ok(disabled.unwrap_or(0) != 0)
 }
 
@@ -1497,6 +1468,22 @@ fn store_label(store: &str) -> &'static str {
     }
 }
 
+async fn snapshot_json_field(
+    pool: &SqlitePool,
+    job_id: &str,
+    path: &str,
+) -> sqlx::Result<Option<String>> {
+    let raw: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT json_extract(config_snapshot, ?2) FROM builds \
+         WHERE id = ?1 AND json_valid(config_snapshot)",
+    )
+    .bind(job_id)
+    .bind(path)
+    .fetch_optional(pool)
+    .await?;
+    Ok(raw.flatten())
+}
+
 /// The environment a build's `publish.environment` names for `platform`
 /// (`android` or `ios`), if any.
 pub(crate) async fn job_publish_environment(
@@ -1504,14 +1491,7 @@ pub(crate) async fn job_publish_environment(
     job_id: &str,
     platform: &str,
 ) -> sqlx::Result<Option<String>> {
-    let id: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT json_extract(config_snapshot, '$.publish_environments.' || ?2) FROM builds WHERE id = ?1",
-    )
-    .bind(job_id)
-    .bind(platform)
-    .fetch_optional(pool)
-    .await?;
-    Ok(id.flatten())
+    snapshot_json_field(pool, job_id, &format!("$.publish_environments.{platform}")).await
 }
 
 /// Environments with an approval rule that a build publishes to.
@@ -1568,11 +1548,7 @@ pub(crate) async fn job_app_store(pool: &SqlitePool, job_id: &str) -> sqlx::Resu
             .bind(job_id)
             .fetch_optional(pool)
             .await?;
-            Some(summary.and_then(|summary| {
-                serde_json::from_str::<Summary>(&summary)
-                    .ok()
-                    .and_then(|summary| summary.export_method)
-            }))
+            Some(summary.and_then(|s| parse_summary(&s).export_method))
         }
         None => None,
     };
@@ -1587,14 +1563,8 @@ pub(crate) async fn job_testflight_groups(
     pool: &SqlitePool,
     job_id: &str,
 ) -> sqlx::Result<Option<Vec<String>>> {
-    let groups: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT json_extract(config_snapshot, '$.testflight_groups') FROM builds WHERE id = ?1",
-    )
-    .bind(job_id)
-    .fetch_optional(pool)
-    .await?;
-    Ok(groups
-        .flatten()
+    Ok(snapshot_json_field(pool, job_id, "$.testflight_groups")
+        .await?
         .and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok())
         .filter(|groups| !groups.is_empty()))
 }
@@ -1604,21 +1574,16 @@ pub(crate) async fn job_app_store_review(
     pool: &SqlitePool,
     job_id: &str,
 ) -> sqlx::Result<Option<AppStoreReview>> {
-    let review: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT json_extract(config_snapshot, '$.app_store_review') FROM builds \
-         WHERE id = ?1 AND json_valid(config_snapshot)",
-    )
-    .bind(job_id)
-    .fetch_optional(pool)
-    .await?;
-    Ok(review
-        .flatten()
+    Ok(snapshot_json_field(pool, job_id, "$.app_store_review")
+        .await?
         .and_then(|json| serde_json::from_str(&json).ok()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const KEY: [u8; 32] = [3u8; 32];
 
     #[test]
     fn testflight_groups_are_cleaned() {
@@ -1637,19 +1602,22 @@ mod tests {
 
     async fn pool() -> SqlitePool {
         crate::store::test_db::pool_with_sql(&[
-            "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
-             VALUES ('u1', 'lead@example.com', 'sub', 'owner', 0, 0)",
-            "INSERT INTO projects (id, name, created_by, created_at, updated_at) \
-             VALUES ('p1', 'App', 'u1', 0, 0)",
-            "INSERT INTO projects (id, name, created_by, created_at, updated_at) \
-             VALUES ('p2', 'Other', 'u1', 0, 0)",
-            "INSERT INTO pipelines (id, project_id, name, trigger_config, created_at, updated_at) \
-             VALUES ('pl1', 'p1', 'Coin', '{}', 0, 0)",
+            "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) VALUES ('u1', 'lead@example.com', 'sub', 'owner', 0, 0)",
+            "INSERT INTO projects (id, name, created_by, created_at, updated_at) VALUES ('p1', 'App', 'u1', 0, 0), ('p2', 'Other', 'u1', 0, 0)",
+            "INSERT INTO pipelines (id, project_id, name, trigger_config, created_at, updated_at) VALUES ('pl1', 'p1', 'Coin', '{}', 0, 0)",
         ])
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
+    async fn exec_all(pool: &SqlitePool, statements: &[&str]) {
+        for sql in statements {
+            sqlx::query(sqlx::AssertSqlSafe((*sql).to_string()))
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+    }
+
     async fn add_identity(
         pool: &SqlitePool,
         id: &str,
@@ -1657,7 +1625,6 @@ mod tests {
         name: &str,
         kind: &str,
         summary: &str,
-        key: &[u8],
         material: &Material,
     ) {
         sqlx::query(
@@ -1669,7 +1636,7 @@ mod tests {
         .bind(name)
         .bind(kind)
         .bind(summary)
-        .bind(crypto::encrypt(&serde_json::to_string(material).unwrap(), key).unwrap())
+        .bind(crypto::encrypt(&serde_json::to_string(material).unwrap(), &KEY).unwrap())
         .execute(pool)
         .await
         .unwrap();
@@ -1696,155 +1663,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn workflows_resolve_identities_by_name_or_settings() {
-        let pool = pool().await;
-        let key = [3u8; 32];
-        add_identity(
-            &pool,
-            "a1",
-            "p1",
-            "coin-upload",
-            "android_keystore",
-            "{}",
-            &key,
-            &keystore(),
-        )
-        .await;
-        add_identity(
-            &pool,
-            "i-adhoc",
-            "p1",
-            "coin-adhoc",
-            "ios_distribution",
-            r#"{"export_method":"ad_hoc"}"#,
-            &key,
-            &ios(IosExportMethod::AdHoc),
-        )
-        .await;
-        add_identity(
-            &pool,
-            "i-store",
-            "p1",
-            "coin-store",
-            "ios_distribution",
-            r#"{"export_method":"app_store"}"#,
-            &key,
-            &ios(IosExportMethod::AppStore),
-        )
-        .await;
-        add_identity(
-            &pool,
-            "x1",
-            "p2",
-            "elsewhere",
-            "android_keystore",
-            "{}",
-            &key,
-            &keystore(),
-        )
-        .await;
-
-        let named = SigningSpec {
-            android: Some("coin-upload".into()),
-            ios: Some("coin-store".into()),
-        };
-        let binding =
-            resolve_workflow_binding(&pool, "p1", "pl1", Some("release"), &named, true, &[])
-                .await
-                .unwrap();
-        assert_eq!(binding.android_identity_id.as_deref(), Some("a1"));
-        assert_eq!(binding.ios_identity_id.as_deref(), Some("i-store"));
-        assert!(!binding.publish_disabled);
-        assert!(binding.app_store_upload);
-
-        // Another project's identity is not found by name.
-        let foreign = SigningSpec {
-            android: Some("elsewhere".into()),
-            ios: None,
-        };
-        let error =
-            resolve_workflow_binding(&pool, "p1", "pl1", Some("release"), &foreign, false, &[])
-                .await
-                .unwrap_err();
-        assert!(
-            error.contains("'elsewhere', which is not in the project's signing identities"),
-            "{error}"
-        );
-
-        // Ad hoc profiles cannot upload to App Store Connect.
-        let adhoc = SigningSpec {
-            android: None,
-            ios: Some("coin-adhoc".into()),
-        };
-        let error =
-            resolve_workflow_binding(&pool, "p1", "pl1", Some("release"), &adhoc, true, &[])
-                .await
-                .unwrap_err();
-        assert!(error.contains("holds ad hoc profiles"), "{error}");
-        // A kind mismatch is named.
-        let wrong = SigningSpec {
-            android: Some("coin-store".into()),
-            ios: None,
-        };
-        assert!(
-            resolve_workflow_binding(&pool, "p1", "pl1", None, &wrong, false, &[])
-                .await
-                .unwrap_err()
-                .contains("ios_distribution identity")
-        );
-
-        // Workflow settings replace the file's names and can stop publishing.
-        sqlx::query(
-            "INSERT INTO pipeline_workflow_settings (pipeline_id, workflow, ios_identity_id, publish_enabled, updated_at) \
-             VALUES ('pl1', 'adhoc', 'i-adhoc', 0, 0)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        let binding =
-            resolve_workflow_binding(&pool, "p1", "pl1", Some("adhoc"), &named, true, &[])
-                .await
-                .unwrap();
-        assert_eq!(binding.ios_identity_id.as_deref(), Some("i-adhoc"));
-        assert!(binding.publish_disabled);
-        assert!(!binding.app_store_upload);
-
-        // The runner gets the material of the identity in the snapshot.
-        let mut snapshot = serde_json::json!({});
-        WorkflowBinding {
-            android_identity_id: Some("a1".into()),
-            ios_identity_id: Some("i-store".into()),
-            publish_disabled: true,
-            approval_required: None,
-            testflight_groups: Some(vec!["QA".into()]),
-            app_store_upload: false,
-            ..WorkflowBinding::default()
-        }
-        .write_to(&mut snapshot);
-        sqlx::query(
-            "INSERT INTO builds (id, project_id, pipeline_id, build_number, status, trigger_type, config_snapshot, queued_at, created_at, updated_at) \
-             VALUES ('b1', 'p1', 'pl1', 1, 'running', 'manual', ?1, 0, 0, 0)",
-        )
-        .bind(snapshot.to_string())
-        .execute(&pool)
-        .await
-        .unwrap();
-        let android = job_android_release_profile(&pool, &key, "b1")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(android.key_alias, "upload");
-        let bundle = job_ios_bundle(&pool, &key, "b1").await.unwrap().unwrap();
-        assert_eq!(bundle.export_method, IosExportMethod::AppStore);
-        assert_eq!(bundle.mode, IosSigningMode::Manual);
-        assert!(job_publish_disabled(&pool, "b1").await.unwrap());
-        assert_eq!(
-            job_testflight_groups(&pool, "b1").await.unwrap(),
-            Some(vec!["QA".to_string()])
-        );
-    }
-
     async fn add_build(pool: &SqlitePool, id: &str, number: i64, snapshot: serde_json::Value) {
         sqlx::query(
             "INSERT INTO builds (id, project_id, pipeline_id, build_number, status, trigger_type, config_snapshot, queued_at, created_at, updated_at) \
@@ -1858,6 +1676,146 @@ mod tests {
         .unwrap();
     }
 
+    #[tokio::test]
+    async fn workflows_resolve_identities_by_name_or_settings() {
+        let pool = pool().await;
+        add_identity(
+            &pool,
+            "a1",
+            "p1",
+            "coin-upload",
+            "android_keystore",
+            "{}",
+            &keystore(),
+        )
+        .await;
+        add_identity(
+            &pool,
+            "i-adhoc",
+            "p1",
+            "coin-adhoc",
+            "ios_distribution",
+            r#"{"export_method":"ad_hoc"}"#,
+            &ios(IosExportMethod::AdHoc),
+        )
+        .await;
+        add_identity(
+            &pool,
+            "i-store",
+            "p1",
+            "coin-store",
+            "ios_distribution",
+            r#"{"export_method":"app_store"}"#,
+            &ios(IosExportMethod::AppStore),
+        )
+        .await;
+        add_identity(
+            &pool,
+            "x1",
+            "p2",
+            "elsewhere",
+            "android_keystore",
+            "{}",
+            &keystore(),
+        )
+        .await;
+
+        let spec = |android: Option<&str>, ios: Option<&str>| SigningSpec {
+            android: android.map(str::to_string),
+            ios: ios.map(str::to_string),
+        };
+        let named = spec(Some("coin-upload"), Some("coin-store"));
+        let binding =
+            resolve_workflow_binding(&pool, "p1", "pl1", Some("release"), &named, true, &[])
+                .await
+                .unwrap();
+        assert_eq!(binding.android_identity_id.as_deref(), Some("a1"));
+        assert_eq!(binding.ios_identity_id.as_deref(), Some("i-store"));
+        assert!(!binding.publish_disabled && binding.app_store_upload);
+
+        // Another project's identity, ad hoc App Store mismatch, and kind mismatch.
+        let err = resolve_workflow_binding(
+            &pool,
+            "p1",
+            "pl1",
+            Some("release"),
+            &spec(Some("elsewhere"), None),
+            false,
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.contains("'elsewhere', which is not in the project's signing identities"),
+            "{err}"
+        );
+        let err = resolve_workflow_binding(
+            &pool,
+            "p1",
+            "pl1",
+            Some("release"),
+            &spec(None, Some("coin-adhoc")),
+            true,
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("holds ad hoc profiles"), "{err}");
+        let err = resolve_workflow_binding(
+            &pool,
+            "p1",
+            "pl1",
+            None,
+            &spec(Some("coin-store"), None),
+            false,
+            &[],
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("ios_distribution identity"), "{err}");
+
+        // Workflow settings replace the file's names and can stop publishing.
+        exec_all(&pool, &[
+            "INSERT INTO pipeline_workflow_settings (pipeline_id, workflow, ios_identity_id, publish_enabled, updated_at) VALUES ('pl1', 'adhoc', 'i-adhoc', 0, 0)",
+        ]).await;
+        let binding =
+            resolve_workflow_binding(&pool, "p1", "pl1", Some("adhoc"), &named, true, &[])
+                .await
+                .unwrap();
+        assert_eq!(binding.ios_identity_id.as_deref(), Some("i-adhoc"));
+        assert!(binding.publish_disabled && !binding.app_store_upload);
+
+        // The runner gets the material of the identity in the snapshot.
+        let mut snapshot = serde_json::json!({});
+        WorkflowBinding {
+            android_identity_id: Some("a1".into()),
+            ios_identity_id: Some("i-store".into()),
+            publish_disabled: true,
+            testflight_groups: Some(vec!["QA".into()]),
+            ..WorkflowBinding::default()
+        }
+        .write_to(&mut snapshot);
+        add_build(&pool, "b1", 1, snapshot).await;
+        assert_eq!(
+            job_android_release_profile(&pool, &KEY, "b1")
+                .await
+                .unwrap()
+                .unwrap()
+                .key_alias,
+            "upload"
+        );
+        let bundle = job_ios_bundle(&pool, &KEY, "b1").await.unwrap().unwrap();
+        assert_eq!(
+            (bundle.export_method, bundle.mode),
+            (IosExportMethod::AppStore, IosSigningMode::Manual)
+        );
+        assert!(job_publish_disabled(&pool, "b1").await.unwrap());
+        assert_eq!(
+            job_testflight_groups(&pool, "b1").await.unwrap(),
+            Some(vec!["QA".to_string()])
+        );
+    }
+
     /// A build held for a track's approval is decided, listed and emailed
     /// to that track's approvers: a named developer, not a maintainer.
     #[tokio::test]
@@ -1865,19 +1823,12 @@ mod tests {
         use crate::project_rbac::{EffectiveProjectRole, person_project_role};
 
         let pool = pool().await;
-        for statement in [
-            "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
-             VALUES ('u-dev', 'dev@example.com', 'sub-dev', 'developer', 0, 0)",
-            "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
-             VALUES ('u-lead', 'maint@example.com', 'sub-lead', 'developer', 0, 0)",
-            "INSERT INTO project_members (id, project_id, user_id, role, created_by, created_at, updated_at) VALUES ('m1', 'p1', 'u-dev', 'developer', 'u1', 0, 0)",
-            "INSERT INTO project_members (id, project_id, user_id, role, created_by, created_at, updated_at) VALUES ('m2', 'p1', 'u-lead', 'maintainer', 'u1', 0, 0)",
-            "INSERT INTO project_environments (id, project_id, env_key, name, position, store, track, approval_required, policy_json, created_at, updated_at) \
-             VALUES ('e-prod', 'p1', 'production', 'Production', 1, 'google_play', 'production', 1, '{}', 0, 0)",
+        exec_all(&pool, &[
+            "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) VALUES ('u-dev', 'dev@example.com', 'sub-dev', 'developer', 0, 0), ('u-lead', 'maint@example.com', 'sub-lead', 'developer', 0, 0)",
+            "INSERT INTO project_members (id, project_id, user_id, role, created_by, created_at, updated_at) VALUES ('m1', 'p1', 'u-dev', 'developer', 'u1', 0, 0), ('m2', 'p1', 'u-lead', 'maintainer', 'u1', 0, 0)",
+            "INSERT INTO project_environments (id, project_id, env_key, name, position, store, track, approval_required, policy_json, created_at, updated_at) VALUES ('e-prod', 'p1', 'production', 'Production', 1, 'google_play', 'production', 1, '{}', 0, 0)",
             "INSERT INTO environment_approvers (environment_id, user_id, created_at) VALUES ('e-prod', 'u-dev', 0)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
+        ]).await;
         add_build(
             &pool,
             "b-held",
@@ -1886,19 +1837,8 @@ mod tests {
         )
         .await;
         add_build(&pool, "b-plain", 2, serde_json::json!({})).await;
-        sqlx::query("UPDATE builds SET status = 'queued', approval_state = 'pending', approval_requested_at = 0")
-            .execute(&pool)
-            .await
-            .unwrap();
+        exec_all(&pool, &["UPDATE builds SET status = 'queued', approval_state = 'pending', approval_requested_at = 0"]).await;
 
-        let role = |user: &'static str| {
-            let pool = pool.clone();
-            async move {
-                person_project_role(&pool, user, "developer", "p1")
-                    .await
-                    .unwrap()
-            }
-        };
         let may = |user: &'static str, build: &'static str| {
             let pool = pool.clone();
             async move {
@@ -1911,14 +1851,14 @@ mod tests {
             }
         };
         assert!(matches!(
-            role("u-dev").await,
+            person_project_role(&pool, "u-dev", "developer", "p1")
+                .await
+                .unwrap(),
             EffectiveProjectRole::Member(_)
         ));
-        assert!(may("u-dev", "b-held").await);
-        assert!(!may("u-lead", "b-held").await);
+        assert!(may("u-dev", "b-held").await && !may("u-lead", "b-held").await);
         // Without a track, maintainers decide as before.
-        assert!(!may("u-dev", "b-plain").await);
-        assert!(may("u-lead", "b-plain").await);
+        assert!(!may("u-dev", "b-plain").await && may("u-lead", "b-plain").await);
 
         let inbox = |user: &'static str| {
             let pool = pool.clone();
@@ -1935,13 +1875,14 @@ mod tests {
         assert_eq!(inbox("u-dev").await, vec!["approval:b-held".to_string()]);
         assert_eq!(inbox("u-lead").await, vec!["approval:b-plain".to_string()]);
 
+        let envs = ["e-prod".to_string()];
         assert!(
             crate::builds::person_may_approve_for_environments(
                 &pool,
                 "p1",
                 "u-dev",
                 "developer",
-                &["e-prod".to_string()],
+                &envs
             )
             .await
             .unwrap()
@@ -1952,7 +1893,7 @@ mod tests {
                 "p1",
                 "u-lead",
                 "developer",
-                &["e-prod".to_string()],
+                &envs
             )
             .await
             .unwrap()
@@ -1966,9 +1907,7 @@ mod tests {
         use oore_contract::{AppStoreDestination, AppStorePublishConfig, AppStoreReleaseType};
 
         let spec: AppStorePublishSpec = serde_json::from_value(serde_json::json!({
-            "destination": "app_store",
-            "submit_for_review": true,
-            "release_type": "manual",
+            "destination": "app_store", "submit_for_review": true, "release_type": "manual",
         }))
         .unwrap();
         let review = AppStoreReview::from_spec(&spec).unwrap();
@@ -1995,8 +1934,7 @@ mod tests {
         };
         review.apply(&mut config);
         assert_eq!(config.destination, AppStoreDestination::AppStore);
-        assert!(config.submit_for_review);
-        assert!(config.phased_release, "fields the file leaves out stay");
+        assert!(config.submit_for_review && config.phased_release);
         assert_eq!(config.release_type, AppStoreReleaseType::Manual);
     }
 
@@ -2008,7 +1946,6 @@ mod tests {
         use crate::app_store_publish::{publishing_enabled, runner_plan};
 
         let pool = pool().await;
-        let key = [3u8; 32];
         for (id, name, export) in [
             ("i-adhoc", "coin-adhoc", IosExportMethod::AdHoc),
             ("i-store", "coin-store", IosExportMethod::AppStore),
@@ -2020,33 +1957,21 @@ mod tests {
                 name,
                 "ios_distribution",
                 &format!(r#"{{"export_method":"{}"}}"#, export.as_str()),
-                &key,
                 &ios(export),
             )
             .await;
         }
-        sqlx::query(
-            "INSERT INTO pipeline_ios_signing_settings (id, pipeline_id, enabled, mode, export_method, created_at, updated_at) \
-             VALUES ('s1', 'pl1', 1, 'manual', 'ad_hoc', 0, 0)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO app_store_connect_keys (id, name, key_id, issuer_id, private_key_encrypted, created_at, updated_at) \
-             VALUES ('k1', 'Team', 'APPKEY1234', 'issuer', ?1, 0, 0)",
-        )
-        .bind(crypto::encrypt("app-pem", &key).unwrap())
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO project_store_connections (id, project_id, store, app_store_connect_key_id, created_at, updated_at) \
-             VALUES ('c1', 'p1', 'app_store', 'k1', 0, 0)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        exec_all(&pool, &[
+            "INSERT INTO pipeline_ios_signing_settings (id, pipeline_id, enabled, mode, export_method, created_at, updated_at) VALUES ('s1', 'pl1', 1, 'manual', 'ad_hoc', 0, 0)",
+        ]).await;
+        sqlx::query("INSERT INTO app_store_connect_keys (id, name, key_id, issuer_id, private_key_encrypted, created_at, updated_at) VALUES ('k1', 'Team', 'APPKEY1234', 'issuer', ?1, 0, 0)")
+            .bind(crypto::encrypt("app-pem", &KEY).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        exec_all(&pool, &[
+            "INSERT INTO project_store_connections (id, project_id, store, app_store_connect_key_id, created_at, updated_at) VALUES ('c1', 'p1', 'app_store', 'k1', 0, 0)",
+        ]).await;
 
         let release = |file_upload: bool| {
             let mut snapshot = serde_json::json!({});
@@ -2060,20 +1985,14 @@ mod tests {
         };
         add_build(&pool, "b-release", 1, release(true)).await;
         add_build(&pool, "b-release-settings", 2, release(false)).await;
-        add_build(
-            &pool,
-            "b-adhoc",
-            3,
-            serde_json::json!({ "signing_identities": { "ios": "i-adhoc" }, "app_store_upload": true }),
-        )
-        .await;
+        add_build(&pool, "b-adhoc", 3, serde_json::json!({ "signing_identities": { "ios": "i-adhoc" }, "app_store_upload": true })).await;
         add_build(&pool, "b-plain", 4, serde_json::json!({})).await;
 
         let plan = |job: &'static str| {
             let pool = pool.clone();
             async move {
                 let app_store = job_app_store(&pool, job).await.unwrap();
-                runner_plan(&pool, &key, "pl1", app_store).await.unwrap()
+                runner_plan(&pool, &KEY, "pl1", app_store).await.unwrap()
             }
         };
 
@@ -2083,25 +2002,27 @@ mod tests {
         assert_eq!(uploaded.credentials.key_id, "APPKEY1234");
         assert_eq!(uploaded.credentials.private_key_pem, "app-pem");
         assert!(publishing_enabled(&pool, "pl1", "b-release").await.unwrap());
-        // Ad hoc profiles never upload, and nothing turns the others on.
-        assert!(plan("b-adhoc").await.is_none());
-        assert!(plan("b-release-settings").await.is_none());
-        assert!(plan("b-plain").await.is_none());
+        assert!(
+            plan("b-adhoc").await.is_none()
+                && plan("b-release-settings").await.is_none()
+                && plan("b-plain").await.is_none()
+        );
 
         // With the settings on, the library identity decides the export and
         // the pipeline's ad hoc signing keeps other builds from uploading.
-        sqlx::query(
-            "INSERT INTO pipeline_publish_targets (id, pipeline_id, store, enabled, config, created_at, updated_at) \
-             VALUES ('t1', 'pl1', 'app_store', 1, '{\"enabled\":true,\"destination\":\"testflight\",\"testflight_groups\":[\"QA\"]}', 0, 0)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        let settings = plan("b-release-settings").await.expect("settings upload");
-        assert_eq!(settings.config.testflight_groups, vec!["QA"]);
-        assert!(plan("b-plain").await.is_none());
+        exec_all(&pool, &[
+            "INSERT INTO pipeline_publish_targets (id, pipeline_id, store, enabled, config, created_at, updated_at) VALUES ('t1', 'pl1', 'app_store', 1, '{\"enabled\":true,\"destination\":\"testflight\",\"testflight_groups\":[\"QA\"]}', 0, 0)",
+        ]).await;
+        assert_eq!(
+            plan("b-release-settings")
+                .await
+                .expect("settings upload")
+                .config
+                .testflight_groups,
+            vec!["QA"]
+        );
+        assert!(plan("b-plain").await.is_none() && plan("b-adhoc").await.is_none());
         assert!(!publishing_enabled(&pool, "pl1", "b-plain").await.unwrap());
-        assert!(plan("b-adhoc").await.is_none());
     }
 
     /// `publish.environment` resolves to the app's environment of the right
@@ -2113,20 +2034,11 @@ mod tests {
         use oore_contract::pipeline_config::{EnvironmentPublishSpec, PlannedPublish};
 
         let pool = pool().await;
-        for statement in [
-            "INSERT INTO project_environments (id, project_id, env_key, name, position, store, track, approval_required, policy_json, created_at, updated_at) \
-             VALUES ('e-beta', 'p1', 'beta', 'Beta', 1, 'google_play', 'beta', 0, '{\"steps\":[0.1,0.5,1.0]}', 0, 0)",
-            "INSERT INTO project_environments (id, project_id, env_key, name, position, store, track, approval_required, policy_json, created_at, updated_at) \
-             VALUES ('e-prod', 'p1', 'production', 'Production', 2, 'google_play', 'production', 1, '{}', 0, 0)",
-            "INSERT INTO project_environments (id, project_id, env_key, name, position, store, track, approval_required, submit_for_review, policy_json, created_at, updated_at) \
-             VALUES ('e-store', 'p1', 'store', 'App Store', 3, 'app_store', 'app_store', 0, 1, '{\"steps\":[0.5,1.0]}', 0, 0)",
-            "INSERT INTO project_environments (id, project_id, env_key, name, position, store, track, approval_required, policy_json, created_at, updated_at) \
-             VALUES ('e-qa', 'p1', 'qa', 'QA', 4, 'app_store', 'QA testers', 0, '{}', 0, 0)",
-            "INSERT INTO pipeline_workflow_settings (pipeline_id, workflow, approval_required, updated_at) \
-             VALUES ('pl1', 'release', 0, 0)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
+        exec_all(&pool, &[
+            "INSERT INTO project_environments (id, project_id, env_key, name, position, store, track, approval_required, policy_json, created_at, updated_at) VALUES ('e-beta', 'p1', 'beta', 'Beta', 1, 'google_play', 'beta', 0, '{\"steps\":[0.1,0.5,1.0]}', 0, 0), ('e-prod', 'p1', 'production', 'Production', 2, 'google_play', 'production', 1, '{}', 0, 0), ('e-qa', 'p1', 'qa', 'QA', 4, 'app_store', 'QA testers', 0, '{}', 0, 0)",
+            "INSERT INTO project_environments (id, project_id, env_key, name, position, store, track, approval_required, submit_for_review, policy_json, created_at, updated_at) VALUES ('e-store', 'p1', 'store', 'App Store', 3, 'app_store', 'app_store', 0, 1, '{\"steps\":[0.5,1.0]}', 0, 0)",
+            "INSERT INTO pipeline_workflow_settings (pipeline_id, workflow, approval_required, updated_at) VALUES ('pl1', 'release', 0, 0)",
+        ]).await;
         let env = |platform: BuildPlatform, key: &str| PlannedPublish {
             spec: EnvironmentPublishSpec {
                 environment: key.into(),
@@ -2195,7 +2107,6 @@ mod tests {
             vec!["e-prod".to_string()]
         );
         add_build(&pool, "b-none", 2, serde_json::json!({})).await;
-        // A deleted environment never falls back to the pipeline's settings.
         add_build(
             &pool,
             "b-gone",
@@ -2222,15 +2133,9 @@ mod tests {
                 .is_empty()
         );
 
-        // Google Play: the environment's track and first step, with the
-        // app's connection when the pipeline has no Google Play settings.
-        sqlx::query(
-            "INSERT INTO project_store_connections (id, project_id, store, service_account_secret, app_identifier, created_at, updated_at) \
-             VALUES ('c1', 'p1', 'google_play', 'PLAY_KEY', 'com.example.coin', 0, 0)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        exec_all(&pool, &[
+            "INSERT INTO project_store_connections (id, project_id, store, service_account_secret, app_identifier, created_at, updated_at) VALUES ('c1', 'p1', 'google_play', 'PLAY_KEY', 'com.example.coin', 0, 0)",
+        ]).await;
         let beta = crate::environments::load_environment(&pool, "p1", "e-beta")
             .await
             .unwrap();
@@ -2238,14 +2143,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(play.enabled);
-        assert_eq!(play.track, "beta");
-        assert_eq!(play.rollout_percent, Some(10.0));
+        assert!(play.enabled && play.track == "beta" && play.rollout_percent == Some(10.0));
         assert_eq!(play.service_account_secret, "PLAY_KEY");
         assert_eq!(play.package_name.as_deref(), Some("com.example.coin"));
 
-        // App Store: the app_store track submits as the environment says;
-        // another track is a TestFlight group.
         let mut config = oore_contract::AppStorePublishConfig::default();
         let store = crate::environments::load_environment(&pool, "p1", "e-store")
             .await

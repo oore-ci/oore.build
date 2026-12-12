@@ -6,6 +6,9 @@
 //! enabled email channel, so nothing new needs configuring; without one the
 //! web UI says email is unavailable and only browser notifications work.
 
+use crate::util::ApiFailure;
+use crate::util::SqliteRowExt;
+use crate::util::{bad_request, conflict};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,7 +17,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, BuildPlatform, DigestApp, DigestExpiry, DigestPipeline, DigestRelease, InboxItem,
+    BuildPlatform, DigestApp, DigestExpiry, DigestPipeline, DigestRelease, InboxItem,
     InboxItemKind, InboxResponse, NotificationPreferences, NotificationPreferencesResponse,
     PersonalBuildEvents, PipelineExecutionConfig, Project, SmtpConfig, WeeklyDigest,
 };
@@ -27,7 +30,7 @@ use crate::extractors::AuthUser;
 use crate::project_rbac::{
     ProjectPermission, require_project_permission, resolve_effective_project_role,
 };
-use crate::util::{api_err, html_escape, map_store_error, median_upper as median, now_unix};
+use crate::util::{html_escape, map_store_error, median_upper as median, now_unix};
 
 use crate::util::ApiResult;
 
@@ -193,7 +196,7 @@ async fn require_readable(
     state: &AppState,
     auth: &AuthUser,
     project_id: &str,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+) -> Result<(), ApiFailure> {
     let effective = resolve_effective_project_role(
         &state.db,
         &auth.0.user_id,
@@ -210,7 +213,7 @@ pub async fn add_favorite(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path(project_id): Path<String>,
-) -> Result<StatusCode, (StatusCode, Json<ApiError>)> {
+) -> Result<StatusCode, ApiFailure> {
     require_readable(&state, &auth, &project_id).await?;
     sqlx::query(
         "INSERT INTO user_favorite_projects (user_id, project_id, created_at) VALUES (?1, ?2, ?3) \
@@ -230,7 +233,7 @@ pub async fn remove_favorite(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path(project_id): Path<String>,
-) -> Result<StatusCode, (StatusCode, Json<ApiError>)> {
+) -> Result<StatusCode, ApiFailure> {
     sqlx::query("DELETE FROM user_favorite_projects WHERE user_id = ?1 AND project_id = ?2")
         .bind(&auth.0.user_id)
         .bind(&project_id)
@@ -308,13 +311,8 @@ pub async fn update_preferences(
     auth: AuthUser,
     Json(preferences): Json<NotificationPreferences>,
 ) -> ApiResult<NotificationPreferencesResponse> {
-    let json = serde_json::to_string(&preferences).map_err(|_| {
-        api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "Invalid notification preferences",
-        )
-    })?;
+    let json = serde_json::to_string(&preferences)
+        .map_err(|_| bad_request("invalid_input", "Invalid notification preferences"))?;
     sqlx::query(
         "INSERT INTO user_notification_preferences (user_id, preferences_json, updated_at) \
          VALUES (?1, ?2, ?3) \
@@ -406,7 +404,7 @@ pub async fn inbox_for(
             let build_id: String = row.get("id");
             // A build that publishes to a track with an approval rule waits
             // for that track's approvers, not for the app's maintainers.
-            let environments: Option<String> = row.try_get("approval_environments").ok().flatten();
+            let environments: Option<String> = row.opt("approval_environments");
             let can_decide = match environments.filter(|ids| !ids.is_empty()) {
                 None => approvable.contains(&project_id),
                 Some(ids) => {
@@ -439,7 +437,7 @@ pub async fn inbox_for(
             }
             let number: i64 = row.try_get("build_number").unwrap_or_default();
             let pipeline: Option<String> = row.get("pipeline_name");
-            let branch: Option<String> = row.try_get("branch").ok().flatten();
+            let branch: Option<String> = row.opt("branch");
             items.push(InboxItem {
                 id: format!("approval:{}", row.get::<String, _>("id")),
                 kind: InboxItemKind::Approval,
@@ -480,7 +478,7 @@ pub async fn inbox_for(
         let number: i64 = row.try_get("build_number").unwrap_or_default();
         let status: String = row.get("status");
         let pipeline: Option<String> = row.get("pipeline_name");
-        let branch: Option<String> = row.try_get("branch").ok().flatten();
+        let branch: Option<String> = row.opt("branch");
         items.push(InboxItem {
             id: format!("failed:{}", row.get::<String, _>("id")),
             kind: InboxItemKind::FailedBuild,
@@ -799,10 +797,9 @@ pub async fn get_digest(
 pub async fn send_digest_now(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
-) -> Result<StatusCode, (StatusCode, Json<ApiError>)> {
+) -> Result<StatusCode, ApiFailure> {
     if !email_available(&state.db).await {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "email_unavailable",
             "Add an email channel under Settings > Notifications first; personal email uses its server",
         ));

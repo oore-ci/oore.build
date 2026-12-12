@@ -1,3 +1,6 @@
+use crate::util::ApiFailure;
+use crate::util::log_internal_err;
+use crate::util::{bad_request, conflict, forbidden, internal_err, not_found, unauthorized};
 use std::sync::Arc;
 
 use axum::Json;
@@ -5,8 +8,8 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use oore_contract::{
-    ApiError, Artifact, ArtifactDownloadLinkResponse, CompleteArtifactRequest,
-    CompleteArtifactResponse, CreateArtifactRequest, CreateArtifactResponse, ListArtifactsResponse,
+    Artifact, ArtifactDownloadLinkResponse, CompleteArtifactRequest, CompleteArtifactResponse,
+    CreateArtifactRequest, CreateArtifactResponse, ListArtifactsResponse,
     ListBuildArtifactsRequest,
 };
 use serde::Deserialize;
@@ -22,7 +25,7 @@ use crate::project_rbac::{
 use crate::retention::load_effective_policy;
 use crate::runners::RunnerAuth;
 use crate::storage::LocalUploadOutcome;
-use crate::util::{api_err, log_api_err, map_store_error, now_unix};
+use crate::util::{api_err, map_store_error, now_unix};
 
 use crate::util::ApiResult;
 
@@ -80,7 +83,7 @@ pub(crate) async fn require_project_artifact_read(
     pool: &sqlx::SqlitePool,
     auth: &AuthUser,
     project_id: &str,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+) -> Result<(), ApiFailure> {
     let effective = resolve_effective_project_role(
         pool,
         &auth.0.user_id,
@@ -103,8 +106,7 @@ pub async fn create_artifact(
 ) -> ApiResult<CreateArtifactResponse> {
     // Prevent cross-runner access
     if runner_auth.runner_id != runner_id {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "runner_mismatch",
             "Runner token does not match the requested runner ID",
         ));
@@ -112,8 +114,7 @@ pub async fn create_artifact(
 
     // Validate artifact_type
     if !VALID_ARTIFACT_TYPES.contains(&req.artifact_type.as_str()) {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_artifact_type",
             format!(
                 "artifact_type must be one of: {}",
@@ -125,8 +126,7 @@ pub async fn create_artifact(
     // Validate name length
     let name = req.name.trim();
     if name.is_empty() || name.len() > 255 || name.contains('/') || name.contains('\\') {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_name",
             "Artifact name must be 1-255 characters and must not contain path separators",
         ));
@@ -140,12 +140,11 @@ pub async fn create_artifact(
         .fetch_optional(&pool)
         .await
         .map_err(map_store_error("Failed to fetch build"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
+        .ok_or_else(|| not_found("not_found", "Build not found"))?;
 
     let build_runner_id: Option<String> = build_row.get("runner_id");
     if build_runner_id.as_deref() != Some(&runner_id) {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "runner_mismatch",
             "This build is not assigned to your runner",
         ));
@@ -200,8 +199,7 @@ pub async fn create_artifact(
         storage
             .generate_upload_url(&file_path, UPLOAD_URL_TTL_SECS)
             .await
-            .map_err(log_api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
+            .map_err(log_internal_err(
                 "storage_error",
                 "Failed to generate upload URL",
             ))?
@@ -263,11 +261,7 @@ pub async fn create_artifact(
         }
 
         error!(error = %e, "failed to insert artifact");
-        return Err(api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to create artifact",
-        ));
+        return Err(internal_err("store_error", "Failed to create artifact"));
     }
 
     info!(
@@ -308,8 +302,7 @@ async fn finish_artifact(
     error_message: Option<String>,
 ) -> ApiResult<CompleteArtifactResponse> {
     if runner_auth.runner_id != runner_id {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "runner_mismatch",
             "Runner token does not match the requested runner ID",
         ));
@@ -335,8 +328,7 @@ async fn finish_artifact(
         if available {
             remove_abandoned_upload(&state, &job_id, &artifact_id).await;
         }
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "artifact_not_pending",
             "Artifact is not pending or does not belong to this runner job",
         ));
@@ -430,7 +422,7 @@ pub async fn list_artifacts(
         .fetch_optional(&pool)
         .await
         .map_err(map_store_error("Failed to list artifacts"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
+        .ok_or_else(|| not_found("not_found", "Build not found"))?;
     require_project_artifact_read(&pool, &auth, &project_id).await?;
 
     let rows = sqlx::query("SELECT * FROM artifacts WHERE build_id = ?1 AND state = 'available' ORDER BY created_at ASC")
@@ -455,8 +447,7 @@ pub async fn list_project_artifacts(
     require_project_artifact_read(&pool, &auth, &project_id).await?;
 
     if params.limit.is_some_and(|limit| limit <= 0) {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "limit must be greater than zero",
         ));
@@ -489,8 +480,7 @@ pub async fn list_build_artifacts(
     Json(req): Json<ListBuildArtifactsRequest>,
 ) -> ApiResult<ListArtifactsResponse> {
     if req.build_ids.len() > MAX_ARTIFACT_BUILD_IDS {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "too_many_build_ids",
             format!("At most {MAX_ARTIFACT_BUILD_IDS} build IDs may be requested"),
         ));
@@ -566,7 +556,7 @@ pub async fn generate_download_link(
     .fetch_optional(&pool)
     .await
     .map_err(map_store_error("Failed to fetch artifact"))?
-    .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Artifact not found"))?;
+    .ok_or_else(|| not_found("not_found", "Artifact not found"))?;
 
     let project_id: String = row.get("project_id");
     require_project_artifact_read(&pool, &auth, &project_id).await?;
@@ -590,8 +580,7 @@ pub async fn generate_download_link(
         storage
             .generate_download_url(&file_path, DOWNLOAD_URL_TTL_SECS)
             .await
-            .map_err(log_api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
+            .map_err(log_internal_err(
                 "storage_error",
                 "Failed to generate download URL",
             ))?
@@ -643,15 +632,14 @@ pub async fn upload_local_artifact(
     State(state): State<Arc<AppState>>,
     Path(token): Path<String>,
     request: Request,
-) -> Result<StatusCode, (StatusCode, Json<ApiError>)> {
+) -> Result<StatusCode, ApiFailure> {
     let client = {
         let storage = state.storage.read().await;
         storage.local_client()
     };
 
     let Some(client) = client else {
-        return Err(api_err(
-            StatusCode::UNAUTHORIZED,
+        return Err(unauthorized(
             "invalid_upload_token",
             "Upload token is invalid or expired",
         ));
@@ -660,16 +648,14 @@ pub async fn upload_local_artifact(
     let outcome = client
         .handle_upload(&token, request.into_body(), MAX_LOCAL_UPLOAD_BYTES)
         .await
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        .map_err(log_internal_err(
             "storage_error",
             "Failed to store artifact",
         ))?;
 
     match outcome {
         LocalUploadOutcome::Stored => Ok(StatusCode::OK),
-        LocalUploadOutcome::InvalidToken => Err(api_err(
-            StatusCode::UNAUTHORIZED,
+        LocalUploadOutcome::InvalidToken => Err(unauthorized(
             "invalid_upload_token",
             "Upload token is invalid or expired",
         )),
@@ -687,23 +673,21 @@ pub async fn upload_local_artifact(
 pub async fn download_local_artifact(
     State(state): State<Arc<AppState>>,
     Path(token): Path<String>,
-) -> Result<Response, (StatusCode, Json<ApiError>)> {
+) -> Result<Response, ApiFailure> {
     let client = {
         let storage = state.storage.read().await;
         storage.local_client()
     };
     let payload = match client {
-        Some(client) => client.handle_download(&token).await.map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "storage_error",
-            "Failed to load artifact",
-        ))?,
+        Some(client) => client
+            .handle_download(&token)
+            .await
+            .map_err(log_internal_err("storage_error", "Failed to load artifact"))?,
         None => None,
     };
 
     let Some(payload) = payload else {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
+        return Err(not_found(
             "not_found",
             "Artifact not found or download token expired",
         ));

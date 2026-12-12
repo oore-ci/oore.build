@@ -8,6 +8,9 @@
 //! With `auto_explain` on, the background task explains failures as they
 //! happen, within an hourly cap. Every call counts against a daily limit.
 
+use crate::util::ApiFailure;
+use crate::util::SqliteRowExt;
+use crate::util::{bad_request, conflict, forbidden, not_found};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -18,7 +21,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use oore_contract::{
-    AiProvider, AiSettings, AiSettingsTestResponse, ApiError, BuildDiagnosis, BuildExplanation,
+    AiProvider, AiSettings, AiSettingsTestResponse, BuildDiagnosis, BuildExplanation,
     ExplainBuildRequest, ExplanationConfidence, ExplanationError, ExplanationStatus,
     FailureCategory, UpdateAiSettingsRequest,
 };
@@ -35,7 +38,6 @@ use crate::project_rbac::ProjectPermission;
 use crate::rbac::check_permission;
 use crate::util::{api_err, map_store_error as store_error, now_unix};
 
-type ApiError2 = (StatusCode, Json<ApiError>);
 use crate::util::ApiResult;
 
 pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
@@ -157,15 +159,13 @@ impl StoredSettings {
     }
 
     /// A provider needs a key, except a local OpenAI-compatible server.
-    fn check_ready(&self) -> Result<(), ApiError2> {
+    fn check_ready(&self) -> Result<(), ApiFailure> {
         match self.provider {
-            AiProvider::Anthropic if self.api_key_encrypted.is_none() => Err(api_err(
-                StatusCode::BAD_REQUEST,
+            AiProvider::Anthropic if self.api_key_encrypted.is_none() => Err(bad_request(
                 "ai_api_key_required",
                 "Add an Anthropic API key first",
             )),
-            AiProvider::OpenaiCompatible if self.base_url.is_none() => Err(api_err(
-                StatusCode::BAD_REQUEST,
+            AiProvider::OpenaiCompatible if self.base_url.is_none() => Err(bad_request(
                 "ai_base_url_required",
                 "Add the provider's API address first, such as https://api.openai.com/v1",
             )),
@@ -190,8 +190,8 @@ async fn load_settings(pool: &SqlitePool) -> anyhow::Result<StoredSettings> {
     };
     let provider: String = row.get("provider");
     Ok(StoredSettings {
-        enabled: row.get::<i64, _>("enabled") != 0,
-        auto_explain: row.get::<i64, _>("auto_explain") != 0,
+        enabled: row.flag("enabled"),
+        auto_explain: row.flag("auto_explain"),
         provider: AiProvider::parse(&provider)
             .ok_or_else(|| anyhow::anyhow!("unknown AI provider {provider:?} in ai_settings"))?,
         model: row.get("model"),
@@ -235,10 +235,9 @@ pub async fn get_ai_settings(
 
 /// Admins hold `instance_settings` write, but sending build data to a third
 /// party is the owner's call.
-fn require_owner(auth: &AuthUser) -> Result<(), ApiError2> {
+fn require_owner(auth: &AuthUser) -> Result<(), ApiFailure> {
     if auth.0.role != "owner" {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "ai_owner_required",
             "Only the owner can change AI settings",
         ));
@@ -260,12 +259,12 @@ fn local_host(host: &str) -> bool {
     }
 }
 
-fn normalize_base_url(raw: &str) -> Result<Option<String>, ApiError2> {
+fn normalize_base_url(raw: &str) -> Result<Option<String>, ApiFailure> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         return Ok(None);
     }
-    let invalid = |message: &str| api_err(StatusCode::BAD_REQUEST, "invalid_input", message);
+    let invalid = |message: &str| bad_request("invalid_input", message);
     let url = url::Url::parse(trimmed)
         .map_err(|_| invalid("base_url must be an http or https address"))?;
     let Some(host) = url.host_str() else {
@@ -338,8 +337,7 @@ pub async fn update_ai_settings(
     if let Some(model) = req.model.as_deref() {
         let model = model.trim();
         if model.is_empty() || model.chars().count() > MAX_MODEL_CHARS {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_input",
                 "model must be 1 to 100 characters",
             ));
@@ -354,11 +352,7 @@ pub async fn update_ai_settings(
     }
     match req.api_key.as_deref().map(str::trim) {
         Some(key) if key.chars().count() > MAX_KEY_CHARS => {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
-                "invalid_input",
-                "api_key is too long",
-            ));
+            return Err(bad_request("invalid_input", "api_key is too long"));
         }
         Some("") => {
             settings.api_key_encrypted = None;
@@ -1112,21 +1106,18 @@ impl From<sqlx::Error> for StartError {
 }
 
 impl StartError {
-    fn response(self) -> ApiError2 {
+    fn response(self) -> ApiFailure {
         match self {
-            Self::NotFound => api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"),
-            Self::NotFailed => api_err(
-                StatusCode::CONFLICT,
+            Self::NotFound => not_found("not_found", "Build not found"),
+            Self::NotFailed => conflict(
                 "build_not_failed",
                 "Only failed or timed out builds can be explained",
             ),
-            Self::NothingToExplain => api_err(
-                StatusCode::CONFLICT,
+            Self::NothingToExplain => conflict(
                 "nothing_to_explain",
                 "The build stopped before any step ran, so there is no log to explain",
             ),
-            Self::NotEnabled => api_err(
-                StatusCode::CONFLICT,
+            Self::NotEnabled => conflict(
                 "ai_not_enabled",
                 "AI explanations are off. The owner can turn them on in Settings > General.",
             ),
@@ -1340,13 +1331,7 @@ pub async fn get_build_explanation(
         .await
         .map_err(store_error("Failed to load the explanation"))?
         .map(Json)
-        .ok_or_else(|| {
-            api_err(
-                StatusCode::NOT_FOUND,
-                "explanation_not_found",
-                "This build has not been explained",
-            )
-        })
+        .ok_or_else(|| not_found("explanation_not_found", "This build has not been explained"))
 }
 
 /// `POST /v1/builds/{build_id}/explanation`
@@ -1355,7 +1340,7 @@ pub async fn explain_build(
     auth: AuthUser,
     Path(build_id): Path<String>,
     body: Bytes,
-) -> Result<(StatusCode, Json<BuildExplanation>), ApiError2> {
+) -> Result<(StatusCode, Json<BuildExplanation>), ApiFailure> {
     // A call costs money, so it takes the right to run builds, not to read.
     require_build_permission(
         &state.db,
@@ -1367,13 +1352,8 @@ pub async fn explain_build(
     let request: ExplainBuildRequest = if body.iter().all(u8::is_ascii_whitespace) {
         ExplainBuildRequest::default()
     } else {
-        serde_json::from_slice(&body).map_err(|e| {
-            api_err(
-                StatusCode::BAD_REQUEST,
-                "invalid_input",
-                format!("Invalid request body: {e}"),
-            )
-        })?
+        serde_json::from_slice(&body)
+            .map_err(|e| bad_request("invalid_input", format!("Invalid request body: {e}")))?
     };
     match start(
         &state.db,
@@ -1413,7 +1393,7 @@ pub async fn explain_build(
             let pending = load_explanation(&state.db, &build_id)
                 .await
                 .map_err(store_error("Failed to load the explanation"))?
-                .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
+                .ok_or_else(|| not_found("not_found", "Build not found"))?;
             Ok((StatusCode::ACCEPTED, Json(pending)))
         }
     }

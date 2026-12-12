@@ -11,10 +11,9 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, CreateReleaseRequest, ListReleaseActivityResponse, ListReleasesResponse, ProjectRole,
-    Release, ReleaseAction, ReleaseActionRequest, ReleaseActivityEvent, ReleaseApprovalGate,
+    CreateReleaseRequest, ListReleaseActivityResponse, ListReleasesResponse, ProjectRole, Release,
+    ReleaseAction, ReleaseActionRequest, ReleaseActivityEvent, ReleaseApprovalGate,
     ReleaseDetailResponse, ReleaseHealth, ReleaseHistoryEntry, ReleaseOrigin, ReleasePolicy,
     ReleaseState, ReleaseStore,
 };
@@ -31,9 +30,10 @@ use crate::project_rbac::{
     require_project_permission, resolve_effective_project_role,
 };
 use crate::scheduler::{ReleaseEvent, ReleaseEventKind, Scheduler};
-use crate::util::{api_err, map_store_error as store_err, now_unix};
-
-use crate::util::ApiResult;
+use crate::util::{
+    ApiFailure, ApiResult, SqliteRowExt, bad_gateway, bad_request, conflict, internal_err,
+    map_store_error as store_err, not_found, now_unix,
+};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -255,32 +255,18 @@ impl From<sqlx::Error> for ReleaseError {
 }
 
 impl ReleaseError {
-    pub fn into_api(self) -> (StatusCode, Json<ApiError>) {
+    pub fn into_api(self) -> ApiFailure {
         match self {
-            ReleaseError::NotFound => {
-                api_err(StatusCode::NOT_FOUND, "not_found", "Release not found")
-            }
-            ReleaseError::Invalid(message) => {
-                api_err(StatusCode::BAD_REQUEST, "invalid_input", message)
-            }
-            ReleaseError::Conflict(message) => {
-                api_err(StatusCode::CONFLICT, "invalid_release_state", message)
-            }
+            ReleaseError::NotFound => not_found("not_found", "Release not found"),
+            ReleaseError::Invalid(message) => bad_request("invalid_input", message),
+            ReleaseError::Conflict(message) => conflict("invalid_release_state", message),
             ReleaseError::Store(error) => {
                 warn!(error = %error, "store rejected release change");
-                api_err(
-                    StatusCode::BAD_GATEWAY,
-                    "store_rejected",
-                    store_rejection_message(&error),
-                )
+                bad_gateway("store_rejected", store_rejection_message(&error))
             }
             ReleaseError::Db(error) => {
                 error!(error = %error, "release store error");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to update release",
-                )
+                internal_err("store_error", "Failed to update release")
             }
         }
     }
@@ -365,6 +351,18 @@ pub struct ReleaseChange {
     /// The store already made this change and Oore only records it: nothing
     /// is sent to the store, and an approval gate does not block it.
     pub from_store: bool,
+}
+
+impl ReleaseChange {
+    fn new(to_state: ReleaseState, audit_action: &'static str) -> Self {
+        Self {
+            to_state,
+            to_fraction: None,
+            audit_action,
+            expect: None,
+            from_store: false,
+        }
+    }
 }
 
 /// One lock per release, held from the read through the store call to the
@@ -459,82 +457,90 @@ pub(crate) fn allowed_actions(
     let play_draft = release.store == ReleaseStore::GooglePlay
         && state == ReleaseState::Paused
         && release.rollout_fraction == 0.0;
-    let mut actions = Vec::new();
-    // Apple's phased release schedule owns the App Store percentage.
-    if manage
-        && !app_store
-        && state == ReleaseState::Rolling
-        && !awaiting
-        && release.rollout_fraction < 1.0
-    {
-        actions.push(ReleaseAction::Raise);
-    }
-    if operate && state == ReleaseState::Rolling {
-        actions.push(ReleaseAction::Pause);
-    }
-    if manage && matches!(state, ReleaseState::Paused | ReleaseState::Halted) && !awaiting {
-        actions.push(ReleaseAction::Resume);
-    }
-    // App Store versions are paused or removed from sale, never halted.
-    if operate
-        && !app_store
-        && !play_draft
-        && matches!(state, ReleaseState::Rolling | ReleaseState::Paused)
-    {
-        actions.push(ReleaseAction::Halt);
-    }
-    if manage && matches!(state, ReleaseState::Rolling | ReleaseState::Paused) && !awaiting {
-        actions.push(ReleaseAction::Complete);
-    }
-    if manage && awaiting {
-        actions.push(ReleaseAction::Approve);
-    }
     let blocked = state == ReleaseState::Blocked;
-    // Re-read the store now: anything the monitor is still waiting on.
-    if operate
-        && app_store
-        && (blocked
-            || release.store_error.is_some()
-            || matches!(
-                state,
-                ReleaseState::Processing | ReleaseState::InReview | ReleaseState::Approved
-            ))
-    {
-        actions.push(ReleaseAction::Retry);
-    }
-    if manage && app_store && state == ReleaseState::Approved {
-        actions.push(ReleaseAction::ReleaseNow);
-    }
-    if manage && app_store && state == ReleaseState::Rejected {
-        actions.push(ReleaseAction::Resubmit);
-    }
-    // Apple only lets a version leave review while it waits or is in it.
-    if manage
-        && app_store
-        && (state == ReleaseState::Approved
-            || (state == ReleaseState::InReview
-                && release.track == "app_store"
-                && release
-                    .store_status
-                    .as_deref()
-                    .is_some_and(|status| matches!(status, "WAITING_FOR_REVIEW" | "IN_REVIEW"))))
-    {
-        actions.push(ReleaseAction::PullFromReview);
-    }
-    if manage && !app_store && blocked {
-        actions.push(ReleaseAction::MarkSentForReview);
-    }
-    // Play's API never says a review was rejected; whoever sent a held
-    // change for review records the outcome.
-    if manage && !app_store && blocked && release.track == "production" {
-        actions.push(ReleaseAction::MarkRejected);
-    }
+    let mut actions: Vec<ReleaseAction> = [
+        // Apple's phased release schedule owns the App Store percentage.
+        (
+            manage
+                && !app_store
+                && state == ReleaseState::Rolling
+                && !awaiting
+                && release.rollout_fraction < 1.0,
+            ReleaseAction::Raise,
+        ),
+        (
+            operate && state == ReleaseState::Rolling,
+            ReleaseAction::Pause,
+        ),
+        (
+            manage && matches!(state, ReleaseState::Paused | ReleaseState::Halted) && !awaiting,
+            ReleaseAction::Resume,
+        ),
+        // App Store versions are paused or removed from sale, never halted.
+        (
+            operate
+                && !app_store
+                && !play_draft
+                && matches!(state, ReleaseState::Rolling | ReleaseState::Paused),
+            ReleaseAction::Halt,
+        ),
+        (
+            manage && matches!(state, ReleaseState::Rolling | ReleaseState::Paused) && !awaiting,
+            ReleaseAction::Complete,
+        ),
+        (manage && awaiting, ReleaseAction::Approve),
+        // Re-read the store now: anything the monitor is still waiting on.
+        (
+            operate
+                && app_store
+                && (blocked
+                    || release.store_error.is_some()
+                    || matches!(
+                        state,
+                        ReleaseState::Processing | ReleaseState::InReview | ReleaseState::Approved
+                    )),
+            ReleaseAction::Retry,
+        ),
+        (
+            manage && app_store && state == ReleaseState::Approved,
+            ReleaseAction::ReleaseNow,
+        ),
+        (
+            manage && app_store && state == ReleaseState::Rejected,
+            ReleaseAction::Resubmit,
+        ),
+        // Apple only lets a version leave review while it waits or is in it.
+        (
+            manage
+                && app_store
+                && (state == ReleaseState::Approved
+                    || (state == ReleaseState::InReview
+                        && release.track == "app_store"
+                        && matches!(
+                            release.store_status.as_deref(),
+                            Some("WAITING_FOR_REVIEW" | "IN_REVIEW")
+                        ))),
+            ReleaseAction::PullFromReview,
+        ),
+        (
+            manage && !app_store && blocked,
+            ReleaseAction::MarkSentForReview,
+        ),
+        // Play's API never says a review was rejected; whoever sent a held change records the outcome.
+        (
+            manage && !app_store && blocked && release.track == "production",
+            ReleaseAction::MarkRejected,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(ok, action)| ok.then_some(action))
+    .collect();
     if manage && !app_store && !awaiting && state == ReleaseState::Rolling {
-        if release.auto_rollout && release.next_fraction.is_some() {
-            actions.push(ReleaseAction::DetachSchedule);
+        actions.push(if release.auto_rollout && release.next_fraction.is_some() {
+            ReleaseAction::DetachSchedule
         } else {
-            actions.push(ReleaseAction::AttachSchedule);
-        }
+            ReleaseAction::AttachSchedule
+        });
     }
     actions
 }
@@ -587,15 +593,21 @@ macro_rules! release_columns {
     };
 }
 
+macro_rules! release_joins {
+    () => {
+        "LEFT JOIN app_store_release_links asl ON asl.release_id = r.id \
+         LEFT JOIN projects p ON p.id = r.project_id \
+         LEFT JOIN builds b ON b.id = r.build_id \
+         LEFT JOIN users au ON au.id = r.approved_by \
+         LEFT JOIN project_environments env ON env.id = r.environment_id"
+    };
+}
+
 pub(crate) const RELEASE_SELECT: &str = concat!(
     "SELECT r.*, ",
     release_columns!(),
-    " FROM releases r \
-     LEFT JOIN app_store_release_links asl ON asl.release_id = r.id \
-     LEFT JOIN projects p ON p.id = r.project_id \
-     LEFT JOIN builds b ON b.id = r.build_id \
-     LEFT JOIN users au ON au.id = r.approved_by \
-     LEFT JOIN project_environments env ON env.id = r.environment_id"
+    " FROM releases r ",
+    release_joins!()
 );
 
 pub(crate) fn row_to_release(row: &SqliteRow) -> Result<Release, ReleaseError> {
@@ -609,7 +621,7 @@ pub(crate) fn row_to_release(row: &SqliteRow) -> Result<Release, ReleaseError> {
     let origin: ReleaseOrigin = row.get::<String, _>("origin").parse().map_err(parse_err)?;
     let track: String = row.get("track");
     let package_name: Option<String> = row.get("package_name");
-    let asc_app_id: Option<String> = row.try_get("asc_app_id").ok().flatten();
+    let asc_app_id: Option<String> = row.opt("asc_app_id");
     let mut release = Release {
         id: row.get("id"),
         project_id: row.get("project_id"),
@@ -646,12 +658,12 @@ pub(crate) fn row_to_release(row: &SqliteRow) -> Result<Release, ReleaseError> {
         environment_name: row.get("environment_name"),
         promoted_from_release_id: row.get("promoted_from_release_id"),
         // Only queries that join the App Store link select these.
-        store_error: row.try_get("store_error").ok().flatten(),
-        store_error_since: row.try_get("store_error_since").ok().flatten(),
-        store_status: row.try_get("store_status").ok().flatten(),
-        state_reason: row.try_get("state_reason").ok().flatten(),
-        typical_review_seconds: row.try_get("typical_review_seconds").ok().flatten(),
-        auto_rollout: row.get::<i64, _>("auto_rollout") != 0,
+        store_error: row.opt("store_error"),
+        store_error_since: row.opt("store_error_since"),
+        store_status: row.opt("store_status"),
+        state_reason: row.opt("state_reason"),
+        typical_review_seconds: row.opt("typical_review_seconds"),
+        auto_rollout: row.flag("auto_rollout"),
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
     };
@@ -842,7 +854,7 @@ pub(crate) async fn insert_release(
     .execute(&mut **tx)
     .await?;
     insert_history(
-        tx,
+        &mut **tx,
         &id,
         actor,
         None,
@@ -889,49 +901,26 @@ pub(crate) async fn finish_create(
         }),
     )
     .await;
-    publish(
-        deps.scheduler,
-        &release,
-        ReleaseEventKind::Created,
-        actor,
-        reason.as_deref(),
-    );
+    let emit = |kind| publish(deps.scheduler, &release, kind, actor, reason.as_deref());
+    emit(ReleaseEventKind::Created);
     // A release found in the store was not uploaded by Oore; it only
     // notifies once it changes.
     if release.origin == ReleaseOrigin::Oore && release.promoted_from_release_id.is_none() {
-        publish(
-            deps.scheduler,
-            &release,
-            ReleaseEventKind::Uploaded,
-            actor,
-            reason.as_deref(),
-        );
+        emit(ReleaseEventKind::Uploaded);
         if release.state == ReleaseState::Blocked {
-            publish(
-                deps.scheduler,
-                &release,
-                ReleaseEventKind::Blocked,
-                actor,
-                reason.as_deref(),
-            );
+            emit(ReleaseEventKind::Blocked);
         }
     }
     if release.awaiting_approval {
-        publish(
-            deps.scheduler,
-            &release,
-            ReleaseEventKind::ApprovalNeeded,
-            actor,
-            reason.as_deref(),
-        );
+        emit(ReleaseEventKind::ApprovalNeeded);
     }
     info!(release_id = %id, store = %release.store, track = %release.track, "release created");
     release
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn insert_history(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+async fn insert_history<'e>(
+    executor: impl sqlx::SqliteExecutor<'e>,
     release_id: &str,
     actor: &ReleaseActor,
     from_state: Option<ReleaseState>,
@@ -955,7 +944,7 @@ async fn insert_history(
     .bind(to_fraction)
     .bind(reason)
     .bind(at)
-    .execute(&mut **tx)
+    .execute(executor)
     .await?;
     Ok(())
 }
@@ -1051,7 +1040,7 @@ pub async fn transition_release(
         ));
     }
     insert_history(
-        &mut tx,
+        &mut *tx,
         release_id,
         actor,
         Some(from),
@@ -1137,7 +1126,7 @@ pub async fn approve_release(
         ));
     }
     insert_history(
-        &mut tx,
+        &mut *tx,
         release_id,
         actor,
         Some(current.state),
@@ -1267,9 +1256,8 @@ async fn note_rollout_hold(
     reason: &str,
     now: i64,
 ) -> Result<(), sqlx::Error> {
-    let mut tx = pool.begin().await?;
     insert_history(
-        &mut tx,
+        pool,
         &release.id,
         &ReleaseActor::System,
         Some(release.state),
@@ -1279,8 +1267,7 @@ async fn note_rollout_hold(
         Some(reason),
         now,
     )
-    .await?;
-    tx.commit().await
+    .await
 }
 
 /// Records a new reason for a release that is already blocked, and notifies
@@ -1351,13 +1338,13 @@ pub(crate) async fn run_rollout_tick(
         // Always check before a step, so a discarded release is never re-added.
         if step_due || store_checked_at.is_none_or(|at| now - at >= HEALTH_CHECK_INTERVAL_SECS) {
             match sync_release_with_store(deps, &release, now).await {
-                Ok(synced) => {
-                    let changed = synced.state != release.state
-                        || synced.rollout_fraction != release.rollout_fraction;
-                    if changed {
-                        continue;
-                    }
+                Ok(synced)
+                    if synced.state != release.state
+                        || synced.rollout_fraction != release.rollout_fraction =>
+                {
+                    continue;
                 }
+                Ok(_) => {}
                 Err(error) => {
                     warn!(release_id = %release.id, error = %error, "rollout monitor: store sync failed");
                     if step_due {
@@ -1405,13 +1392,7 @@ pub(crate) async fn run_rollout_tick(
                             if let Err(error) = transition_release(
                                 deps,
                                 &release.id,
-                                ReleaseChange {
-                                    to_state: ReleaseState::Halted,
-                                    to_fraction: None,
-                                    audit_action: "release_halted",
-                                    expect: None,
-                                    from_store: false,
-                                },
+                                ReleaseChange::new(ReleaseState::Halted, "release_halted"),
                                 &ReleaseActor::System,
                                 Some(&reason),
                             )
@@ -1455,8 +1436,7 @@ pub(crate) async fn run_rollout_tick(
             continue;
         }
 
-        let due = release.next_step_at.is_some_and(|at| at <= now);
-        if !due || release.awaiting_approval {
+        if !release.next_step_at.is_some_and(|at| at <= now) || release.awaiting_approval {
             continue;
         }
         // A freeze holds scheduled steps too; the step is taken once lifted.
@@ -1478,11 +1458,9 @@ pub(crate) async fn run_rollout_tick(
             deps,
             &release.id,
             ReleaseChange {
-                to_state,
                 to_fraction: Some(fraction),
-                audit_action: "release_advanced",
                 expect: Some((ReleaseState::Rolling, release.rollout_fraction)),
-                from_store: false,
+                ..ReleaseChange::new(to_state, "release_advanced")
             },
             &ReleaseActor::System,
             Some("scheduled rollout step"),
@@ -1508,7 +1486,7 @@ pub(crate) async fn project_role(
     state: &AppState,
     auth: &AuthUser,
     project_id: &str,
-) -> Result<EffectiveProjectRole, (StatusCode, Json<ApiError>)> {
+) -> Result<EffectiveProjectRole, ApiFailure> {
     resolve_effective_project_role(
         &state.db,
         &auth.0.user_id,
@@ -1540,6 +1518,31 @@ pub(crate) fn row_role(auth: &AuthUser, row: &SqliteRow) -> EffectiveProjectRole
         })
 }
 
+fn parse_limit(limit: Option<i64>) -> Result<i64, ApiFailure> {
+    let limit = limit.unwrap_or(50);
+    if !(1..=200).contains(&limit) {
+        return Err(bad_request(
+            "invalid_input",
+            "limit must be between 1 and 200",
+        ));
+    }
+    Ok(limit)
+}
+
+async fn load_readable_release(
+    state: &AppState,
+    auth: &AuthUser,
+    release_id: &str,
+) -> Result<(Release, EffectiveProjectRole), ApiFailure> {
+    let release = load_release(&state.db, release_id)
+        .await
+        .map_err(ReleaseError::into_api)?;
+    let role = project_role(state, auth, &release.project_id).await?;
+    require_project_permission(&role, ProjectPermission::Read)
+        .map_err(|_| not_found("not_found", "Release not found"))?;
+    Ok((release, role))
+}
+
 #[derive(Deserialize)]
 pub struct ListReleasesQuery {
     project_id: Option<String>,
@@ -1556,21 +1559,10 @@ pub async fn list_releases(
     auth: AuthUser,
     Query(params): Query<ListReleasesQuery>,
 ) -> ApiResult<ListReleasesResponse> {
-    let limit = params.limit.unwrap_or(50);
-    if !(1..=200).contains(&limit) {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "limit must be between 1 and 200",
-        ));
-    }
+    let limit = parse_limit(params.limit)?;
     let offset = params.offset.unwrap_or(0);
     if offset < 0 {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "offset must not be negative",
-        ));
+        return Err(bad_request("invalid_input", "offset must not be negative"));
     }
 
     let mut conditions = Vec::new();
@@ -1578,39 +1570,36 @@ pub async fn list_releases(
     if auth.0.role != "owner" && auth.0.role != "admin" {
         conditions.push("pm.user_id IS NOT NULL".to_string());
     }
+    let mut push_eq = |col: &str, val: String| {
+        binds.push(val);
+        conditions.push(format!("{col} = ?{}", binds.len()));
+    };
     if let Some(project_id) = params.project_id {
-        binds.push(project_id);
-        conditions.push(format!("r.project_id = ?{}", binds.len()));
+        push_eq("r.project_id", project_id);
     }
     if let Some(build_id) = params.build_id {
-        binds.push(build_id);
-        conditions.push(format!("r.build_id = ?{}", binds.len()));
+        push_eq("r.build_id", build_id);
     }
     if let Some(origin) = params.origin {
-        let origin: ReleaseOrigin = origin.parse().map_err(|message: String| {
-            api_err(StatusCode::BAD_REQUEST, "invalid_input", message)
-        })?;
-        binds.push(origin.as_str().to_string());
-        conditions.push(format!("r.origin = ?{}", binds.len()));
+        let origin: ReleaseOrigin = origin
+            .parse()
+            .map_err(|message: String| bad_request("invalid_input", message))?;
+        push_eq("r.origin", origin.as_str().to_string());
     }
     if let Some(states) = params.state {
         let mut placeholders = Vec::new();
-        for value in states
-            .split(',')
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            let parsed: ReleaseState = value.parse().map_err(|message: String| {
-                api_err(StatusCode::BAD_REQUEST, "invalid_input", message)
-            })?;
+        for value in states.split(',').map(str::trim).filter(|v| !v.is_empty()) {
+            let parsed: ReleaseState = value
+                .parse()
+                .map_err(|message: String| bad_request("invalid_input", message))?;
             binds.push(parsed.as_str().to_string());
             placeholders.push(format!("?{}", binds.len()));
         }
-        if placeholders.is_empty() {
-            conditions.push("1 = 0".to_string());
+        conditions.push(if placeholders.is_empty() {
+            "1 = 0".to_string()
         } else {
-            conditions.push(format!("r.state IN ({})", placeholders.join(", ")));
-        }
+            format!("r.state IN ({})", placeholders.join(", "))
+        });
     }
     let where_clause = if conditions.is_empty() {
         String::new()
@@ -1632,16 +1621,12 @@ pub async fn list_releases(
         .map_err(store_err("Failed to count releases"))?;
 
     let mut list = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT r.*, {columns}, pm.role AS member_role {from} \
-         LEFT JOIN app_store_release_links asl ON asl.release_id = r.id \
-         LEFT JOIN projects p ON p.id = r.project_id \
-         LEFT JOIN builds b ON b.id = r.build_id \
-         LEFT JOIN users au ON au.id = r.approved_by \
-         LEFT JOIN project_environments env ON env.id = r.environment_id \
+        "SELECT r.*, {columns}, pm.role AS member_role {from} {joins} \
          {where_clause} ORDER BY r.created_at DESC, r.id LIMIT ?{} OFFSET ?{}",
         binds.len() + 1,
         binds.len() + 2,
         columns = release_columns!(),
+        joins = release_joins!(),
     )));
     for value in &binds {
         list = list.bind(value);
@@ -1668,9 +1653,7 @@ fn row_to_history(row: &SqliteRow) -> ReleaseHistoryEntry {
         at: row.get("at"),
         actor_id: row.get("actor_id"),
         actor_email: row.get("actor_email"),
-        from_state: row
-            .get::<Option<String>, _>("from_state")
-            .and_then(|state| state.parse().ok()),
+        from_state: row.opt_parsed("from_state"),
         to_state: row
             .get::<String, _>("to_state")
             .parse()
@@ -1687,12 +1670,7 @@ pub async fn get_release(
     auth: AuthUser,
     Path(release_id): Path<String>,
 ) -> ApiResult<ReleaseDetailResponse> {
-    let mut release = load_release(&state.db, &release_id)
-        .await
-        .map_err(ReleaseError::into_api)?;
-    let role = project_role(&state, &auth, &release.project_id).await?;
-    require_project_permission(&role, ProjectPermission::Read)
-        .map_err(|_| api_err(StatusCode::NOT_FOUND, "not_found", "Release not found"))?;
+    let (mut release, role) = load_readable_release(&state, &auth, &release_id).await?;
     release.allowed_actions = allowed_actions(&role, &release);
     let history =
         sqlx::query("SELECT * FROM release_history WHERE release_id = ?1 ORDER BY at, rowid")
@@ -1717,13 +1695,12 @@ pub async fn create_release_handler(
         .fetch_optional(&state.db)
         .await
         .map_err(store_err("Failed to load build"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
+        .ok_or_else(|| not_found("not_found", "Build not found"))?;
     let project_id: String = build.get("project_id");
     let role = project_role(&state, &auth, &project_id).await?;
     require_project_permission(&role, ProjectPermission::ManageReleases)?;
     if build.get::<String, _>("status") != "succeeded" {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "build_not_succeeded",
             "Only a succeeded build can be released",
         ));
@@ -1737,16 +1714,14 @@ pub async fn create_release_handler(
                 .await
                 .map_err(store_err("Failed to load artifact"))?;
         if belongs.is_none() {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_input",
                 "artifact_id does not belong to the build",
             ));
         }
     }
     if request.version_code.is_some_and(|code| code < 0) {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "version_code must not be negative",
         ));
@@ -1754,7 +1729,7 @@ pub async fn create_release_handler(
     let policy = request.policy.unwrap_or_default();
     policy
         .validate_gate()
-        .map_err(|message| api_err(StatusCode::BAD_REQUEST, "invalid_input", message))?;
+        .map_err(|message| bad_request("invalid_input", message))?;
     let initial_state = request.state.unwrap_or(ReleaseState::Rolling);
     let rollout_fraction = request.rollout_fraction.unwrap_or_else(|| {
         if initial_state == ReleaseState::Rolling {
@@ -1795,14 +1770,9 @@ pub async fn release_action(
 ) -> ApiResult<Release> {
     let action: ReleaseAction = action
         .parse()
-        .map_err(|_| api_err(StatusCode::NOT_FOUND, "not_found", "Unknown release action"))?;
+        .map_err(|_| not_found("not_found", "Unknown release action"))?;
     let request = body.map_or_default(|Json(request)| request);
-    let current = load_release(&state.db, &release_id)
-        .await
-        .map_err(ReleaseError::into_api)?;
-    let role = project_role(&state, &auth, &current.project_id).await?;
-    require_project_permission(&role, ProjectPermission::Read)
-        .map_err(|_| api_err(StatusCode::NOT_FOUND, "not_found", "Release not found"))?;
+    let (current, role) = load_readable_release(&state, &auth, &release_id).await?;
     let permission = match action {
         ReleaseAction::Pause | ReleaseAction::Halt | ReleaseAction::Retry => {
             ProjectPermission::OperateRelease
@@ -1810,8 +1780,7 @@ pub async fn release_action(
         _ => ProjectPermission::ManageReleases,
     };
     require_project_permission(&role, permission)?;
-    // A freeze holds anything that reaches more users; pausing and halting
-    // stay possible.
+    // A freeze holds anything that reaches more users; pausing and halting stay possible.
     if matches!(
         action,
         ReleaseAction::Raise
@@ -1824,22 +1793,19 @@ pub async fn release_action(
         crate::release_freezes::ensure_not_frozen(&state.db, &current.project_id).await?;
     }
     if request.fraction.is_some() && action != ReleaseAction::Raise {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "fraction is only accepted by raise",
         ));
     }
     if request.policy.is_some() && action != ReleaseAction::AttachSchedule {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "policy is only accepted by attach_schedule",
         ));
     }
     if !allowed_actions(&role, &current).contains(&action) {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "invalid_release_state",
             format!(
                 "Cannot {} a release that is {}",
@@ -1863,8 +1829,7 @@ pub async fn release_action(
         current
     };
     if !allowed_actions(&role, &current).contains(&action) {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "invalid_release_state",
             format!(
                 "Cannot {} this release: Play Console shows it as {} now",
@@ -1875,164 +1840,140 @@ pub async fn release_action(
     }
     let actor = user_actor(&auth);
     let reason = request.reason.as_deref();
-    let seen = (current.state, current.rollout_fraction);
-    let store_action = match action {
-        ReleaseAction::Retry => Some(StoreAction::Retry),
-        ReleaseAction::ReleaseNow => Some(StoreAction::ReleaseNow),
-        ReleaseAction::Resubmit => Some(StoreAction::Resubmit),
-        ReleaseAction::PullFromReview => Some(StoreAction::PullFromReview),
-        _ => None,
-    };
-    if let Some(store_action) = store_action {
-        let mut release = act_on_store(deps, &current, store_action, &actor, reason)
-            .await
-            .map_err(ReleaseError::into_api)?;
-        release.allowed_actions = allowed_actions(&role, &release);
-        return Ok(Json(release));
-    }
-    let change = match action {
-        ReleaseAction::Approve => {
-            let mut release = approve_release(deps, &release_id, &actor, reason)
+    let seen = Some((current.state, current.rollout_fraction));
+    let mut release = match action {
+        ReleaseAction::Retry
+        | ReleaseAction::ReleaseNow
+        | ReleaseAction::Resubmit
+        | ReleaseAction::PullFromReview => {
+            let store_action = match action {
+                ReleaseAction::Retry => StoreAction::Retry,
+                ReleaseAction::ReleaseNow => StoreAction::ReleaseNow,
+                ReleaseAction::Resubmit => StoreAction::Resubmit,
+                _ => StoreAction::PullFromReview,
+            };
+            act_on_store(deps, &current, store_action, &actor, reason)
                 .await
-                .map_err(ReleaseError::into_api)?;
-            release.allowed_actions = allowed_actions(&role, &release);
-            return Ok(Json(release));
+                .map_err(ReleaseError::into_api)?
         }
+        ReleaseAction::Approve => approve_release(deps, &release_id, &actor, reason)
+            .await
+            .map_err(ReleaseError::into_api)?,
         ReleaseAction::AttachSchedule | ReleaseAction::DetachSchedule => {
-            let attach = action == ReleaseAction::AttachSchedule;
             let policy = match request.policy {
                 Some(policy) => {
-                    policy.validate().map_err(|message| {
-                        api_err(StatusCode::BAD_REQUEST, "invalid_input", message)
-                    })?;
-                    policy.validate_gate().map_err(|message| {
-                        api_err(StatusCode::BAD_REQUEST, "invalid_input", message)
-                    })?;
+                    policy
+                        .validate()
+                        .and_then(|_| policy.validate_gate())
+                        .map_err(|message| bad_request("invalid_input", message))?;
                     policy
                 }
                 None => current.policy.clone(),
             };
-            let mut release =
-                set_schedule(deps, &current, attach.then_some(policy), &actor, reason)
-                    .await
-                    .map_err(ReleaseError::into_api)?;
-            release.allowed_actions = allowed_actions(&role, &release);
-            return Ok(Json(release));
+            let attach = action == ReleaseAction::AttachSchedule;
+            set_schedule(deps, &current, attach.then_some(policy), &actor, reason)
+                .await
+                .map_err(ReleaseError::into_api)?
         }
-        // Play has no review state; a person tells Oore what Play Console shows.
-        ReleaseAction::MarkSentForReview => {
-            // A held draft stays a draft; anything else rolls out as staged.
-            let target = if current.rollout_fraction == 0.0 {
-                ReleaseState::Paused
-            } else {
-                ReleaseState::Rolling
-            };
-            ReleaseChange {
-                to_state: target,
-                to_fraction: None,
-                audit_action: "release_marked_sent_for_review",
-                expect: Some(seen),
-                from_store: true,
-            }
-        }
-        ReleaseAction::MarkRejected => ReleaseChange {
-            to_state: ReleaseState::Rejected,
-            to_fraction: None,
-            audit_action: "release_marked_rejected",
-            expect: Some(seen),
-            from_store: true,
-        },
-        ReleaseAction::Retry
-        | ReleaseAction::ReleaseNow
-        | ReleaseAction::Resubmit
-        | ReleaseAction::PullFromReview => unreachable!("store actions return above"),
-        ReleaseAction::Raise => {
-            let fraction = match request.fraction {
-                Some(fraction) => fraction,
-                None => current
-                    .policy
-                    .next_step(current.rollout_fraction)
-                    .unwrap_or(1.0),
-            };
-            if !fraction.is_finite() || fraction <= current.rollout_fraction || fraction > 1.0 {
-                return Err(api_err(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_input",
-                    "fraction must be above the current rollout and at most 1",
-                ));
-            }
-            ReleaseChange {
-                to_state: if fraction >= 1.0 {
-                    ReleaseState::Complete
-                } else {
-                    ReleaseState::Rolling
+        _ => {
+            let change = match action {
+                // Play has no review state; a person tells Oore what Play Console shows.
+                ReleaseAction::MarkSentForReview => {
+                    let target = if current.rollout_fraction == 0.0 {
+                        ReleaseState::Paused
+                    } else {
+                        ReleaseState::Rolling
+                    };
+                    ReleaseChange {
+                        expect: seen,
+                        from_store: true,
+                        ..ReleaseChange::new(target, "release_marked_sent_for_review")
+                    }
+                }
+                ReleaseAction::MarkRejected => ReleaseChange {
+                    expect: seen,
+                    from_store: true,
+                    ..ReleaseChange::new(ReleaseState::Rejected, "release_marked_rejected")
                 },
-                to_fraction: Some(fraction),
-                audit_action: "release_raised",
-                expect: Some(seen),
-                from_store: false,
+                ReleaseAction::Raise => {
+                    let fraction = request.fraction.unwrap_or_else(|| {
+                        current
+                            .policy
+                            .next_step(current.rollout_fraction)
+                            .unwrap_or(1.0)
+                    });
+                    if !fraction.is_finite()
+                        || fraction <= current.rollout_fraction
+                        || fraction > 1.0
+                    {
+                        return Err(bad_request(
+                            "invalid_input",
+                            "fraction must be above the current rollout and at most 1",
+                        ));
+                    }
+                    let to_state = if fraction >= 1.0 {
+                        ReleaseState::Complete
+                    } else {
+                        ReleaseState::Rolling
+                    };
+                    ReleaseChange {
+                        to_fraction: Some(fraction),
+                        expect: seen,
+                        ..ReleaseChange::new(to_state, "release_raised")
+                    }
+                }
+                // Stopping a rollout must not fail because a step landed meanwhile.
+                ReleaseAction::Pause => ReleaseChange::new(ReleaseState::Paused, "release_paused"),
+                // A draft (0%) resumes at the first policy step.
+                ReleaseAction::Resume => ReleaseChange {
+                    to_fraction: (current.rollout_fraction == 0.0)
+                        .then(|| current.policy.steps.first().copied())
+                        .flatten(),
+                    expect: seen,
+                    ..ReleaseChange::new(ReleaseState::Rolling, "release_resumed")
+                },
+                ReleaseAction::Halt => ReleaseChange::new(ReleaseState::Halted, "release_halted"),
+                ReleaseAction::Complete => ReleaseChange {
+                    to_fraction: Some(1.0),
+                    expect: seen,
+                    ..ReleaseChange::new(ReleaseState::Complete, "release_completed")
+                },
+                _ => unreachable!("handled above"),
+            };
+            let default_reason = match action {
+                ReleaseAction::MarkSentForReview => {
+                    Some("Marked as sent for review in Play Console")
+                }
+                ReleaseAction::MarkRejected => Some("Marked as rejected by Google in Play Console"),
+                _ => None,
+            };
+            let reason = reason.or(default_reason);
+            let mut release = transition_release(deps, &release_id, change, &actor, reason)
+                .await
+                .map_err(ReleaseError::into_api)?;
+            // A held release at 100% goes on to complete, as Play has it.
+            if action == ReleaseAction::MarkSentForReview && release.rollout_fraction >= 1.0 {
+                release = transition_release(
+                    deps,
+                    &release_id,
+                    ReleaseChange {
+                        to_fraction: Some(1.0),
+                        expect: Some((release.state, release.rollout_fraction)),
+                        from_store: true,
+                        ..ReleaseChange::new(
+                            ReleaseState::Complete,
+                            "release_marked_sent_for_review",
+                        )
+                    },
+                    &actor,
+                    reason,
+                )
+                .await
+                .map_err(ReleaseError::into_api)?;
             }
+            release
         }
-        // Stopping a rollout must not fail because a step landed meanwhile.
-        ReleaseAction::Pause => ReleaseChange {
-            to_state: ReleaseState::Paused,
-            to_fraction: None,
-            audit_action: "release_paused",
-            expect: None,
-            from_store: false,
-        },
-        // A draft (0%) resumes at the first policy step.
-        ReleaseAction::Resume => ReleaseChange {
-            to_state: ReleaseState::Rolling,
-            to_fraction: (current.rollout_fraction == 0.0)
-                .then(|| current.policy.steps.first().copied())
-                .flatten(),
-            audit_action: "release_resumed",
-            expect: Some(seen),
-            from_store: false,
-        },
-        ReleaseAction::Halt => ReleaseChange {
-            to_state: ReleaseState::Halted,
-            to_fraction: None,
-            audit_action: "release_halted",
-            expect: None,
-            from_store: false,
-        },
-        ReleaseAction::Complete => ReleaseChange {
-            to_state: ReleaseState::Complete,
-            to_fraction: Some(1.0),
-            audit_action: "release_completed",
-            expect: Some(seen),
-            from_store: false,
-        },
     };
-    let default_reason = match action {
-        ReleaseAction::MarkSentForReview => Some("Marked as sent for review in Play Console"),
-        ReleaseAction::MarkRejected => Some("Marked as rejected by Google in Play Console"),
-        _ => None,
-    };
-    let reason = reason.or(default_reason);
-    let mut release = transition_release(deps, &release_id, change, &actor, reason)
-        .await
-        .map_err(ReleaseError::into_api)?;
-    // A held release at 100% goes on to complete, as Play has it.
-    if action == ReleaseAction::MarkSentForReview && release.rollout_fraction >= 1.0 {
-        release = transition_release(
-            deps,
-            &release_id,
-            ReleaseChange {
-                to_state: ReleaseState::Complete,
-                to_fraction: Some(1.0),
-                audit_action: "release_marked_sent_for_review",
-                expect: Some((release.state, release.rollout_fraction)),
-                from_store: true,
-            },
-            &actor,
-            reason,
-        )
-        .await
-        .map_err(ReleaseError::into_api)?;
-    }
     release.allowed_actions = allowed_actions(&role, &release);
     Ok(Json(release))
 }
@@ -2161,14 +2102,7 @@ pub async fn list_release_activity(
     auth: AuthUser,
     Query(params): Query<ReleaseActivityQuery>,
 ) -> ApiResult<ListReleaseActivityResponse> {
-    let limit = params.limit.unwrap_or(50);
-    if !(1..=200).contains(&limit) {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "limit must be between 1 and 200",
-        ));
-    }
+    let limit = parse_limit(params.limit)?;
     let admin = auth.0.role == "owner" || auth.0.role == "admin";
     // Finding a release made outside Oore is not a change to it; its later
     // changes are.
@@ -2216,6 +2150,8 @@ pub(crate) mod tests {
     use std::assert_matches;
     use std::sync::Mutex;
 
+    use axum::http::StatusCode;
+
     use super::*;
 
     #[derive(Default)]
@@ -2227,8 +2163,7 @@ pub(crate) mod tests {
         crash_rate: Mutex<Option<f64>>,
         crash_rate_fails: Mutex<bool>,
         observed: Mutex<Option<StoreObservation>>,
-        /// When set, the next `apply` signals `entered`, then waits for this
-        /// before recording.
+        /// When set, the next `apply` signals `entered`, then waits for this before recording.
         gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
         entered: tokio::sync::Notify,
     }
@@ -2307,22 +2242,13 @@ pub(crate) mod tests {
 
     pub(crate) fn new_release(track: &str, policy: ReleasePolicy) -> NewRelease {
         NewRelease {
-            project_id: "p1".into(),
-            build_id: Some("b1".into()),
-            artifact_id: None,
-            store: ReleaseStore::GooglePlay,
             track: track.into(),
             package_name: Some("com.example.app".into()),
             version_name: Some("1.2.0".into()),
             version_code: Some(120),
-            state: ReleaseState::Rolling,
             rollout_fraction: 0.01,
             policy,
-            environment_id: None,
-            promoted_from_release_id: None,
-            origin: ReleaseOrigin::Oore,
-            pipeline_id: None,
-            auto_rollout: true,
+            ..NewRelease::uploaded("p1".into(), "b1".into())
         }
     }
 
@@ -2333,13 +2259,80 @@ pub(crate) mod tests {
         }
     }
 
-    fn change(to_state: ReleaseState, audit_action: &'static str) -> ReleaseChange {
-        ReleaseChange {
-            to_state,
-            to_fraction: None,
-            audit_action,
-            expect: None,
-            from_store: false,
+    struct ReleaseCtx {
+        pool: SqlitePool,
+        scheduler: Arc<Scheduler>,
+        store: FakeStore,
+    }
+
+    impl ReleaseCtx {
+        async fn new() -> Self {
+            Self::with_capacity(64).await
+        }
+
+        async fn with_capacity(cap: usize) -> Self {
+            Self {
+                pool: pool().await,
+                scheduler: Scheduler::new(cap),
+                store: FakeStore::default(),
+            }
+        }
+
+        fn deps(&self) -> ReleaseDeps<'_> {
+            ReleaseDeps {
+                pool: &self.pool,
+                scheduler: &self.scheduler,
+                store: &self.store,
+            }
+        }
+
+        async fn create(&self, input: NewRelease) -> Release {
+            create_release(self.deps(), input, &user(), None)
+                .await
+                .unwrap()
+        }
+
+        async fn load(&self, id: &str) -> Release {
+            load_release(&self.pool, id).await.unwrap()
+        }
+
+        async fn tick(&self, now: i64) {
+            run_rollout_tick(self.deps(), now, 100).await.unwrap();
+        }
+
+        async fn transition(
+            &self,
+            id: &str,
+            change: ReleaseChange,
+            reason: Option<&str>,
+        ) -> Result<Release, ReleaseError> {
+            transition_release(self.deps(), id, change, &user(), reason).await
+        }
+
+        fn changes(&self) -> Vec<StoreChange> {
+            self.store.changes.lock().unwrap().clone()
+        }
+
+        async fn history_reason(&self, id: &str, to_state: &str) -> Option<String> {
+            sqlx::query_scalar(
+                "SELECT reason FROM release_history WHERE release_id = ?1 AND to_state = ?2",
+            )
+            .bind(id)
+            .bind(to_state)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+        }
+
+        async fn history_reasons(&self, id: &str) -> Vec<String> {
+            sqlx::query_scalar(
+                "SELECT reason FROM release_history WHERE release_id = ?1 AND reason IS NOT NULL \
+                 ORDER BY at, rowid",
+            )
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
         }
     }
 
@@ -2368,276 +2361,226 @@ pub(crate) mod tests {
             .await
             .unwrap();
         // Two earlier reviews took one and three hours; one is still open.
-        for (release, from, to) in [(&ids[0], 1_000, 4_600), (&ids[1], 10_000, 20_800)] {
-            for (state, at) in [("in_review", from), ("rolling", to)] {
-                sqlx::query(
-                    "INSERT INTO release_history (id, release_id, to_state, at) VALUES (?1, ?2, ?3, ?4)",
-                )
-                .bind(uuid::Uuid::new_v4().to_string())
-                .bind(release)
-                .bind(state)
-                .bind(at)
-                .execute(&pool)
-                .await
-                .unwrap();
-            }
+        for (release, state, at) in [
+            (&ids[0], "in_review", 1_000),
+            (&ids[0], "rolling", 4_600),
+            (&ids[1], "in_review", 10_000),
+            (&ids[1], "rolling", 20_800),
+            (&ids[2], "in_review", 30_000),
+        ] {
+            sqlx::query(
+                "INSERT INTO release_history (id, release_id, to_state, at) VALUES (?1, ?2, ?3, ?4)",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(release)
+            .bind(state)
+            .bind(at)
+            .execute(&pool)
+            .await
+            .unwrap();
         }
-        sqlx::query(
-            "INSERT INTO release_history (id, release_id, to_state, at) VALUES ('h', ?1, 'in_review', 30000)",
-        )
-        .bind(&ids[2])
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let release = load_release(&pool, &ids[3]).await.unwrap();
-        assert_eq!(release.typical_review_seconds, Some(7_200));
+        assert_eq!(
+            load_release(&pool, &ids[3])
+                .await
+                .unwrap()
+                .typical_review_seconds,
+            Some(7_200)
+        );
         // Only releases in review carry it.
         sqlx::query("UPDATE releases SET state = 'rolling' WHERE id = ?1")
             .bind(&ids[3])
             .execute(&pool)
             .await
             .unwrap();
-        let release = load_release(&pool, &ids[3]).await.unwrap();
-        assert_eq!(release.typical_review_seconds, None);
-    }
-
-    async fn history_len(pool: &SqlitePool, release_id: &str) -> i64 {
-        sqlx::query_scalar("SELECT COUNT(*) FROM release_history WHERE release_id = ?1")
-            .bind(release_id)
-            .fetch_one(pool)
-            .await
-            .unwrap()
+        assert_eq!(
+            load_release(&pool, &ids[3])
+                .await
+                .unwrap()
+                .typical_review_seconds,
+            None
+        );
     }
 
     #[tokio::test]
     async fn daemon_walks_the_default_schedule_to_complete() {
-        let pool = pool().await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let mut events = scheduler.subscribe_release_events();
-
-        let release = create_release(
-            deps,
-            new_release("production", ReleasePolicy::default()),
-            &user(),
-            None,
-        )
-        .await
-        .unwrap();
+        let ctx = ReleaseCtx::new().await;
+        let mut events = ctx.scheduler.subscribe_release_events();
+        let release = ctx
+            .create(new_release("production", ReleasePolicy::default()))
+            .await;
         assert_eq!(events.recv().await.unwrap().kind, ReleaseEventKind::Created);
         let mut at = release
             .next_step_at
             .expect("rolling play release is scheduled");
 
-        run_rollout_tick(deps, at - 1, 100).await.unwrap();
-        assert_eq!(
-            load_release(&pool, &release.id)
-                .await
-                .unwrap()
-                .rollout_fraction,
-            0.01
-        );
+        ctx.tick(at - 1).await;
+        assert_eq!(ctx.load(&release.id).await.rollout_fraction, 0.01);
 
         for expected in [0.05, 0.2, 0.5] {
-            run_rollout_tick(deps, at, 100).await.unwrap();
-            let current = load_release(&pool, &release.id).await.unwrap();
-            assert_eq!(current.rollout_fraction, expected);
-            assert_eq!(current.state, ReleaseState::Rolling);
+            ctx.tick(at).await;
+            let current = ctx.load(&release.id).await;
+            assert_eq!(
+                (current.state, current.rollout_fraction),
+                (ReleaseState::Rolling, expected)
+            );
             at = current.next_step_at.unwrap();
         }
-        run_rollout_tick(deps, at, 100).await.unwrap();
-        let done = load_release(&pool, &release.id).await.unwrap();
-        assert_eq!(done.state, ReleaseState::Complete);
-        assert_eq!(done.rollout_fraction, 1.0);
-        assert_eq!(done.next_step_at, None);
+        ctx.tick(at).await;
+        let done = ctx.load(&release.id).await;
         assert_eq!(
-            *store.changes.lock().unwrap(),
-            vec![
+            (done.state, done.rollout_fraction, done.next_step_at),
+            (ReleaseState::Complete, 1.0, None)
+        );
+        assert_eq!(
+            ctx.changes(),
+            [
                 StoreChange::Rollout { fraction: 0.05 },
                 StoreChange::Rollout { fraction: 0.2 },
                 StoreChange::Rollout { fraction: 0.5 },
                 StoreChange::Complete,
             ]
         );
-        assert_eq!(history_len(&pool, &release.id).await, 5);
+        let history_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM release_history WHERE release_id = ?1")
+                .bind(&release.id)
+                .fetch_one(&ctx.pool)
+                .await
+                .unwrap();
         let audits: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM audit_logs WHERE resource_type = 'release' AND resource_id = ?1 \
              AND action = 'release_advanced' AND actor_id IS NULL",
         )
         .bind(&release.id)
-        .fetch_one(&pool)
+        .fetch_one(&ctx.pool)
         .await
         .unwrap();
-        assert_eq!(audits, 4);
+        assert_eq!((history_count, audits), (5, 4));
     }
 
     #[tokio::test]
     async fn release_discarded_in_play_console_fails_without_being_re_added() {
-        let pool = pool().await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let release = create_release(
-            deps,
-            new_release("production", ReleasePolicy::default()),
-            &user(),
-            None,
-        )
-        .await
-        .unwrap();
-        let due = release.next_step_at.unwrap();
-
-        *store.observed.lock().unwrap() = Some(StoreObservation::Missing);
-        run_rollout_tick(deps, due, 100).await.unwrap();
-        let failed = load_release(&pool, &release.id).await.unwrap();
-        assert_eq!(failed.state, ReleaseState::Failed);
-        assert_eq!(failed.next_step_at, None);
-        assert!(store.changes.lock().unwrap().is_empty());
-        let reason: Option<String> = sqlx::query_scalar(
-            "SELECT reason FROM release_history WHERE release_id = ?1 AND to_state = 'failed'",
-        )
-        .bind(&release.id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert!(reason.unwrap().contains("discarded"));
+        let ctx = ReleaseCtx::new().await;
+        let release = ctx
+            .create(new_release("production", ReleasePolicy::default()))
+            .await;
+        *ctx.store.observed.lock().unwrap() = Some(StoreObservation::Missing);
+        ctx.tick(release.next_step_at.unwrap()).await;
+        let failed = ctx.load(&release.id).await;
+        assert_eq!(
+            (failed.state, failed.next_step_at),
+            (ReleaseState::Failed, None)
+        );
+        assert!(ctx.changes().is_empty());
+        assert!(
+            ctx.history_reason(&release.id, "failed")
+                .await
+                .unwrap()
+                .contains("discarded")
+        );
     }
 
     #[test]
     fn store_sync_follows_play_console() {
         use ReleaseState::{Complete, Failed, Halted, Paused, Rolling};
-        assert_eq!(
-            store_sync_changes(Halted, 0.1, StoreObservation::Missing),
-            vec![(Failed, None)]
-        );
-        assert_eq!(
-            store_sync_changes(Rolling, 0.1, StoreObservation::Completed),
-            vec![(Complete, None)]
-        );
-        assert_eq!(
-            store_sync_changes(Halted, 0.1, StoreObservation::Completed),
-            vec![(Rolling, Some(1.0)), (Complete, None)]
-        );
-        assert_eq!(
-            store_sync_changes(Rolling, 0.1, StoreObservation::Halted),
-            vec![(Halted, None)]
-        );
-        assert_eq!(
-            store_sync_changes(Rolling, 0.1, StoreObservation::Rolling { fraction: 0.2 }),
-            vec![(Rolling, Some(0.2))]
-        );
-        // Oore's pause leaves Play rolling; nothing to sync.
-        assert!(
-            store_sync_changes(Paused, 0.1, StoreObservation::Rolling { fraction: 0.1 }).is_empty()
-        );
-        assert!(
-            store_sync_changes(Rolling, 0.2, StoreObservation::Rolling { fraction: 0.1 })
-                .is_empty()
-        );
-        assert!(store_sync_changes(Rolling, 0.1, StoreObservation::Other).is_empty());
+        use StoreObservation as Obs;
+        for (state, frac, obs, expected) in [
+            (Halted, 0.1, Obs::Missing, vec![(Failed, None)]),
+            (Rolling, 0.1, Obs::Completed, vec![(Complete, None)]),
+            (
+                Halted,
+                0.1,
+                Obs::Completed,
+                vec![(Rolling, Some(1.0)), (Complete, None)],
+            ),
+            (Rolling, 0.1, Obs::Halted, vec![(Halted, None)]),
+            (
+                Rolling,
+                0.1,
+                Obs::Rolling { fraction: 0.2 },
+                vec![(Rolling, Some(0.2))],
+            ),
+            // Oore's pause leaves Play rolling; nothing to sync.
+            (Paused, 0.1, Obs::Rolling { fraction: 0.1 }, vec![]),
+            (Rolling, 0.2, Obs::Rolling { fraction: 0.1 }, vec![]),
+            (Rolling, 0.1, Obs::Other, vec![]),
+        ] {
+            assert_eq!(store_sync_changes(state, frac, obs), expected);
+        }
     }
 
     #[tokio::test]
     async fn crash_rate_breach_halts_and_halted_never_advances_until_resumed() {
-        let pool = pool().await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
+        let ctx = ReleaseCtx::new().await;
         let policy = ReleasePolicy {
             crash_rate_threshold: Some(0.02),
             ..ReleasePolicy::default()
         };
-        let release = create_release(deps, new_release("production", policy), &user(), None)
-            .await
-            .unwrap();
+        let release = ctx.create(new_release("production", policy)).await;
         let due = release.next_step_at.unwrap();
 
-        *store.crash_rate.lock().unwrap() = Some(0.03);
-        run_rollout_tick(deps, due, 100).await.unwrap();
-        let halted = load_release(&pool, &release.id).await.unwrap();
-        assert_eq!(halted.state, ReleaseState::Halted);
-        assert_eq!(halted.rollout_fraction, 0.01);
-        assert_eq!(halted.health, ReleaseHealth::Breached);
-        assert_eq!(halted.next_step_at, None);
+        *ctx.store.crash_rate.lock().unwrap() = Some(0.03);
+        ctx.tick(due).await;
+        let halted = ctx.load(&release.id).await;
+        assert_eq!(
+            (
+                halted.state,
+                halted.rollout_fraction,
+                halted.health,
+                halted.next_step_at
+            ),
+            (ReleaseState::Halted, 0.01, ReleaseHealth::Breached, None)
+        );
 
-        *store.crash_rate.lock().unwrap() = Some(0.0);
+        *ctx.store.crash_rate.lock().unwrap() = Some(0.0);
         for later in [due + 1, due + 10 * 86_400] {
-            run_rollout_tick(deps, later, 100).await.unwrap();
-            let still = load_release(&pool, &release.id).await.unwrap();
-            assert_eq!(still.state, ReleaseState::Halted);
-            assert_eq!(still.rollout_fraction, 0.01);
+            ctx.tick(later).await;
+            let still = ctx.load(&release.id).await;
+            assert_eq!(
+                (still.state, still.rollout_fraction),
+                (ReleaseState::Halted, 0.01)
+            );
         }
-        assert_eq!(*store.changes.lock().unwrap(), vec![StoreChange::Halt]);
+        assert_eq!(ctx.changes(), [StoreChange::Halt]);
 
-        let resumed = transition_release(
-            deps,
-            &release.id,
-            change(ReleaseState::Rolling, "release_resumed"),
-            &user(),
-            Some("fixed"),
-        )
-        .await
-        .unwrap();
+        let resumed = ctx
+            .transition(
+                &release.id,
+                ReleaseChange::new(ReleaseState::Rolling, "release_resumed"),
+                Some("fixed"),
+            )
+            .await
+            .unwrap();
         assert_eq!(resumed.state, ReleaseState::Rolling);
         assert!(resumed.next_step_at.is_some());
-        let reason: Option<String> = sqlx::query_scalar(
-            "SELECT reason FROM release_history WHERE release_id = ?1 AND to_state = 'halted'",
-        )
-        .bind(&release.id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert!(reason.unwrap().contains("crash rate"));
+        assert!(
+            ctx.history_reason(&release.id, "halted")
+                .await
+                .unwrap()
+                .contains("crash rate")
+        );
     }
 
     #[tokio::test]
     async fn manual_changes_record_actor_and_reject_invalid_moves() {
-        let pool = pool().await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let release = create_release(
-            deps,
-            new_release("beta", ReleasePolicy::default()),
-            &user(),
-            None,
-        )
-        .await
-        .unwrap();
+        let ctx = ReleaseCtx::new().await;
+        let release = ctx
+            .create(new_release("beta", ReleasePolicy::default()))
+            .await;
 
-        let paused = transition_release(
-            deps,
-            &release.id,
-            change(ReleaseState::Paused, "release_paused"),
-            &user(),
-            Some("  checking logs  "),
-        )
-        .await
-        .unwrap();
+        let paused = ctx
+            .transition(
+                &release.id,
+                ReleaseChange::new(ReleaseState::Paused, "release_paused"),
+                Some("  checking logs  "),
+            )
+            .await
+            .unwrap();
         assert_eq!(paused.next_step_at, None);
         let row = sqlx::query(
             "SELECT actor_id, actor_email, reason FROM release_history WHERE release_id = ?1 AND to_state = 'paused'",
         )
         .bind(&release.id)
-        .fetch_one(&pool)
+        .fetch_one(&ctx.pool)
         .await
         .unwrap();
         assert_eq!(
@@ -2655,199 +2598,163 @@ pub(crate) mod tests {
         let audit: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM audit_logs WHERE action = 'release_paused' AND actor_id = 'u1'",
         )
-        .fetch_one(&pool)
+        .fetch_one(&ctx.pool)
         .await
         .unwrap();
         assert_eq!(audit, 1);
 
-        let raise_paused = transition_release(
-            deps,
-            &release.id,
-            ReleaseChange {
-                to_state: ReleaseState::Paused,
-                to_fraction: Some(0.5),
-                audit_action: "release_raised",
-                expect: None,
-                from_store: false,
-            },
-            &user(),
-            None,
-        )
-        .await;
+        let raise_paused = ctx
+            .transition(
+                &release.id,
+                ReleaseChange {
+                    to_fraction: Some(0.5),
+                    ..ReleaseChange::new(ReleaseState::Paused, "release_raised")
+                },
+                None,
+            )
+            .await;
         assert_matches!(raise_paused, Err(ReleaseError::Conflict(_)));
 
-        transition_release(
-            deps,
+        ctx.transition(
             &release.id,
-            change(ReleaseState::Halted, "release_halted"),
-            &user(),
+            ReleaseChange::new(ReleaseState::Halted, "release_halted"),
             None,
         )
         .await
         .unwrap();
-        let complete_halted = transition_release(
-            deps,
-            &release.id,
-            change(ReleaseState::Complete, "release_completed"),
-            &user(),
-            None,
-        )
-        .await;
-        assert_matches!(complete_halted, Err(ReleaseError::Conflict(_)));
+        assert_matches!(
+            ctx.transition(
+                &release.id,
+                ReleaseChange::new(ReleaseState::Complete, "release_completed"),
+                None
+            )
+            .await,
+            Err(ReleaseError::Conflict(_))
+        );
 
-        transition_release(
-            deps,
+        ctx.transition(
             &release.id,
-            change(ReleaseState::Rolling, "release_resumed"),
-            &user(),
+            ReleaseChange::new(ReleaseState::Rolling, "release_resumed"),
             None,
         )
         .await
         .unwrap();
-        let lower = transition_release(
-            deps,
-            &release.id,
-            ReleaseChange {
-                to_state: ReleaseState::Rolling,
-                to_fraction: Some(0.005),
-                audit_action: "release_raised",
-                expect: None,
-                from_store: false,
-            },
-            &user(),
-            None,
-        )
-        .await;
+        let lower = ctx
+            .transition(
+                &release.id,
+                ReleaseChange {
+                    to_fraction: Some(0.005),
+                    ..ReleaseChange::new(ReleaseState::Rolling, "release_raised")
+                },
+                None,
+            )
+            .await;
         assert_matches!(lower, Err(ReleaseError::Invalid(_)));
-        let complete = transition_release(
-            deps,
-            &release.id,
-            change(ReleaseState::Complete, "release_completed"),
-            &user(),
-            None,
-        )
-        .await
-        .unwrap();
+        let complete = ctx
+            .transition(
+                &release.id,
+                ReleaseChange::new(ReleaseState::Complete, "release_completed"),
+                None,
+            )
+            .await
+            .unwrap();
         assert_eq!(complete.rollout_fraction, 1.0);
         assert!(complete.allowed_actions.is_empty());
     }
 
     #[tokio::test]
     async fn store_sync_records_play_console_changes_on_a_release_awaiting_approval() {
-        let pool = pool().await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
+        let ctx = ReleaseCtx::new().await;
+        let gated_input = || NewRelease {
+            rollout_fraction: 0.05,
+            ..new_release(
+                "production",
+                ReleasePolicy {
+                    approval: ReleaseApprovalGate::BeforeProduction,
+                    ..ReleasePolicy::default()
+                },
+            )
         };
-        let policy = ReleasePolicy {
-            approval: ReleaseApprovalGate::BeforeProduction,
-            ..ReleasePolicy::default()
-        };
-        let mut input = new_release("production", policy);
-        input.rollout_fraction = 0.05;
-        let release = create_release(deps, input, &user(), None).await.unwrap();
+        let release = ctx.create(gated_input()).await;
         assert!(release.awaiting_approval);
 
         // Raised in Play Console, then completed there.
-        *store.observed.lock().unwrap() = Some(StoreObservation::Rolling { fraction: 0.2 });
-        let raised = sync_release_with_store(deps, &release, 10).await.unwrap();
+        *ctx.store.observed.lock().unwrap() = Some(StoreObservation::Rolling { fraction: 0.2 });
+        let raised = sync_release_with_store(ctx.deps(), &release, 10)
+            .await
+            .unwrap();
         assert_eq!(raised.rollout_fraction, 0.2);
-        *store.observed.lock().unwrap() = Some(StoreObservation::Completed);
-        let done = sync_release_with_store(deps, &raised, 20).await.unwrap();
+        *ctx.store.observed.lock().unwrap() = Some(StoreObservation::Completed);
+        let done = sync_release_with_store(ctx.deps(), &raised, 20)
+            .await
+            .unwrap();
         assert_eq!(done.state, ReleaseState::Complete);
         // Recorded only: nothing was sent back to Play.
-        assert!(store.changes.lock().unwrap().is_empty());
+        assert!(ctx.changes().is_empty());
 
         // Oore's own changes still wait for the approval.
-        let mut input = new_release(
-            "production",
-            ReleasePolicy {
-                approval: ReleaseApprovalGate::BeforeProduction,
-                ..ReleasePolicy::default()
-            },
+        let gated = ctx.create(gated_input()).await;
+        assert_matches!(
+            ctx.transition(
+                &gated.id,
+                ReleaseChange::new(ReleaseState::Complete, "release_completed"),
+                None
+            )
+            .await,
+            Err(ReleaseError::Conflict(_))
         );
-        input.rollout_fraction = 0.05;
-        let gated = create_release(deps, input, &user(), None).await.unwrap();
-        let blocked = transition_release(
-            deps,
-            &gated.id,
-            change(ReleaseState::Complete, "release_completed"),
-            &user(),
-            None,
-        )
-        .await;
-        assert_matches!(blocked, Err(ReleaseError::Conflict(_)));
     }
 
     #[tokio::test]
     async fn production_gate_blocks_rollout_until_approved() {
-        let pool = pool().await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let mut events = scheduler.subscribe_release_events();
-        let policy = ReleasePolicy {
-            approval: ReleaseApprovalGate::BeforeProduction,
-            ..ReleasePolicy::default()
-        };
-        let mut input = new_release("production", policy);
-        input.rollout_fraction = 0.0;
-        let release = create_release(deps, input, &user(), None).await.unwrap();
+        let ctx = ReleaseCtx::new().await;
+        let mut events = ctx.scheduler.subscribe_release_events();
+        let release = ctx
+            .create(NewRelease {
+                rollout_fraction: 0.0,
+                ..new_release(
+                    "production",
+                    ReleasePolicy {
+                        approval: ReleaseApprovalGate::BeforeProduction,
+                        ..ReleasePolicy::default()
+                    },
+                )
+            })
+            .await;
         assert!(release.awaiting_approval);
         assert_eq!(release.next_step_at, None);
-        assert_eq!(events.recv().await.unwrap().kind, ReleaseEventKind::Created);
-        assert_eq!(
-            events.recv().await.unwrap().kind,
-            ReleaseEventKind::Uploaded
-        );
-        assert_eq!(
-            events.recv().await.unwrap().kind,
-            ReleaseEventKind::ApprovalNeeded
-        );
+        for kind in [
+            ReleaseEventKind::Created,
+            ReleaseEventKind::Uploaded,
+            ReleaseEventKind::ApprovalNeeded,
+        ] {
+            assert_eq!(events.recv().await.unwrap().kind, kind);
+        }
 
         let maintainer = EffectiveProjectRole::Member(ProjectRole::Maintainer);
         assert_eq!(
             allowed_actions(&maintainer, &release),
-            vec![
+            [
                 ReleaseAction::Pause,
                 ReleaseAction::Halt,
                 ReleaseAction::Approve
             ]
         );
-        let blocked = transition_release(
-            deps,
-            &release.id,
-            ReleaseChange {
-                to_state: ReleaseState::Rolling,
-                to_fraction: Some(0.05),
-                audit_action: "release_raised",
-                expect: None,
-                from_store: false,
-            },
-            &user(),
-            None,
-        )
-        .await;
+        let blocked = ctx
+            .transition(
+                &release.id,
+                ReleaseChange {
+                    to_fraction: Some(0.05),
+                    ..ReleaseChange::new(ReleaseState::Rolling, "release_raised")
+                },
+                None,
+            )
+            .await;
         assert_matches!(blocked, Err(ReleaseError::Conflict(_)));
-        run_rollout_tick(deps, now_unix() + 365 * 86_400, 100)
-            .await
-            .unwrap();
-        assert_eq!(
-            load_release(&pool, &release.id)
-                .await
-                .unwrap()
-                .rollout_fraction,
-            0.0
-        );
+        ctx.tick(now_unix() + 365 * 86_400).await;
+        assert_eq!(ctx.load(&release.id).await.rollout_fraction, 0.0);
 
-        let approved = approve_release(deps, &release.id, &user(), None)
+        let approved = approve_release(ctx.deps(), &release.id, &user(), None)
             .await
             .unwrap();
         assert!(!approved.awaiting_approval);
@@ -2855,78 +2762,47 @@ pub(crate) mod tests {
             approved.approved_by_email.as_deref(),
             Some("dev@example.com")
         );
-        run_rollout_tick(deps, approved.next_step_at.unwrap(), 100)
-            .await
-            .unwrap();
-        assert_eq!(
-            load_release(&pool, &release.id)
-                .await
-                .unwrap()
-                .rollout_fraction,
-            0.01
-        );
+        ctx.tick(approved.next_step_at.unwrap()).await;
+        assert_eq!(ctx.load(&release.id).await.rollout_fraction, 0.01);
     }
 
     #[tokio::test]
     async fn app_store_releases_are_not_driven_by_the_daemon() {
-        let pool = pool().await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
+        let ctx = ReleaseCtx::new().await;
+        let input = NewRelease {
+            store: ReleaseStore::AppStore,
+            ..new_release("app_store", ReleasePolicy::default())
         };
-        let mut input = new_release("app_store", ReleasePolicy::default());
-        input.store = ReleaseStore::AppStore;
-        let release = create_release(deps, input, &ReleaseActor::System, None)
-            .await
-            .unwrap();
-        assert_eq!(release.platform, "ios");
-        assert_eq!(release.next_step_at, None);
-        run_rollout_tick(deps, now_unix() + 365 * 86_400, 100)
+        let release = create_release(ctx.deps(), input, &ReleaseActor::System, None)
             .await
             .unwrap();
         assert_eq!(
-            load_release(&pool, &release.id)
-                .await
-                .unwrap()
-                .rollout_fraction,
-            0.01
+            (release.platform.as_str(), release.next_step_at),
+            ("ios", None)
         );
-        assert!(store.changes.lock().unwrap().is_empty());
+        ctx.tick(now_unix() + 365 * 86_400).await;
+        assert_eq!(ctx.load(&release.id).await.rollout_fraction, 0.01);
+        assert!(ctx.changes().is_empty());
     }
 
     #[tokio::test]
     async fn a_scheduled_step_racing_a_halt_leaves_the_store_halted() {
-        let pool = pool().await;
-        let scheduler = Scheduler::new(64);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let release = create_release(
-            deps,
-            new_release("production", ReleasePolicy::default()),
-            &user(),
-            None,
-        )
-        .await
-        .unwrap();
+        let ctx = ReleaseCtx::new().await;
+        let release = ctx
+            .create(new_release("production", ReleasePolicy::default()))
+            .await;
         let due = release.next_step_at.unwrap();
 
         // The step is inside its store call when the user halts.
         let gate = Arc::new(tokio::sync::Notify::new());
-        *store.gate.lock().unwrap() = Some(gate.clone());
-        let (tick, halt) = tokio::join!(run_rollout_tick(deps, due, 100), async {
-            store.entered.notified().await;
+        *ctx.store.gate.lock().unwrap() = Some(gate.clone());
+        let (tick, halt) = tokio::join!(run_rollout_tick(ctx.deps(), due, 100), async {
+            ctx.store.entered.notified().await;
             let actor = user();
             let halt = transition_release(
-                deps,
+                ctx.deps(),
                 &release.id,
-                change(ReleaseState::Halted, "release_halted"),
+                ReleaseChange::new(ReleaseState::Halted, "release_halted"),
                 &actor,
                 Some("emergency"),
             );
@@ -2941,94 +2817,68 @@ pub(crate) mod tests {
             halt.await
         });
         tick.unwrap();
-        let halted = halt.unwrap();
-        assert_eq!(halted.state, ReleaseState::Halted);
+        assert_eq!(halt.unwrap().state, ReleaseState::Halted);
         // The halt waited for the step, so it is the last word at the store.
         assert_eq!(
-            *store.changes.lock().unwrap(),
-            vec![StoreChange::Rollout { fraction: 0.05 }, StoreChange::Halt]
+            ctx.changes(),
+            [StoreChange::Rollout { fraction: 0.05 }, StoreChange::Halt]
         );
 
         // A step planned before the halt is refused without a store call.
         let stale = transition_release(
-            deps,
+            ctx.deps(),
             &release.id,
             ReleaseChange {
-                to_state: ReleaseState::Rolling,
                 to_fraction: Some(0.2),
-                audit_action: "release_advanced",
                 expect: Some((ReleaseState::Rolling, 0.05)),
-                from_store: false,
+                ..ReleaseChange::new(ReleaseState::Rolling, "release_advanced")
             },
             &ReleaseActor::System,
             Some("scheduled rollout step"),
         )
         .await;
         assert_matches!(stale, Err(ReleaseError::Conflict(_)));
-        assert_eq!(store.changes.lock().unwrap().len(), 2);
-        let after = load_release(&pool, &release.id).await.unwrap();
-        assert_eq!(after.state, ReleaseState::Halted);
-        assert_eq!(after.rollout_fraction, 0.05);
-    }
-
-    async fn history_reasons(pool: &SqlitePool, release_id: &str) -> Vec<String> {
-        sqlx::query_scalar(
-            "SELECT reason FROM release_history WHERE release_id = ?1 AND reason IS NOT NULL \
-             ORDER BY at, rowid",
-        )
-        .bind(release_id)
-        .fetch_all(pool)
-        .await
-        .unwrap()
+        assert_eq!(ctx.changes().len(), 2);
+        let after = ctx.load(&release.id).await;
+        assert_eq!(
+            (after.state, after.rollout_fraction),
+            (ReleaseState::Halted, 0.05)
+        );
     }
 
     #[tokio::test]
     async fn failed_crash_rate_check_holds_the_schedule_until_health_data_returns() {
-        let pool = pool().await;
-        let scheduler = Scheduler::new(64);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
+        let ctx = ReleaseCtx::new().await;
         let policy = ReleasePolicy {
             crash_rate_threshold: Some(0.02),
             ..ReleasePolicy::default()
         };
-        let release = create_release(deps, new_release("production", policy), &user(), None)
-            .await
-            .unwrap();
+        let release = ctx.create(new_release("production", policy)).await;
         let due = release.next_step_at.unwrap();
 
-        *store.crash_rate_fails.lock().unwrap() = true;
+        *ctx.store.crash_rate_fails.lock().unwrap() = true;
         for now in [due, due + 60, due + 120] {
-            run_rollout_tick(deps, now, 100).await.unwrap();
-            let held = load_release(&pool, &release.id).await.unwrap();
-            assert_eq!(held.state, ReleaseState::Rolling);
-            assert_eq!(held.rollout_fraction, 0.01);
-            assert_eq!(held.next_step_at, Some(due));
+            ctx.tick(now).await;
+            let held = ctx.load(&release.id).await;
+            assert_eq!(
+                (held.state, held.rollout_fraction, held.next_step_at),
+                (ReleaseState::Rolling, 0.01, Some(due))
+            );
         }
-        assert!(store.changes.lock().unwrap().is_empty());
+        assert!(ctx.changes().is_empty());
         // One note explains the hold; repeated failures do not add more.
-        let reasons = history_reasons(&pool, &release.id).await;
+        let reasons = ctx.history_reasons(&release.id).await;
         assert_eq!(reasons.len(), 1);
         assert!(reasons[0].starts_with("Rollout held: crash rate unavailable"));
         assert!(reasons[0].contains("403"));
 
-        *store.crash_rate_fails.lock().unwrap() = false;
-        *store.crash_rate.lock().unwrap() = Some(0.001);
-        run_rollout_tick(deps, due + HEALTH_CHECK_INTERVAL_SECS, 100)
-            .await
-            .unwrap();
-        let stepped = load_release(&pool, &release.id).await.unwrap();
-        assert_eq!(stepped.rollout_fraction, 0.05);
-        assert_eq!(
-            *store.changes.lock().unwrap(),
-            vec![StoreChange::Rollout { fraction: 0.05 }]
-        );
+        *ctx.store.crash_rate_fails.lock().unwrap() = false;
+        *ctx.store.crash_rate.lock().unwrap() = Some(0.001);
+        ctx.tick(due + HEALTH_CHECK_INTERVAL_SECS).await;
+        assert_eq!(ctx.load(&release.id).await.rollout_fraction, 0.05);
+        assert_eq!(ctx.changes(), [StoreChange::Rollout { fraction: 0.05 }]);
         assert!(
-            history_reasons(&pool, &release.id)
+            ctx.history_reasons(&release.id)
                 .await
                 .iter()
                 .any(|reason| reason.starts_with("Crash rate available again"))
@@ -3037,67 +2887,31 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn without_a_threshold_a_failing_crash_rate_check_does_not_hold() {
-        let pool = pool().await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        *store.crash_rate_fails.lock().unwrap() = true;
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let release = create_release(
-            deps,
-            new_release("production", ReleasePolicy::default()),
-            &user(),
-            None,
-        )
-        .await
-        .unwrap();
-        run_rollout_tick(deps, release.next_step_at.unwrap(), 100)
-            .await
-            .unwrap();
-        let stepped = load_release(&pool, &release.id).await.unwrap();
-        assert_eq!(stepped.rollout_fraction, 0.05);
+        let ctx = ReleaseCtx::new().await;
+        *ctx.store.crash_rate_fails.lock().unwrap() = true;
+        let release = ctx
+            .create(new_release("production", ReleasePolicy::default()))
+            .await;
+        ctx.tick(release.next_step_at.unwrap()).await;
+        assert_eq!(ctx.load(&release.id).await.rollout_fraction, 0.05);
     }
 
     #[tokio::test]
     async fn sync_only_releases_never_crowd_out_a_due_step() {
-        let pool = pool().await;
-        let scheduler = Scheduler::new(1024);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
+        let ctx = ReleaseCtx::with_capacity(1024).await;
         for _ in 0..150 {
-            create_release(
-                deps,
-                NewRelease {
-                    state: ReleaseState::Paused,
-                    rollout_fraction: 0.0,
-                    ..new_release("production", ReleasePolicy::default())
-                },
-                &user(),
-                None,
-            )
-            .await
-            .unwrap();
+            ctx.create(NewRelease {
+                state: ReleaseState::Paused,
+                rollout_fraction: 0.0,
+                ..new_release("production", ReleasePolicy::default())
+            })
+            .await;
         }
-        let rolling = create_release(
-            deps,
-            new_release("production", ReleasePolicy::default()),
-            &user(),
-            None,
-        )
-        .await
-        .unwrap();
-        run_rollout_tick(deps, rolling.next_step_at.unwrap(), 100)
-            .await
-            .unwrap();
-        let stepped = load_release(&pool, &rolling.id).await.unwrap();
-        assert_eq!(stepped.rollout_fraction, 0.05);
+        let rolling = ctx
+            .create(new_release("production", ReleasePolicy::default()))
+            .await;
+        ctx.tick(rolling.next_step_at.unwrap()).await;
+        assert_eq!(ctx.load(&rolling.id).await.rollout_fraction, 0.05);
     }
 
     #[tokio::test]
@@ -3107,8 +2921,10 @@ pub(crate) mod tests {
             "App Store releases cannot be halted from Oore; pause the phased release or remove the version from sale in App Store Connect",
         ] {
             let (status, Json(body)) = ReleaseError::Store(anyhow::anyhow!(message)).into_api();
-            assert_eq!(status, StatusCode::BAD_GATEWAY);
-            assert_eq!(body.code, "store_rejected");
+            assert_eq!(
+                (status, body.code.as_str()),
+                (StatusCode::BAD_GATEWAY, "store_rejected")
+            );
             assert!(body.error.contains(message), "{}", body.error);
         }
         let chained = anyhow::anyhow!("403 Forbidden").context("Play rejected the edit");
@@ -3163,42 +2979,21 @@ pub(crate) mod tests {
         };
         let viewer = EffectiveProjectRole::Member(ProjectRole::Viewer);
         let developer = EffectiveProjectRole::Member(ProjectRole::Developer);
-        assert!(allowed_actions(&viewer, &release).is_empty());
-        assert!(allowed_actions(&EffectiveProjectRole::None, &release).is_empty());
-        assert_eq!(allowed_actions(&developer, &release), vec![Pause, Halt]);
-        assert_eq!(
-            allowed_actions(&EffectiveProjectRole::InstanceAdmin, &release),
-            vec![Raise, Pause, Halt, Complete, DetachSchedule]
-        );
+        let admin = EffectiveProjectRole::InstanceAdmin;
         let manual = Release {
             auto_rollout: false,
             next_fraction: None,
             ..release.clone()
         };
-        assert_eq!(
-            allowed_actions(&EffectiveProjectRole::InstanceAdmin, &manual),
-            vec![Raise, Pause, Halt, Complete, AttachSchedule]
-        );
         let held = Release {
             state: ReleaseState::Blocked,
             ..release.clone()
         };
-        assert_eq!(
-            allowed_actions(&EffectiveProjectRole::InstanceAdmin, &held),
-            vec![MarkSentForReview, MarkRejected]
-        );
         let halted = Release {
             state: ReleaseState::Halted,
-            ..release
+            ..release.clone()
         };
-        assert!(allowed_actions(&developer, &halted).is_empty());
-        assert_eq!(
-            allowed_actions(&EffectiveProjectRole::InstanceAdmin, &halted),
-            vec![Resume]
-        );
-
         // Apple owns the phased percentage and cannot halt a version.
-        let admin = EffectiveProjectRole::InstanceAdmin;
         let app_store = Release {
             store: ReleaseStore::AppStore,
             platform: "ios".into(),
@@ -3206,22 +3001,40 @@ pub(crate) mod tests {
             state: ReleaseState::Rolling,
             ..halted.clone()
         };
-        assert_eq!(allowed_actions(&admin, &app_store), vec![Pause, Complete]);
         let app_store_paused = Release {
             state: ReleaseState::Paused,
-            ..app_store
+            ..app_store.clone()
         };
-        assert_eq!(
-            allowed_actions(&admin, &app_store_paused),
-            vec![Resume, Complete]
-        );
         // A Play draft can be started or completed, not halted.
         let draft = Release {
             state: ReleaseState::Paused,
             rollout_fraction: 0.0,
-            ..halted
+            ..halted.clone()
         };
-        assert_eq!(allowed_actions(&admin, &draft), vec![Resume, Complete]);
+
+        for (role, rel, expected) in [
+            (&viewer, &release, vec![]),
+            (&EffectiveProjectRole::None, &release, vec![]),
+            (&developer, &release, vec![Pause, Halt]),
+            (
+                &admin,
+                &release,
+                vec![Raise, Pause, Halt, Complete, DetachSchedule],
+            ),
+            (
+                &admin,
+                &manual,
+                vec![Raise, Pause, Halt, Complete, AttachSchedule],
+            ),
+            (&admin, &held, vec![MarkSentForReview, MarkRejected]),
+            (&developer, &halted, vec![]),
+            (&admin, &halted, vec![Resume]),
+            (&admin, &app_store, vec![Pause, Complete]),
+            (&admin, &app_store_paused, vec![Resume, Complete]),
+            (&admin, &draft, vec![Resume, Complete]),
+        ] {
+            assert_eq!(allowed_actions(role, rel), expected);
+        }
     }
 
     #[test]
@@ -3234,16 +3047,22 @@ pub(crate) mod tests {
             vec![0.0, 1.0],
             vec![0.5, 1.5],
         ] {
-            let policy = ReleasePolicy {
-                steps,
-                ..ReleasePolicy::default()
-            };
-            assert!(policy.validate().is_err());
+            assert!(
+                ReleasePolicy {
+                    steps,
+                    ..ReleasePolicy::default()
+                }
+                .validate()
+                .is_err()
+            );
         }
-        let policy = ReleasePolicy {
-            interval_hours: 0.0,
-            ..ReleasePolicy::default()
-        };
-        assert!(policy.validate().is_err());
+        assert!(
+            ReleasePolicy {
+                interval_hours: 0.0,
+                ..ReleasePolicy::default()
+            }
+            .validate()
+            .is_err()
+        );
     }
 }

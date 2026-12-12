@@ -1,6 +1,6 @@
-import { demoApi } from './api'
 import { HttpResponse, http } from 'msw'
 import * as z from 'zod'
+import { demoApi } from './api'
 import { ago } from '../seed'
 import {
   DEMO_PERSONAS,
@@ -8,14 +8,15 @@ import {
   getDemoSession,
 } from '../personas'
 import { READ_ONLY_REASON, isDemoMutationAllowed } from '../demo-mode'
-import { demoDelay, demoError } from './helpers'
+import { demoDelay, demoError, json } from './helpers'
 
-const UNAUTHENTICATED_PATHS = new Set([
+const PUBLIC_AUTH_PATHS = new Set([
   '/v1/auth/oidc/start',
   '/v1/auth/oidc/callback',
   '/v1/auth/local/login',
   '/v1/auth/trusted-proxy/login',
 ])
+const emailSchema = z.object({ email: z.string().optional() })
 
 export const authGuardHandlers = [
   http.all(/\/v1\/.*/, ({ request }) => {
@@ -23,13 +24,14 @@ export const authGuardHandlers = [
     if (
       path.startsWith('/v1/public/') ||
       path.startsWith('/v1/setup/') ||
-      UNAUTHENTICATED_PATHS.has(path)
+      PUBLIC_AUTH_PATHS.has(path)
     ) {
       return
     }
-    const authorization = request.headers.get('Authorization')
-    const token = authorization?.replace(/^Bearer\s+/i, '')
-    if (DEMO_PERSONAS.some((persona) => persona.token === token)) return
+    const token = request.headers
+      .get('Authorization')
+      ?.replace(/^Bearer\s+/i, '')
+    if (DEMO_PERSONAS.some((p) => p.token === token)) return
     return demoError('Authentication required.', 'unauthorized', 401)
   }),
 ]
@@ -51,16 +53,14 @@ export const demoReadOnlyGuardHandlers = [
 ]
 
 function safeDemoRedirectUri(requestUrl: string): string {
-  const request = new URL(requestUrl)
-  const fallback = new URL('/auth/callback', request.origin)
-  const requestedValue = request.searchParams.get('redirect_uri')?.trim()
-  if (!requestedValue) return fallback.toString()
-
+  const req = new URL(requestUrl)
+  const fallback = new URL('/auth/callback', req.origin)
+  const raw = req.searchParams.get('redirect_uri')?.trim()
+  if (!raw) return fallback.toString()
   try {
-    const requested = new URL(requestedValue, request.origin)
-    return requested.origin === request.origin &&
-      requested.pathname === '/auth/callback'
-      ? requested.toString()
+    const dest = new URL(raw, req.origin)
+    return dest.origin === req.origin && dest.pathname === '/auth/callback'
+      ? dest.toString()
       : fallback.toString()
   } catch {
     return fallback.toString()
@@ -70,13 +70,13 @@ function safeDemoRedirectUri(requestUrl: string): string {
 export const authHandlers = [
   demoApi.getMe(async ({ request }) => {
     await demoDelay(100)
-    const persona = getDemoPersonaFromRequest(request)
-    return HttpResponse.json({
+    const p = getDemoPersonaFromRequest(request)
+    return json({
       user: {
-        id: persona.userId,
-        email: persona.email,
-        display_name: persona.displayName,
-        role: persona.role,
+        id: p.userId,
+        email: p.email,
+        display_name: p.displayName,
+        role: p.role,
         status: 'active',
         created_at: ago(86400 * 90),
         updated_at: ago(3600),
@@ -86,33 +86,27 @@ export const authHandlers = [
 
   demoApi.logout(async () => {
     await demoDelay(100)
-    return HttpResponse.json({ ok: true })
+    return json({ ok: true })
   }),
 
-  // OIDC login flow — returns a callback URL pointing back to our own origin
   demoApi.oidcStart(async ({ request }) => {
     await demoDelay(200)
-    const redirectUri = safeDemoRedirectUri(request.url)
-    return HttpResponse.json({
-      authorization_url: `${redirectUri}?code=demo-code&state=demo-state`,
+    return json({
+      authorization_url: `${safeDemoRedirectUri(request.url)}?code=demo-code&state=demo-state`,
       state: 'demo-state',
     })
   }),
 
   demoApi.oidcCallback(async () => {
     await demoDelay(300)
-    return HttpResponse.json(getDemoSession(DEMO_PERSONAS[0]))
+    return json(getDemoSession(DEMO_PERSONAS[0]))
   }),
 
   demoApi.localLogin(async ({ request }) => {
     await demoDelay(150)
-    const body = z
-      .object({ email: z.string().optional() })
-      .parse(await request.json().catch(() => ({})))
-    const persona = body.email
-      ? DEMO_PERSONAS.find(
-          (candidate) => candidate.email === body.email?.trim().toLowerCase(),
-        )
+    const { email } = emailSchema.parse(await request.json().catch(() => ({})))
+    const persona = email
+      ? DEMO_PERSONAS.find((p) => p.email === email.trim().toLowerCase())
       : DEMO_PERSONAS[0]
     return persona
       ? HttpResponse.json(getDemoSession(persona))
@@ -121,6 +115,6 @@ export const authHandlers = [
 
   demoApi.trustedProxyLogin(async () => {
     await demoDelay(150)
-    return HttpResponse.json(getDemoSession(DEMO_PERSONAS[0]))
+    return json(getDemoSession(DEMO_PERSONAS[0]))
   }),
 ]

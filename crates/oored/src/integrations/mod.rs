@@ -3,6 +3,9 @@ pub mod gitlab;
 pub mod local_git;
 pub mod webhooks;
 
+use crate::util::ApiFailure;
+use crate::util::log_internal_err;
+use crate::util::{bad_gateway, bad_request, conflict, forbidden, not_found};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -76,10 +79,10 @@ use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::Response;
 use oore_contract::{
-    ApiError, Integration, IntegrationDetailResponse, IntegrationInstallation,
-    IntegrationRepository, ListInstallationsResponse, ListIntegrationsResponse,
-    ListRepositoriesResponse, ListSourceRepositoriesResponse, OkResponse, RuntimeMode, ScmProvider,
-    SourceRepository, SyncInstallationsRequest, SyncInstallationsResponse,
+    Integration, IntegrationDetailResponse, IntegrationInstallation, IntegrationRepository,
+    ListInstallationsResponse, ListIntegrationsResponse, ListRepositoriesResponse,
+    ListSourceRepositoriesResponse, OkResponse, RuntimeMode, ScmProvider, SourceRepository,
+    SyncInstallationsRequest, SyncInstallationsResponse,
 };
 use serde::Deserialize;
 use sqlx::{QueryBuilder, Row, Sqlite};
@@ -88,7 +91,7 @@ use tracing::{error, info, warn};
 use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
-use crate::util::{api_err, log_api_err, map_store_error};
+use crate::util::map_store_error;
 
 use crate::util::ApiResult;
 
@@ -105,16 +108,13 @@ pub(crate) struct BranchHead {
     pub title: Option<String>,
 }
 
-pub(crate) async fn require_remote_mode(
-    pool: &sqlx::SqlitePool,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+pub(crate) async fn require_remote_mode(pool: &sqlx::SqlitePool) -> Result<(), ApiFailure> {
     let mode = crate::instance_settings::load_runtime_mode(pool)
         .await
         .map_err(map_store_error("Failed to determine runtime mode"))?;
 
     if mode != RuntimeMode::Remote {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "mode_restricted",
             "Remote mode is required for GitHub/GitLab integrations",
         ));
@@ -127,17 +127,11 @@ pub(crate) async fn require_remote_mode(
 pub(crate) fn validate_redirect_origin(
     url: &str,
     allowed_origins: &[String],
-) -> Result<(), (StatusCode, Json<ApiError>)> {
-    let parsed = url::Url::parse(url).map_err(|_| {
-        api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_redirect_url",
-            "redirect_url is not a valid URL",
-        )
-    })?;
+) -> Result<(), ApiFailure> {
+    let parsed = url::Url::parse(url)
+        .map_err(|_| bad_request("invalid_redirect_url", "redirect_url is not a valid URL"))?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_redirect_url",
             "redirect_url must not contain credentials",
         ));
@@ -152,8 +146,7 @@ pub(crate) fn validate_redirect_origin(
             && parsed.port_or_known_default() == candidate_url.port_or_known_default()
     });
     if !matches_allowed {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_redirect_url",
             "redirect_url must match a configured redirect origin",
         ));
@@ -166,7 +159,7 @@ pub(crate) async fn resolve_branch_commit(
     encryption_key: &[u8],
     repository_id: &str,
     branch: &str,
-) -> Result<String, (StatusCode, Json<ApiError>)> {
+) -> Result<String, ApiFailure> {
     resolve_branch_head(pool, encryption_key, repository_id, branch)
         .await
         .map(|head| head.sha)
@@ -178,7 +171,7 @@ pub(crate) async fn resolve_branch_head(
     encryption_key: &[u8],
     repository_id: &str,
     branch: &str,
-) -> Result<BranchHead, (StatusCode, Json<ApiError>)> {
+) -> Result<BranchHead, ApiFailure> {
     let row = sqlx::query(
         "SELECT i.id AS integration_id, i.provider, i.host_url, i.auth_mode, \
                 inst.external_id AS installation_external_id, r.external_id AS repository_external_id, \
@@ -193,9 +186,7 @@ pub(crate) async fn resolve_branch_head(
     .await
     .map_err(crate::util::map_store_error("Failed to load the linked repository"))?
     .ok_or_else(|| {
-        api_err(
-            StatusCode::CONFLICT,
-            "source_unresolvable",
+        conflict("source_unresolvable",
             "The linked source is unavailable; reconnect it before triggering a build",
         )
     })?;
@@ -207,8 +198,7 @@ pub(crate) async fn resolve_branch_head(
             let path: Option<String> = row.get("html_url");
             local_git::resolve_branch_commit(
                 path.as_deref().ok_or_else(|| {
-                    api_err(
-                        StatusCode::CONFLICT,
+                    conflict(
                         "source_unresolvable",
                         "The linked local repository path is missing",
                     )
@@ -245,8 +235,7 @@ pub(crate) async fn resolve_branch_head(
             )
             .await
         }
-        _ => Err(api_err(
-            StatusCode::CONFLICT,
+        _ => Err(conflict(
             "unsupported_provider",
             "The linked source provider cannot resolve branch revisions",
         )),
@@ -259,7 +248,7 @@ pub(crate) async fn compare_commits(
     repository_id: &str,
     base: &str,
     head: &str,
-) -> Result<Vec<CommitSummary>, (StatusCode, Json<ApiError>)> {
+) -> Result<Vec<CommitSummary>, ApiFailure> {
     let row = sqlx::query(
         "SELECT i.id AS integration_id, i.provider, i.host_url, i.auth_mode, \
                 inst.external_id AS installation_external_id, r.external_id AS repository_external_id, \
@@ -274,9 +263,7 @@ pub(crate) async fn compare_commits(
     .await
     .map_err(crate::util::map_store_error("Failed to load the linked repository"))?
     .ok_or_else(|| {
-        api_err(
-            StatusCode::CONFLICT,
-            "source_unresolvable",
+        conflict("source_unresolvable",
             "The linked source is unavailable; reconnect it before triggering a build",
         )
     })?;
@@ -288,8 +275,7 @@ pub(crate) async fn compare_commits(
             let path: Option<String> = row.get("html_url");
             local_git::compare_commits(
                 path.as_deref().ok_or_else(|| {
-                    api_err(
-                        StatusCode::CONFLICT,
+                    conflict(
                         "source_unresolvable",
                         "The linked local repository path is missing",
                     )
@@ -326,8 +312,7 @@ pub(crate) async fn compare_commits(
             )
             .await
         }
-        _ => Err(api_err(
-            StatusCode::CONFLICT,
+        _ => Err(conflict(
             "unsupported_provider",
             "The linked source provider cannot compare revisions",
         )),
@@ -558,7 +543,7 @@ pub async fn get_integration(
         .fetch_optional(pool)
         .await
         .map_err(map_store_error("Failed to fetch integration"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Integration not found"))?;
+        .ok_or_else(|| not_found("not_found", "Integration not found"))?;
 
     let integration = row_to_integration(&row);
 
@@ -702,7 +687,7 @@ pub async fn delete_integration(
         .fetch_optional(pool)
         .await
         .map_err(map_store_error("Failed to fetch integration"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Integration not found"))?;
+        .ok_or_else(|| not_found("not_found", "Integration not found"))?;
 
     let provider: String = row.get("provider");
     let display_name: Option<String> = row.get("display_name");
@@ -713,8 +698,7 @@ pub async fn delete_integration(
             "Failed to check whether the source is in use",
         ))?;
     if active_builds > 0 {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "integration_has_active_builds",
             "This source has assigned or running builds. Let them finish, then disconnect it.",
         ));
@@ -765,11 +749,7 @@ pub async fn list_repositories(
         .unwrap_or(false);
 
     if !exists {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Integration not found",
-        ));
+        return Err(not_found("not_found", "Integration not found"));
     }
 
     let limit = params.limit.unwrap_or(20).clamp(1, 100);
@@ -898,7 +878,7 @@ pub async fn repository_avatar(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path(id): Path<String>,
-) -> Result<Response, (StatusCode, Json<ApiError>)> {
+) -> Result<Response, ApiFailure> {
     check_permission(&state.enforcer, &auth.0.role, "integrations", "read").await?;
 
     let pool = state.db.clone();
@@ -915,24 +895,12 @@ pub async fn repository_avatar(
     .map_err(crate::util::map_store_error(
         "Failed to load the repository avatar",
     ))?
-    .ok_or_else(|| {
-        api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "GitLab repository avatar not found",
-        )
-    })?;
+    .ok_or_else(|| not_found("not_found", "GitLab repository avatar not found"))?;
 
     let avatar_url: Option<String> = row.get("avatar_url");
     let avatar_url = avatar_url
         .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| {
-            api_err(
-                StatusCode::NOT_FOUND,
-                "not_found",
-                "GitLab repository avatar not found",
-            )
-        })?;
+        .ok_or_else(|| not_found("not_found", "GitLab repository avatar not found"))?;
     let (content_type, body) = gitlab::fetch_repository_avatar(
         &pool,
         &state.encryption_key,
@@ -949,8 +917,7 @@ pub async fn repository_avatar(
         .header(header::CONTENT_TYPE, content_type)
         .header(header::CACHE_CONTROL, "private, max-age=3600")
         .body(Body::from(body))
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        .map_err(log_internal_err(
             "response_error",
             "Failed to return the repository avatar",
         ))
@@ -974,11 +941,7 @@ pub async fn list_installations(
         .unwrap_or(false);
 
     if !exists {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Integration not found",
-        ));
+        return Err(not_found("not_found", "Integration not found"));
     }
 
     let rows = sqlx::query(
@@ -1016,20 +979,18 @@ pub async fn sync_installations(
             .await
             .map_err(map_store_error("Failed to fetch integration"))?;
 
-    let provider = provider
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Integration not found"))?;
+    let provider = provider.ok_or_else(|| not_found("not_found", "Integration not found"))?;
 
     let installations = match provider.as_str() {
         "github" => github::perform_sync(&pool, &state.encryption_key, &id)
             .await
             .map_err(|msg| {
                 error!(error = %msg, "sync failed");
-                api_err(StatusCode::BAD_GATEWAY, "sync_failed", msg)
+                bad_gateway("sync_failed", msg)
             })?,
         "gitlab" => gitlab::perform_sync_installations(&pool, &state.encryption_key, &id).await?,
         other => {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_provider",
                 format!("Unsupported integration provider: {other}"),
             ));

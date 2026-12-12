@@ -1,10 +1,12 @@
+use crate::util::ApiFailure;
+use crate::util::{bad_request, conflict, forbidden, not_found};
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, CreateServiceAccountRequest, CreateServiceAccountResponse, InviteUserRequest,
+    CreateServiceAccountRequest, CreateServiceAccountResponse, InviteUserRequest,
     InviteUserResponse, ListUsersResponse, OkResponse, ReEnableUserResponse, UpdateUserRoleRequest,
     UpdateUserRoleResponse, User, UserKind, UserProfileResponse,
 };
@@ -16,7 +18,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
-use crate::util::{api_err, map_store_error, now_unix};
+use crate::util::{map_store_error, now_unix};
 
 use crate::util::ApiResult;
 
@@ -36,10 +38,7 @@ fn row_to_user(row: &sqlx::sqlite::SqliteRow) -> User {
     }
 }
 
-async fn fetch_user_by_id(
-    state: &AppState,
-    user_id: &str,
-) -> Result<User, (StatusCode, Json<ApiError>)> {
+async fn fetch_user_by_id(state: &AppState, user_id: &str) -> Result<User, ApiFailure> {
     let pool = &state.db;
 
     let row = sqlx::query(
@@ -50,7 +49,7 @@ async fn fetch_user_by_id(
     .fetch_optional(pool)
     .await
     .map_err(map_store_error("Failed to fetch user"))?
-    .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "user_not_found", "User not found"))?;
+    .ok_or_else(|| not_found("user_not_found", "User not found"))?;
 
     Ok(row_to_user(&row))
 }
@@ -163,14 +162,13 @@ pub async fn create_service_account(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Json(req): Json<CreateServiceAccountRequest>,
-) -> Result<(StatusCode, Json<CreateServiceAccountResponse>), (StatusCode, Json<ApiError>)> {
+) -> Result<(StatusCode, Json<CreateServiceAccountResponse>), ApiFailure> {
     check_permission(&state.enforcer, &auth.0.role, "users", "write").await?;
     auth.require_admin_or_above()?;
 
     let name = req.name.trim();
     if name.is_empty() || name.chars().count() > SERVICE_ACCOUNT_NAME_MAX {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_name",
             format!(
                 "Give the service account a name of 1 to {SERVICE_ACCOUNT_NAME_MAX} characters"
@@ -179,8 +177,7 @@ pub async fn create_service_account(
     }
     let role = req.role.as_str();
     if !matches!(role, "admin" | "developer" | "qa_viewer") {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_role",
             "Role must be admin, developer, or qa_viewer",
         ));
@@ -198,8 +195,7 @@ pub async fn create_service_account(
     .await
     .map_err(map_store_error("Failed to create service account"))?;
     if taken > 0 {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "service_account_exists",
             format!("A service account named {name} already exists"),
         ));
@@ -246,23 +242,18 @@ pub async fn invite_user(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Json(req): Json<InviteUserRequest>,
-) -> Result<(StatusCode, Json<InviteUserResponse>), (StatusCode, Json<ApiError>)> {
+) -> Result<(StatusCode, Json<InviteUserResponse>), ApiFailure> {
     check_permission(&state.enforcer, &auth.0.role, "users", "invite").await?;
 
     // Validate email
     if req.email.is_empty() || !req.email.contains('@') || req.email.len() > 256 {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_email",
-            "Invalid email address",
-        ));
+        return Err(bad_request("invalid_email", "Invalid email address"));
     }
 
     // Validate role — cannot invite as owner
     let role = req.role.as_str();
     if !matches!(role, "admin" | "developer" | "qa_viewer") {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_role",
             "Role must be admin, developer, or qa_viewer",
         ));
@@ -278,8 +269,7 @@ pub async fn invite_user(
         .map_err(map_store_error("Failed to check user"))?;
 
     if count > 0 {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "email_exists",
             "A user with this email already exists",
         ));
@@ -347,8 +337,7 @@ pub async fn update_user_role(
 
     let role = req.role.as_str();
     if !matches!(role, "admin" | "developer" | "qa_viewer") {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_role",
             "Role must be admin, developer, or qa_viewer",
         ));
@@ -368,12 +357,10 @@ pub async fn update_user_role(
         .await
         .map_err(map_store_error("Failed to look up user"))?;
 
-    let current_role = target_role
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "user_not_found", "User not found"))?;
+    let current_role = target_role.ok_or_else(|| not_found("user_not_found", "User not found"))?;
 
     if current_role == "owner" {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "cannot_change_owner",
             "The owner role cannot be changed",
         ));
@@ -424,8 +411,7 @@ pub async fn delete_user(
 
     // Cannot delete yourself
     if auth.0.user_id == user_id {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "cannot_delete_self",
             "You cannot disable your own account",
         ));
@@ -440,12 +426,10 @@ pub async fn delete_user(
         .await
         .map_err(map_store_error("Failed to look up user"))?;
 
-    let current_role = target_role
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "user_not_found", "User not found"))?;
+    let current_role = target_role.ok_or_else(|| not_found("user_not_found", "User not found"))?;
 
     if current_role == "owner" {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "cannot_delete_owner",
             "The owner account cannot be disabled",
         ));
@@ -521,8 +505,7 @@ pub async fn re_enable_user(
 
     // Cannot enable yourself
     if auth.0.user_id == user_id {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "cannot_enable_self",
             "You cannot re-enable your own account",
         ));
@@ -536,15 +519,14 @@ pub async fn re_enable_user(
         .fetch_optional(pool)
         .await
         .map_err(map_store_error("Failed to look up user"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "user_not_found", "User not found"))?;
+        .ok_or_else(|| not_found("user_not_found", "User not found"))?;
 
     let current_role: String = row.get("role");
     let current_status: String = row.get("status");
 
     // Cannot enable the owner
     if current_role == "owner" {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "cannot_enable_owner",
             "The owner account cannot be re-enabled this way",
         ));
@@ -557,11 +539,7 @@ pub async fn re_enable_user(
 
     // Target must be disabled
     if current_status != "disabled" {
-        return Err(api_err(
-            StatusCode::CONFLICT,
-            "not_disabled",
-            "User is not currently disabled",
-        ));
+        return Err(conflict("not_disabled", "User is not currently disabled"));
     }
 
     let now = now_unix();

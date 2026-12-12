@@ -1,3 +1,6 @@
+use crate::util::ApiFailure;
+use crate::util::{bad_gateway, bad_request, conflict, internal_err, not_found};
+use crate::util::{log_bad_gateway, log_internal_err};
 use std::collections::HashSet;
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -7,8 +10,8 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, BuildPlatform, DiscoverRepositoryWorkflowsResponse, PipelineExecutionConfig,
-    PlanRequest, ProjectAppDetection, RepositoryConfig, RepositoryWorkflowExecutionPreview,
+    BuildPlatform, DiscoverRepositoryWorkflowsResponse, PipelineExecutionConfig, PlanRequest,
+    ProjectAppDetection, RepositoryConfig, RepositoryWorkflowExecutionPreview,
     RepositoryWorkflowPreview, ScmProvider, parse_repository_config,
     validate_repository_config_path,
 };
@@ -19,7 +22,7 @@ use crate::AppState;
 use crate::crypto;
 use crate::extractors::AuthUser;
 use crate::project_rbac::ProjectPermission;
-use crate::util::{api_err, log_api_err, map_store_error};
+use crate::util::{api_err, map_store_error};
 
 use crate::util::ApiResult;
 
@@ -47,15 +50,14 @@ pub(crate) struct ProjectSource {
     pub(crate) default_reference: Option<String>,
 }
 
-fn validate_reference(reference: &str) -> Result<String, (StatusCode, Json<ApiError>)> {
+fn validate_reference(reference: &str) -> Result<String, ApiFailure> {
     let reference = reference.trim();
     if reference.is_empty()
         || reference.len() > 255
         || reference.starts_with('-')
         || reference.chars().any(char::is_control)
     {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_ref",
             "ref must be a non-empty branch, tag, or commit name up to 255 characters",
         ));
@@ -66,7 +68,7 @@ fn validate_reference(reference: &str) -> Result<String, (StatusCode, Json<ApiEr
 fn workflow_candidates(
     explicit_path: Option<&str>,
     directory_paths: impl IntoIterator<Item = String>,
-) -> Result<(Vec<String>, bool), (StatusCode, Json<ApiError>)> {
+) -> Result<(Vec<String>, bool), ApiFailure> {
     let mut paths = Vec::new();
     let mut seen = HashSet::new();
     for path in explicit_path
@@ -199,26 +201,23 @@ fn preview(path: String, raw: &str) -> RepositoryWorkflowPreview {
 async fn response_bytes(
     mut response: reqwest::Response,
     max_bytes: usize,
-) -> Result<Vec<u8>, (StatusCode, Json<ApiError>)> {
+) -> Result<Vec<u8>, ApiFailure> {
     if response
         .content_length()
         .is_some_and(|length| length > max_bytes as u64)
     {
-        return Err(api_err(
-            StatusCode::BAD_GATEWAY,
+        return Err(bad_gateway(
             "source_response_too_large",
             "The source provider returned more data than workflow discovery allows",
         ));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(log_api_err(
-        StatusCode::BAD_GATEWAY,
+    while let Some(chunk) = response.chunk().await.map_err(log_bad_gateway(
         "source_api_error",
         "Failed to read the source provider response",
     ))? {
         if bytes.len() + chunk.len() > max_bytes {
-            return Err(api_err(
-                StatusCode::BAD_GATEWAY,
+            return Err(bad_gateway(
                 "source_response_too_large",
                 "The source provider returned more data than workflow discovery allows",
             ));
@@ -228,32 +227,22 @@ async fn response_bytes(
     Ok(bytes)
 }
 
-fn provider_error(provider: &str, status: reqwest::StatusCode) -> (StatusCode, Json<ApiError>) {
-    api_err(
-        StatusCode::BAD_GATEWAY,
+fn provider_error(provider: &str, status: reqwest::StatusCode) -> ApiFailure {
+    bad_gateway(
         "source_api_error",
         format!("{provider} returned {status} while discovering repository workflows"),
     )
 }
 
-fn gitlab_api_url(
-    host_url: &str,
-    suffix: &[&str],
-) -> Result<url::Url, (StatusCode, Json<ApiError>)> {
-    let mut url = url::Url::parse(host_url).map_err(|_| {
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "invalid_source_host",
-            "The linked GitLab host is invalid",
-        )
-    })?;
+fn gitlab_api_url(host_url: &str, suffix: &[&str]) -> Result<url::Url, ApiFailure> {
+    let mut url = url::Url::parse(host_url)
+        .map_err(|_| internal_err("invalid_source_host", "The linked GitLab host is invalid"))?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
     {
-        return Err(api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        return Err(internal_err(
             "invalid_source_host",
             "The linked GitLab host is invalid",
         ));
@@ -261,22 +250,15 @@ fn gitlab_api_url(
     url.set_query(None);
     url.set_fragment(None);
     url.path_segments_mut()
-        .map_err(|_| {
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "invalid_source_host",
-                "The linked GitLab host is invalid",
-            )
-        })?
+        .map_err(|_| internal_err("invalid_source_host", "The linked GitLab host is invalid"))?
         .clear()
         .extend(["api", "v4"])
         .extend(suffix.iter().copied());
     Ok(url)
 }
 
-fn source_client() -> Result<&'static reqwest::Client, (StatusCode, Json<ApiError>)> {
-    crate::integrations::scm_http_client().map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+fn source_client() -> Result<&'static reqwest::Client, ApiFailure> {
+    crate::integrations::scm_http_client().map_err(log_internal_err(
         "http_client_error",
         "Failed to create the source provider client",
     ))
@@ -287,15 +269,14 @@ async fn gitlab_request(
     source: &ProjectSource,
     token: &str,
     url: url::Url,
-) -> Result<reqwest::Response, (StatusCode, Json<ApiError>)> {
+) -> Result<reqwest::Response, ApiFailure> {
     let request = client.get(url).header("User-Agent", "oore-ci");
     let request = if source.auth_mode == "oauth_app" {
         request.header("Authorization", format!("Bearer {token}"))
     } else {
         request.header("PRIVATE-TOKEN", token)
     };
-    request.send().await.map_err(log_api_err(
-        StatusCode::BAD_GATEWAY,
+    request.send().await.map_err(log_bad_gateway(
         "source_api_error",
         "Failed to communicate with GitLab",
     ))
@@ -305,7 +286,7 @@ async fn gitlab_token(
     pool: &sqlx::SqlitePool,
     encryption_key: &[u8],
     source: &ProjectSource,
-) -> Result<String, (StatusCode, Json<ApiError>)> {
+) -> Result<String, ApiFailure> {
     let encrypted_token: Option<String> = sqlx::query_scalar(
         "SELECT encrypted_value FROM integration_credentials \
          WHERE integration_id = ?1 AND credential_type = 'access_token'",
@@ -316,16 +297,14 @@ async fn gitlab_token(
     .map_err(map_store_error("Failed to load source credentials"))?;
     let token = crypto::decrypt(
         encrypted_token.as_deref().ok_or_else(|| {
-            api_err(
-                StatusCode::CONFLICT,
+            conflict(
                 "missing_credentials",
                 "GitLab credentials are missing; reconnect the source",
             )
         })?,
         encryption_key,
     )
-    .map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    .map_err(log_internal_err(
         "encryption_error",
         "Failed to decrypt source credentials",
     ))?;
@@ -384,7 +363,7 @@ async fn discover_gitlab(
     source: &ProjectSource,
     reference: &str,
     explicit_path: Option<&str>,
-) -> Result<(Vec<RepositoryWorkflowPreview>, bool), (StatusCode, Json<ApiError>)> {
+) -> Result<(Vec<RepositoryWorkflowPreview>, bool), ApiFailure> {
     let token = gitlab_token(pool, encryption_key, source).await?;
     let client = source_client()?;
     let mut tree_url = gitlab_api_url(
@@ -418,8 +397,7 @@ async fn discover_gitlab(
             kind: String,
         }
         let body = response_bytes(tree_response, MAX_DIRECTORY_RESPONSE_BYTES).await?;
-        let entries = serde_json::from_slice::<Vec<TreeEntry>>(&body).map_err(log_api_err(
-            StatusCode::BAD_GATEWAY,
+        let entries = serde_json::from_slice::<Vec<TreeEntry>>(&body).map_err(log_bad_gateway(
             "source_parse_error",
             "Failed to parse the GitLab repository tree",
         ))?;
@@ -459,8 +437,7 @@ async fn discover_gitlab(
         }
         let body = response_bytes(response, MAX_WORKFLOW_BYTES).await?;
         let raw = std::str::from_utf8(&body).map_err(|_| {
-            api_err(
-                StatusCode::BAD_GATEWAY,
+            bad_gateway(
                 "invalid_workflow_encoding",
                 format!("{path} must be UTF-8 text"),
             )
@@ -477,7 +454,7 @@ async fn github_get(
     path: &str,
     reference: &str,
     raw: bool,
-) -> Result<reqwest::Response, (StatusCode, Json<ApiError>)> {
+) -> Result<reqwest::Response, ApiFailure> {
     let url = github_contents_url(&source.full_name, path, reference);
     client
         .get(url)
@@ -494,8 +471,7 @@ async fn github_get(
         .header("User-Agent", "oore-ci")
         .send()
         .await
-        .map_err(log_api_err(
-            StatusCode::BAD_GATEWAY,
+        .map_err(log_bad_gateway(
             "source_api_error",
             "Failed to communicate with GitHub",
         ))
@@ -550,7 +526,7 @@ async fn discover_github(
     source: &ProjectSource,
     reference: &str,
     explicit_path: Option<&str>,
-) -> Result<(Vec<RepositoryWorkflowPreview>, bool), (StatusCode, Json<ApiError>)> {
+) -> Result<(Vec<RepositoryWorkflowPreview>, bool), ApiFailure> {
     let client = source_client()?;
     let token = crate::integrations::github::load_installation_access_token(
         client,
@@ -571,11 +547,11 @@ async fn discover_github(
             kind: String,
         }
         let body = response_bytes(tree_response, MAX_DIRECTORY_RESPONSE_BYTES).await?;
-        let entries = serde_json::from_slice::<Vec<ContentEntry>>(&body).map_err(log_api_err(
-            StatusCode::BAD_GATEWAY,
-            "source_parse_error",
-            "Failed to parse the GitHub repository contents",
-        ))?;
+        let entries =
+            serde_json::from_slice::<Vec<ContentEntry>>(&body).map_err(log_bad_gateway(
+                "source_parse_error",
+                "Failed to parse the GitHub repository contents",
+            ))?;
         let mut relative = entries
             .iter()
             .filter(|entry| entry.kind == "file")
@@ -627,8 +603,7 @@ async fn discover_github(
         }
         let body = response_bytes(response, MAX_WORKFLOW_BYTES).await?;
         let raw = std::str::from_utf8(&body).map_err(|_| {
-            api_err(
-                StatusCode::BAD_GATEWAY,
+            bad_gateway(
                 "invalid_workflow_encoding",
                 format!("{path} must be UTF-8 text"),
             )
@@ -667,7 +642,7 @@ async fn discover_local(
     repo_path: &str,
     reference: &str,
     explicit_path: Option<&str>,
-) -> Result<(Vec<RepositoryWorkflowPreview>, bool), (StatusCode, Json<ApiError>)> {
+) -> Result<(Vec<RepositoryWorkflowPreview>, bool), ApiFailure> {
     let repo_path = repo_path.to_string();
     let reference = reference.to_string();
     let explicit_path = explicit_path.map(str::to_string);
@@ -682,14 +657,12 @@ async fn discover_local(
                 &format!("{reference}^{{commit}}"),
             ])
             .output()
-            .map_err(log_api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
+            .map_err(log_internal_err(
                 "git_error",
                 "Failed to inspect the local repository",
             ))?;
         if !commit_output.status.success() {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_ref",
                 format!("ref '{reference}' was not found in the linked repository"),
             ));
@@ -699,11 +672,7 @@ async fn discover_local(
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
             .ok_or_else(|| {
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "git_error",
-                    "Git returned an invalid commit identifier",
-                )
+                internal_err("git_error", "Git returned an invalid commit identifier")
             })?;
 
         let mut tree = Command::new("git");
@@ -742,8 +711,7 @@ async fn discover_local(
             let size = Command::new("git")
                 .args(["-C", repo_path.as_str(), "cat-file", "-s", &object])
                 .output()
-                .map_err(log_api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
+                .map_err(log_internal_err(
                     "git_error",
                     "Failed to inspect the local repository",
                 ))?;
@@ -765,22 +733,13 @@ async fn discover_local(
             cat.args(["-C", repo_path.as_str(), "cat-file", "blob", &object]);
             let body = read_limited_stdout(cat, MAX_WORKFLOW_BYTES)
                 .map_err(|_| {
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "git_error",
-                        "Failed to read the local repository workflow",
-                    )
+                    internal_err("git_error", "Failed to read the local repository workflow")
                 })?
                 .ok_or_else(|| {
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "git_error",
-                        "Failed to read the local repository workflow",
-                    )
+                    internal_err("git_error", "Failed to read the local repository workflow")
                 })?;
             let raw = std::str::from_utf8(&body).map_err(|_| {
-                api_err(
-                    StatusCode::BAD_REQUEST,
+                bad_request(
                     "invalid_workflow_encoding",
                     format!("{path} must be UTF-8 text"),
                 )
@@ -790,8 +749,7 @@ async fn discover_local(
         Ok((workflows, truncated))
     })
     .await
-    .map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    .map_err(log_internal_err(
         "git_error",
         "Failed to inspect the local repository",
     ))?
@@ -800,7 +758,7 @@ async fn discover_local(
 pub(crate) async fn load_project_source(
     pool: &sqlx::SqlitePool,
     project_id: &str,
-) -> Result<ProjectSource, (StatusCode, Json<ApiError>)> {
+) -> Result<ProjectSource, ApiFailure> {
     let row = sqlx::query(
         "SELECT p.repository_id, i.id AS integration_id, i.provider, i.host_url, i.auth_mode, \
                 inst.external_id AS installation_external_id, r.external_id AS repository_external_id, \
@@ -817,16 +775,13 @@ pub(crate) async fn load_project_source(
     .await
     .map_err(crate::util::map_store_error("Failed to load the project source"))?
     .ok_or_else(|| {
-        api_err(
-            StatusCode::NOT_FOUND,
-            "source_not_found",
+        not_found("source_not_found",
             "The project does not have an active linked repository",
         )
     })?;
     let provider_raw: String = row.get("provider");
     let provider = provider_raw.parse::<ScmProvider>().map_err(|_| {
-        api_err(
-            StatusCode::BAD_REQUEST,
+        bad_request(
             "unsupported_provider",
             "The linked repository provider does not support workflow discovery",
         )
@@ -859,7 +814,7 @@ pub(crate) async fn discover_at(
     source: &ProjectSource,
     reference: &str,
     explicit_path: Option<&str>,
-) -> Result<(Vec<RepositoryWorkflowPreview>, bool), (StatusCode, Json<ApiError>)> {
+) -> Result<(Vec<RepositoryWorkflowPreview>, bool), ApiFailure> {
     match source.provider {
         ScmProvider::Github => {
             discover_github(pool, encryption_key, source, reference, explicit_path).await
@@ -884,7 +839,7 @@ pub(crate) async fn resolve_source_branch(
     encryption_key: &[u8],
     source: &ProjectSource,
     branch: &str,
-) -> Result<String, (StatusCode, Json<ApiError>)> {
+) -> Result<String, ApiFailure> {
     let branch = validate_reference(branch)?;
     crate::integrations::resolve_branch_commit(pool, encryption_key, &source.repository_id, &branch)
         .await
@@ -910,7 +865,7 @@ async fn read_repository_file(
     source: &ProjectSource,
     path: &str,
     reference: &str,
-) -> Result<Option<String>, (StatusCode, Json<ApiError>)> {
+) -> Result<Option<String>, ApiFailure> {
     let body = match source.provider {
         ScmProvider::Github => {
             let client = source_client()?;
@@ -963,8 +918,7 @@ async fn read_repository_file(
                 read_limited_stdout(cat, MAX_WORKFLOW_BYTES)
             })
             .await
-            .map_err(log_api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
+            .map_err(log_internal_err(
                 "git_error",
                 "Failed to inspect the local repository",
             ))?
@@ -982,8 +936,7 @@ async fn read_repository_file(
         }
     };
     String::from_utf8(body).map(Some).map_err(|_| {
-        api_err(
-            StatusCode::BAD_GATEWAY,
+        bad_gateway(
             "invalid_workflow_encoding",
             format!("{path} must be UTF-8 text"),
         )
@@ -1011,7 +964,7 @@ pub(crate) async fn load_pipeline_file(
     project_id: &str,
     config_path: &str,
     reference: Option<&str>,
-) -> Result<Option<PipelineFile>, (StatusCode, Json<ApiError>)> {
+) -> Result<Option<PipelineFile>, ApiFailure> {
     let source = load_project_source(pool, project_id).await?;
     let Some(reference) = reference.or(source.default_reference.as_deref()) else {
         return Ok(None);
@@ -1041,7 +994,7 @@ pub(crate) async fn load_pipeline_file(
 pub(crate) async fn project_default_reference(
     pool: &sqlx::SqlitePool,
     project_id: &str,
-) -> Result<Option<String>, (StatusCode, Json<ApiError>)> {
+) -> Result<Option<String>, ApiFailure> {
     Ok(load_project_source(pool, project_id)
         .await?
         .default_reference)
@@ -1067,8 +1020,7 @@ pub async fn discover_repository_workflows(
     let reference = match query.reference.as_deref() {
         Some(reference) => reference,
         None => source.default_reference.as_deref().ok_or_else(|| {
-            api_err(
-                StatusCode::CONFLICT,
+            conflict(
                 "missing_default_branch",
                 "Set a project default branch before discovering repository workflows",
             )
@@ -1079,11 +1031,7 @@ pub async fn discover_repository_workflows(
     if let Some(path) = explicit_path
         && let Err(error) = validate_repository_config_path(path)
     {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_config_path",
-            format!("path {error}"),
-        ));
+        return Err(bad_request("invalid_config_path", format!("path {error}")));
     }
 
     let (workflows, truncated) = discover_at(
@@ -1159,7 +1107,7 @@ async fn repository_file_exists(
     source: &ProjectSource,
     path: &str,
     reference: &str,
-) -> Result<bool, (StatusCode, Json<ApiError>)> {
+) -> Result<bool, ApiFailure> {
     match read_repository_file(pool, encryption_key, source, path, reference).await {
         Ok(found) => Ok(found.is_some()),
         Err((StatusCode::PAYLOAD_TOO_LARGE, _)) => Ok(true),
@@ -1199,8 +1147,7 @@ pub async fn detect_project_app(
 
     let source = load_project_source(&pool, &project_id).await?;
     let reference = source.default_reference.clone().ok_or_else(|| {
-        api_err(
-            StatusCode::CONFLICT,
+        conflict(
             "missing_default_branch",
             "Set a project default branch before Oore reads the repository",
         )

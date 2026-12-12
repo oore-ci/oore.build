@@ -2,11 +2,11 @@
 //! it, the end of that step's log and the failed tests. Built for agents and
 //! the CLI, which would otherwise need four calls and the whole log.
 
+use crate::util::{bad_request, not_found};
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
 use oore_contract::{BuildDiagnosis, BuildDiagnosisStep, BuildDiagnosisTest, StepResult};
 use serde::Deserialize;
 use sqlx::{Row, SqlitePool};
@@ -14,7 +14,6 @@ use sqlx::{Row, SqlitePool};
 use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::logs::{load_step_log_rows, require_build_log_read};
-use crate::util::api_err;
 
 use crate::util::ApiResult;
 
@@ -100,8 +99,7 @@ pub async fn get_build_diagnosis(
 ) -> ApiResult<BuildDiagnosis> {
     let tail = match params.tail {
         Some(tail) if !(1..=MAX_TAIL).contains(&tail) => {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_input",
                 "tail must be between 1 and 200",
             ));
@@ -114,7 +112,7 @@ pub async fn get_build_diagnosis(
         .await
         .map_err(crate::util::map_store_error("Failed to diagnose the build"))?
         .map(Json)
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))
+        .ok_or_else(|| not_found("not_found", "Build not found"))
 }
 
 pub(crate) async fn load_diagnosis(

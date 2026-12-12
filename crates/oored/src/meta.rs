@@ -1,18 +1,19 @@
 //! What a tool needs to know about the instance it talks to: the API
 //! contract this daemon was built from, and which optional features it has.
 
+use crate::util::ApiResult;
+use crate::util::internal_err;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{FromRequestParts, Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::header;
 use axum::response::IntoResponse;
-use oore_contract::{ApiError, InstanceAuthMode, InstanceMeta, RemoteAuthMode, RuntimeMode};
+use oore_contract::{InstanceAuthMode, InstanceMeta, RemoteAuthMode, RuntimeMode};
 use tracing::error;
 
 use crate::AppState;
 use crate::extractors::AuthUser;
-use crate::util::api_err;
 
 /// The OpenAPI file generated from this source tree. `make check-openapi`
 /// keeps it equal to what `openapi-export` prints.
@@ -42,14 +43,10 @@ pub async fn get_openapi() -> impl IntoResponse {
 pub async fn get_meta(
     State(state): State<Arc<AppState>>,
     request: Request,
-) -> Result<Json<InstanceMeta>, (StatusCode, Json<ApiError>)> {
+) -> ApiResult<InstanceMeta> {
     let store_error = |e: anyhow::Error| {
         error!(error = %e, "failed to load instance meta");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to load instance details",
-        )
+        internal_err("store_error", "Failed to load instance details")
     };
     let setup_state = {
         let store = state.store.lock().await;

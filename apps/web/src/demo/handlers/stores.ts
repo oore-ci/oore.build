@@ -1,13 +1,10 @@
-import { HttpResponse } from 'msw'
 import * as z from 'zod'
-
 import type {
   AppStoreConnectionTestResponse,
   GooglePlayCredentialsTestResponse,
   ProjectStoreOverride,
   ProjectStoresResponse,
 } from '@oore/client/models'
-import { requireDemoProjectPermission } from '../authorization'
 import { PROJECT_IDS, ago } from '../seed'
 import {
   demoState,
@@ -16,32 +13,29 @@ import {
 } from '../state'
 import { demoApi } from './api'
 import {
-  demoDelay,
   demoError,
+  json,
   nowEpoch,
   pipelineProjectId,
-  requireProjectRead,
+  projectOnly,
+  projectRead,
+  safeParseBody,
 } from './helpers'
 import { demoSharedKeySummary } from './store-credentials'
 
 const PLAY_EMAIL = 'oore-publisher@oore-demo.iam.gserviceaccount.com'
-
-// The shop app is connected to both stores; the others are not yet.
-/** An app whose Play Console never invited the demo's service account. */
 const NOT_INVITED = 'build.oore.demo.payments'
 
-/** The Play secret the app's pipelines follow, when the app has one. */
-export function demoAppPlaySecret(pipelineId: string) {
-  const projectId = pipelineProjectId(pipelineId)
-  return projectId
-    ? demoState.playConnections.get(projectId)?.service_account_secret
+export const demoAppPlaySecret = (pipelineId: string) => {
+  const pid = pipelineProjectId(pipelineId)
+  return pid
+    ? demoState.playConnections.get(pid)?.service_account_secret
     : undefined
 }
 
-/** Whether the pipeline's app has an App Store Connect key. */
-export function demoAppHasAppStoreKey(pipelineId: string) {
-  const projectId = pipelineProjectId(pipelineId)
-  return !!projectId && demoState.appStoreConnections.has(projectId)
+export const demoAppHasAppStoreKey = (pipelineId: string) => {
+  const pid = pipelineProjectId(pipelineId)
+  return !!pid && demoState.appStoreConnections.has(pid)
 }
 
 function storesResponse(projectId: string): ProjectStoresResponse {
@@ -51,13 +45,7 @@ function storesResponse(projectId: string): ProjectStoresResponse {
   return {
     project_id: projectId,
     google_play: play
-      ? {
-          service_account_secret: play.service_account_secret,
-          service_account_secret_present: true,
-          package_name: play.package_name,
-          last_check: play.last_check,
-          updated_at: play.updated_at,
-        }
+      ? { ...play, service_account_secret_present: true }
       : null,
     app_store:
       appStore && key
@@ -81,38 +69,30 @@ const playSchema = z.object({
     .string()
     .trim()
     .nullish()
-    .refine((value) => !value || PACKAGE.test(value)),
+    .refine((v) => !v || PACKAGE.test(v)),
 })
-
 const appStoreSchema = z.object({
   app_store_connect_key_id: z.string().trim().min(1),
   bundle_id: z
     .string()
     .trim()
     .nullish()
-    .refine((value) => !value || BUNDLE.test(value)),
+    .refine((v) => !v || BUNDLE.test(v)),
 })
 
-function samePlay(
-  saved: DemoPlayConnection | undefined,
-  input: z.infer<typeof playSchema>,
-): boolean {
-  return (
-    !!saved &&
-    saved.service_account_secret === input.service_account_secret &&
-    (saved.package_name ?? null) === (input.package_name || null)
-  )
-}
+const samePlay = (
+  s: DemoPlayConnection | undefined,
+  i: z.infer<typeof playSchema>,
+) =>
+  !!s &&
+  s.service_account_secret === i.service_account_secret &&
+  (s.package_name ?? null) === (i.package_name || null)
 
-function sameAppStore(
-  saved: DemoAppStoreConnection | undefined,
+const sameAppStore = (
+  s: DemoAppStoreConnection | undefined,
   keyId: string,
   bundleId: string | null,
-): boolean {
-  return (
-    !!saved && saved.key_id === keyId && (saved.bundle_id ?? null) === bundleId
-  )
-}
+) => !!s && s.key_id === keyId && (s.bundle_id ?? null) === bundleId
 
 function playTest(
   body: z.infer<typeof playSchema>,
@@ -156,165 +136,122 @@ function playTest(
 }
 
 export const storeHandlers = [
-  demoApi.getProjectStores(async ({ params, request }) => {
-    await demoDelay(120)
-    const projectId = String(params.project_id)
-    const forbidden = requireProjectRead(request, projectId)
-    if (forbidden) return forbidden
-    return HttpResponse.json(storesResponse(projectId))
-  }),
+  demoApi.getProjectStores(
+    projectRead(120, (_, id) => json(storesResponse(id))),
+  ),
 
-  demoApi.updateProjectGooglePlayConnection(async ({ params, request }) => {
-    await demoDelay(200)
-    const projectId = String(params.project_id)
-    const forbidden = requireDemoProjectPermission(
-      request,
-      projectId,
-      'pipelines:write',
-    )
-    if (forbidden) return forbidden
-    const parsed = playSchema.safeParse(await request.json())
-    if (!parsed.success) {
-      return demoError(
-        'Check the secret name and package name',
+  demoApi.updateProjectGooglePlayConnection(
+    projectOnly('pipelines:write', 200, async ({ request }, id) => {
+      const parsed = await safeParseBody(
+        request,
+        playSchema,
         'invalid_input',
-      )
-    }
-    const previous = demoState.playConnections.get(projectId)
-    demoState.playConnections.set(projectId, {
-      service_account_secret: parsed.data.service_account_secret,
-      package_name: parsed.data.package_name || null,
-      last_check: samePlay(previous, parsed.data)
-        ? previous?.last_check
-        : undefined,
-      updated_at: ago(0),
-    })
-    return HttpResponse.json(storesResponse(projectId))
-  }),
-
-  demoApi.deleteProjectGooglePlayConnection(async ({ params, request }) => {
-    await demoDelay(200)
-    const projectId = String(params.project_id)
-    const forbidden = requireDemoProjectPermission(
-      request,
-      projectId,
-      'pipelines:write',
-    )
-    if (forbidden) return forbidden
-    if (projectId === PROJECT_IDS.flutterShop) {
-      return demoError(
-        'Android Release uploads to Google Play with this connection. Turn its uploads off first.',
-        'store_connection_in_use',
-        409,
-      )
-    }
-    demoState.playConnections.delete(projectId)
-    return HttpResponse.json(storesResponse(projectId))
-  }),
-
-  demoApi.testProjectGooglePlayConnection(async ({ params, request }) => {
-    await demoDelay(700)
-    const projectId = String(params.project_id)
-    const forbidden = requireDemoProjectPermission(
-      request,
-      projectId,
-      'pipelines:write',
-    )
-    if (forbidden) return forbidden
-    const parsed = playSchema.safeParse(await request.json())
-    if (!parsed.success) {
-      return demoError(
         'Check the secret name and package name',
+      )
+      if ('error' in parsed) return parsed.error
+      const prev = demoState.playConnections.get(id)
+      demoState.playConnections.set(id, {
+        service_account_secret: parsed.data.service_account_secret,
+        package_name: parsed.data.package_name || null,
+        last_check: samePlay(prev, parsed.data) ? prev?.last_check : undefined,
+        updated_at: ago(0),
+      })
+      return json(storesResponse(id))
+    }),
+  ),
+
+  demoApi.deleteProjectGooglePlayConnection(
+    projectOnly('pipelines:write', 200, (_, id) => {
+      if (id === PROJECT_IDS.flutterShop) {
+        return demoError(
+          'Android Release uploads to Google Play with this connection. Turn its uploads off first.',
+          'store_connection_in_use',
+          409,
+        )
+      }
+      demoState.playConnections.delete(id)
+      return json(storesResponse(id))
+    }),
+  ),
+
+  demoApi.testProjectGooglePlayConnection(
+    projectOnly('pipelines:write', 700, async ({ request }, id) => {
+      const parsed = await safeParseBody(
+        request,
+        playSchema,
         'invalid_input',
+        'Check the secret name and package name',
       )
-    }
-    const result = playTest(parsed.data)
-    const saved = demoState.playConnections.get(projectId)
-    if (samePlay(saved, parsed.data) && saved) saved.last_check = result
-    return HttpResponse.json(result)
-  }),
+      if ('error' in parsed) return parsed.error
+      const result = playTest(parsed.data)
+      const saved = demoState.playConnections.get(id)
+      if (samePlay(saved, parsed.data) && saved) saved.last_check = result
+      return json(result)
+    }),
+  ),
 
-  demoApi.updateProjectAppStoreConnection(async ({ params, request }) => {
-    await demoDelay(200)
-    const projectId = String(params.project_id)
-    const forbidden = requireDemoProjectPermission(
-      request,
-      projectId,
-      'pipelines:write',
-    )
-    if (forbidden) return forbidden
-    const parsed = appStoreSchema.safeParse(await request.json())
-    if (!parsed.success) {
-      return demoError('Check the key and bundle ID', 'invalid_input')
-    }
-    if (!demoSharedKeySummary(parsed.data.app_store_connect_key_id)) {
-      return demoError(
-        'The selected App Store Connect key no longer exists',
-        'invalid_api_key',
+  demoApi.updateProjectAppStoreConnection(
+    projectOnly('pipelines:write', 200, async ({ request }, id) => {
+      const parsed = await safeParseBody(
+        request,
+        appStoreSchema,
+        'invalid_input',
+        'Check the key and bundle ID',
       )
-    }
-    const bundle = parsed.data.bundle_id || null
-    const previous = demoState.appStoreConnections.get(projectId)
-    demoState.appStoreConnections.set(projectId, {
-      key_id: parsed.data.app_store_connect_key_id,
-      bundle_id: bundle,
-      last_check: sameAppStore(
-        previous,
-        parsed.data.app_store_connect_key_id,
-        bundle,
+      if ('error' in parsed) return parsed.error
+      const keyId = parsed.data.app_store_connect_key_id
+      if (!demoSharedKeySummary(keyId)) {
+        return demoError(
+          'The selected App Store Connect key no longer exists',
+          'invalid_api_key',
+        )
+      }
+      const bundle = parsed.data.bundle_id || null
+      const prev = demoState.appStoreConnections.get(id)
+      demoState.appStoreConnections.set(id, {
+        key_id: keyId,
+        bundle_id: bundle,
+        last_check: sameAppStore(prev, keyId, bundle)
+          ? prev?.last_check
+          : undefined,
+        updated_at: ago(0),
+      })
+      return json(storesResponse(id))
+    }),
+  ),
+
+  demoApi.deleteProjectAppStoreConnection(
+    projectOnly('pipelines:write', 200, (_, id) => {
+      demoState.appStoreConnections.delete(id)
+      return json(storesResponse(id))
+    }),
+  ),
+
+  demoApi.testProjectAppStoreConnection(
+    projectOnly('pipelines:write', 700, async ({ request }, id) => {
+      const parsed = await safeParseBody(
+        request,
+        appStoreSchema,
+        'invalid_input',
+        'Check the key and bundle ID',
       )
-        ? previous?.last_check
-        : undefined,
-      updated_at: ago(0),
-    })
-    return HttpResponse.json(storesResponse(projectId))
-  }),
-
-  demoApi.deleteProjectAppStoreConnection(async ({ params, request }) => {
-    await demoDelay(200)
-    const projectId = String(params.project_id)
-    const forbidden = requireDemoProjectPermission(
-      request,
-      projectId,
-      'pipelines:write',
-    )
-    if (forbidden) return forbidden
-    demoState.appStoreConnections.delete(projectId)
-    return HttpResponse.json(storesResponse(projectId))
-  }),
-
-  demoApi.testProjectAppStoreConnection(async ({ params, request }) => {
-    await demoDelay(700)
-    const projectId = String(params.project_id)
-    const forbidden = requireDemoProjectPermission(
-      request,
-      projectId,
-      'pipelines:write',
-    )
-    if (forbidden) return forbidden
-    const parsed = appStoreSchema.safeParse(await request.json())
-    if (!parsed.success) {
-      return demoError('Check the key and bundle ID', 'invalid_input')
-    }
-    const key = demoSharedKeySummary(parsed.data.app_store_connect_key_id)
-    const bundle = parsed.data.bundle_id || null
-    const result: AppStoreConnectionTestResponse = {
-      ok: !!key && !!bundle,
-      message: !key
-        ? 'The selected App Store Connect key no longer exists.'
-        : bundle
-          ? `Key ${key.key_id} can reach ${bundle} in App Store Connect.`
-          : 'Oore does not know which app to check yet. Set the bundle ID, then test again.',
-      bundle_id: bundle,
-      checked_at: nowEpoch(),
-    }
-    const saved = demoState.appStoreConnections.get(projectId)
-    if (
-      sameAppStore(saved, parsed.data.app_store_connect_key_id, bundle) &&
-      saved
-    ) {
-      saved.last_check = result
-    }
-    return HttpResponse.json(result)
-  }),
+      if ('error' in parsed) return parsed.error
+      const keyId = parsed.data.app_store_connect_key_id
+      const key = demoSharedKeySummary(keyId)
+      const bundle = parsed.data.bundle_id || null
+      const result: AppStoreConnectionTestResponse = {
+        ok: !!key && !!bundle,
+        message: !key
+          ? 'The selected App Store Connect key no longer exists.'
+          : bundle
+            ? `Key ${key.key_id} can reach ${bundle} in App Store Connect.`
+            : 'Oore does not know which app to check yet. Set the bundle ID, then test again.',
+        bundle_id: bundle,
+        checked_at: nowEpoch(),
+      }
+      const saved = demoState.appStoreConnections.get(id)
+      if (sameAppStore(saved, keyId, bundle) && saved) saved.last_check = result
+      return json(result)
+    }),
+  ),
 ]

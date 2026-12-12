@@ -1,13 +1,13 @@
-use axum::Json;
-use axum::http::StatusCode;
-use oore_contract::{ApiError, ProjectRole};
+use crate::util::ApiFailure;
+use crate::util::{forbidden, internal_err, not_found};
+use oore_contract::ProjectRole;
 use sqlx::Row;
 
 use crate::session::{
     Ability, AbilityCheck, AuthSource, GateCheck, current_ability_check, current_allows_project,
     last_project, note_project, record_gated,
 };
-use crate::util::{api_err, map_store_error};
+use crate::util::map_store_error;
 
 // ── Effective project role ──────────────────────────────────────
 
@@ -125,7 +125,7 @@ pub async fn resolve_effective_project_role(
     instance_role: &str,
     project_id: &str,
     auth_source: &AuthSource,
-) -> Result<EffectiveProjectRole, (StatusCode, Json<ApiError>)> {
+) -> Result<EffectiveProjectRole, ApiFailure> {
     // An API token limited to chosen apps sees nothing of the others.
     if !current_allows_project(project_id) {
         return Ok(EffectiveProjectRole::None);
@@ -145,13 +145,9 @@ pub async fn resolve_effective_project_role(
 
     if let Some(row) = row {
         let role_str: String = row.get("role");
-        let role: ProjectRole = role_str.parse().map_err(|_| {
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "data_error",
-                "Invalid project role in database",
-            )
-        })?;
+        let role: ProjectRole = role_str
+            .parse()
+            .map_err(|_| internal_err("data_error", "Invalid project role in database"))?;
 
         let effective = effective_member_role(role, instance_role, auth_source);
 
@@ -255,19 +251,14 @@ fn role_has_permission(role: &ProjectRole, perm: ProjectPermission) -> bool {
 pub fn require_project_permission(
     effective_role: &EffectiveProjectRole,
     permission: ProjectPermission,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+) -> Result<(), ApiFailure> {
     if *effective_role == EffectiveProjectRole::None {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Project not found",
-        ));
+        return Err(not_found("not_found", "Project not found"));
     }
     if check_project_permission(effective_role, permission) {
         Ok(())
     } else {
-        Err(api_err(
-            StatusCode::FORBIDDEN,
+        Err(forbidden(
             "permission_denied",
             "You do not have permission to perform this action on this project",
         ))
@@ -302,13 +293,13 @@ pub async fn require_pipeline_project_permission(
     auth_source: &AuthSource,
     pipeline_id: &str,
     permission: ProjectPermission,
-) -> Result<String, (StatusCode, Json<ApiError>)> {
+) -> Result<String, ApiFailure> {
     let project_id: String = sqlx::query_scalar("SELECT project_id FROM pipelines WHERE id = ?1")
         .bind(pipeline_id)
         .fetch_optional(pool)
         .await
         .map_err(map_store_error("Failed to check pipeline access"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Pipeline not found"))?;
+        .ok_or_else(|| not_found("not_found", "Pipeline not found"))?;
 
     let effective =
         resolve_effective_project_role(pool, user_id, instance_role, &project_id, auth_source)

@@ -1,17 +1,17 @@
+use crate::util::ApiFailure;
+use crate::util::log_internal_err;
+use crate::util::{forbidden, unauthorized};
 use std::sync::Arc;
 
-use axum::Json;
 use axum::extract::{FromRequestParts, Request, State};
-use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use oore_contract::ApiError;
 
 use crate::AppState;
 use crate::session::SessionInfo;
 use crate::token::hash_token;
-use crate::util::{api_err, extract_bearer, log_api_err};
+use crate::util::extract_bearer;
 
 /// Axum extractor that validates the bearer token and returns session info.
 ///
@@ -29,11 +29,10 @@ impl AuthUser {
     ///
     /// These checks guard instance administration, so an API token also
     /// needs the `manage` ability.
-    pub fn require_role(&self, allowed: &[&str]) -> Result<(), (StatusCode, Json<ApiError>)> {
+    pub fn require_role(&self, allowed: &[&str]) -> Result<(), ApiFailure> {
         use crate::session::{Ability, AbilityCheck, GateCheck, ability_check, record_gated};
         let refused = || {
-            Err(api_err(
-                StatusCode::FORBIDDEN,
+            Err(forbidden(
                 "insufficient_role",
                 "You do not have permission to perform this action",
             ))
@@ -61,12 +60,12 @@ impl AuthUser {
     }
 
     /// Require the user to be the owner.
-    pub fn require_owner(&self) -> Result<(), (StatusCode, Json<ApiError>)> {
+    pub fn require_owner(&self) -> Result<(), ApiFailure> {
         self.require_role(&["owner"])
     }
 
     /// Require the user to be owner or admin.
-    pub fn require_admin_or_above(&self) -> Result<(), (StatusCode, Json<ApiError>)> {
+    pub fn require_admin_or_above(&self) -> Result<(), ApiFailure> {
         self.require_role(&["owner", "admin"])
     }
 }
@@ -80,13 +79,12 @@ struct ResolvedAuth(SessionInfo);
 pub async fn authenticate_bearer(
     state: &AppState,
     token: &str,
-) -> Result<Option<SessionInfo>, (StatusCode, Json<ApiError>)> {
+) -> Result<Option<SessionInfo>, ApiFailure> {
     let session_result = state
         .sessions
         .validate_session(token)
         .await
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        .map_err(log_internal_err(
             "session_error",
             "Session validation failed",
         ))?;
@@ -97,11 +95,7 @@ pub async fn authenticate_bearer(
     let pool = state.db.clone();
     let api_token_result = crate::api_tokens::validate_api_token(&pool, token)
         .await
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "token_error",
-            "Token validation failed",
-        ))?;
+        .map_err(log_internal_err("token_error", "Token validation failed"))?;
     if api_token_result.is_some() {
         // Fire-and-forget last_used update
         let hash = hash_token(token);
@@ -142,8 +136,7 @@ pub async fn scope_request_auth(
                 .get::<crate::mcp::McpInternalCall>()
                 .is_none()
         {
-            return api_err(
-                StatusCode::FORBIDDEN,
+            return forbidden(
                 "token_mcp_only",
                 "This token was issued to an MCP client and works only on /mcp",
             )
@@ -163,7 +156,7 @@ pub async fn scope_request_auth(
 }
 
 impl FromRequestParts<Arc<AppState>> for AuthUser {
-    type Rejection = (StatusCode, Json<ApiError>);
+    type Rejection = ApiFailure;
 
     fn from_request_parts(
         parts: &mut Parts,
@@ -178,31 +171,21 @@ impl FromRequestParts<Arc<AppState>> for AuthUser {
                 return Ok(AuthUser(session));
             }
 
-            let token = extract_bearer(&headers).ok_or_else(|| {
-                api_err(
-                    StatusCode::UNAUTHORIZED,
-                    "missing_auth",
-                    "Authorization header required",
-                )
-            })?;
+            let token = extract_bearer(&headers)
+                .ok_or_else(|| unauthorized("missing_auth", "Authorization header required"))?;
 
             match authenticate_bearer(&state, token).await? {
                 // A token's limits are enforced through the request scope
                 // that `scope_request_auth` sets. Refuse a token on a route
                 // outside that layer rather than let it act unlimited.
                 Some(info) if info.token.is_some() && !crate::session::in_request_scope() => {
-                    Err(api_err(
-                        StatusCode::FORBIDDEN,
+                    Err(forbidden(
                         "api_token_not_supported",
                         "API tokens cannot be used on this route",
                     ))
                 }
                 Some(info) => Ok(AuthUser(info)),
-                None => Err(api_err(
-                    StatusCode::UNAUTHORIZED,
-                    "invalid_session",
-                    "Invalid or expired token",
-                )),
+                None => Err(unauthorized("invalid_session", "Invalid or expired token")),
             }
         }
     }

@@ -1,8 +1,8 @@
+use crate::util::{bad_request, not_found};
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
 use oore_contract::{ListOperatorIncidentsResponse, OperatorIncident};
 use serde::Deserialize;
 use sqlx::{Row, SqlitePool};
@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
-use crate::util::{api_err, map_store_error, now_unix};
+use crate::util::{map_store_error, now_unix};
 
 use crate::util::ApiResult;
 
@@ -146,8 +146,7 @@ pub async fn list_incidents(
     check_permission(&state.enforcer, &auth.0.role, "integrations", "write").await?;
     let status = query.status.as_deref().unwrap_or("open");
     if !matches!(status, "open" | "resolved" | "all") {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_status",
             "status must be open, resolved, or all",
         ));
@@ -196,6 +195,6 @@ pub async fn mark_incident_read(
     .fetch_optional(&state.db)
     .await
     .map_err(map_store_error("Failed to load notification"))?
-    .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Notification not found"))?;
+    .ok_or_else(|| not_found("not_found", "Notification not found"))?;
     Ok(Json(row_to_incident(&row)))
 }

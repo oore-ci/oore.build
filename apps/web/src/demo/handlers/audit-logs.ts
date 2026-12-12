@@ -1,126 +1,103 @@
-import { demoApi } from './api'
-import { HttpResponse } from 'msw'
 import type {
   AuditLogCategory,
   AuditLogEntry,
   Build,
 } from '@oore/client/models'
+import { demoApi } from './api'
 import { demoState } from '../state'
 import { auditDetailTexts } from '../rules'
-import { demoDelay, nowEpoch, paginate } from './helpers'
+import { demoDelay, json, matchesQuery, nowEpoch, paginate } from './helpers'
 
 const DAY = 86_400
-
-const ACCESS_RESOURCE_TYPES = new Set([
-  'auth',
-  'user',
-  'api_token',
-  'local_recovery_capability',
-  'local_operator_request',
-])
+const ACCESS_TYPES = new Set(
+  'auth user api_token local_recovery_capability local_operator_request'.split(
+    ' ',
+  ),
+)
 const SYSTEM_ACTIONS = new Set([
   'retention_cleanup_completed',
   'artifact_expiry_cleanup_completed',
 ])
-const BUILD_RESOURCE_TYPES = new Set([
-  'build',
-  'release',
-  'artifact',
-  'artifact_download_token',
-  'environment_promotion',
-])
-const BUILD_ACTIONS = new Set([
-  'release_freeze_set',
-  'release_freeze_lifted',
-  'release_notes_updated',
-  'latest_install_link_created',
-  'latest_install_link_deleted',
-  'ios_device_self_registered',
-  'pipeline_ios_device_registered',
-])
+const BUILD_TYPES = new Set(
+  'build release artifact artifact_download_token environment_promotion'.split(
+    ' ',
+  ),
+)
+const BUILD_ACTIONS = new Set(
+  'release_freeze_set release_freeze_lifted release_notes_updated latest_install_link_created latest_install_link_deleted ios_device_self_registered pipeline_ios_device_registered'.split(
+    ' ',
+  ),
+)
 
 // The same rule as the daemon's `audit_category`.
-function category(entry: AuditLogEntry): AuditLogCategory {
+function category(e: AuditLogEntry): AuditLogCategory {
   if (
-    ACCESS_RESOURCE_TYPES.has(entry.resource_type) ||
-    entry.action.startsWith('project_member_')
-  ) {
+    ACCESS_TYPES.has(e.resource_type) ||
+    e.action.startsWith('project_member_')
+  )
     return 'access'
-  }
-  if (SYSTEM_ACTIONS.has(entry.action)) return 'system'
-  if (
-    BUILD_RESOURCE_TYPES.has(entry.resource_type) ||
-    BUILD_ACTIONS.has(entry.action)
-  ) {
+  if (SYSTEM_ACTIONS.has(e.action)) return 'system'
+  if (BUILD_TYPES.has(e.resource_type) || BUILD_ACTIONS.has(e.action))
     return 'builds'
-  }
   return 'settings'
-}
-
-function referencedIds(entry: AuditLogEntry) {
-  const ids = entry.resource_id ? [entry.resource_id] : []
-  for (const text of auditDetailTexts(entry.details)) {
-    if (!ids.includes(text)) ids.push(text)
-  }
-  return ids
 }
 
 /** Names the records entries refer to, indexed once per request. */
 function createNameResolver() {
-  const buildsById = new Map(demoState.builds.map((b) => [b.id, b]))
-  const pipelinesById = new Map(demoState.pipelines.map((p) => [p.id, p]))
-  const projectsById = new Map(demoState.projects.map((p) => [p.id, p]))
-  const usersById = new Map(demoState.users.map((u) => [u.id, u]))
-  const artifactBuildById = new Map<string, Build>()
-  const known = new Map<string, string>([
-    ...demoState.users.map(
-      (user) => [user.id, user.display_name || user.email] as const,
-    ),
-    ...demoState.projects.map((item) => [item.id, item.name] as const),
-    ...demoState.pipelines.map((item) => [item.id, item.name] as const),
-    ...demoState.runners.map((item) => [item.id, item.name] as const),
-    ...demoState.integrations.map(
-      (item) => [item.id, item.display_name ?? item.provider] as const,
-    ),
-    ...demoState.notificationChannels.map(
-      (item) => [item.id, item.name] as const,
-    ),
-    ...demoState.apiTokens.map((item) => [item.id, item.name] as const),
-    ['grp-demo-qa', 'QA team'],
-    ...[...demoState.testerGroups.values()].map(
-      (group) => [group.id, group.name] as const,
-    ),
-  ])
+  const byId = <T extends { id: string }>(items: Array<T>) =>
+    new Map(items.map((item) => [item.id, item]))
+  const buildsById = byId(demoState.builds)
+  const pipelinesById = byId(demoState.pipelines)
+  const projectsById = byId(demoState.projects)
+  const usersById = byId(demoState.users)
+  const artifactBuild = new Map<string, Build>()
+  const known = new Map<string, string>([['grp-demo-qa', 'QA team']])
+  for (const u of demoState.users) known.set(u.id, u.display_name || u.email)
+  for (const x of [
+    ...demoState.projects,
+    ...demoState.pipelines,
+    ...demoState.runners,
+    ...demoState.notificationChannels,
+    ...demoState.apiTokens,
+    ...demoState.testerGroups.values(),
+  ]) {
+    known.set(x.id, x.name)
+  }
+  for (const i of demoState.integrations)
+    known.set(i.id, i.display_name ?? i.provider)
   for (const [buildId, list] of Object.entries(demoState.artifacts)) {
     const parent = buildsById.get(buildId)
-    for (const artifact of list ?? []) {
-      known.set(artifact.id, artifact.name)
-      if (parent) artifactBuildById.set(artifact.id, parent)
+    for (const a of list ?? []) {
+      known.set(a.id, a.name)
+      if (parent) artifactBuild.set(a.id, parent)
     }
   }
 
   return (entry: AuditLogEntry): AuditLogEntry => {
-    const ids = referencedIds(entry)
-    let build: Build | undefined
-    for (const id of ids) {
-      build = buildsById.get(id) ?? artifactBuildById.get(id)
-      if (build) break
-    }
+    const ids = [
+      ...new Set([
+        ...(entry.resource_id ? [entry.resource_id] : []),
+        ...auditDetailTexts(entry.details),
+      ]),
+    ]
+    const build = ids
+      .map((id) => buildsById.get(id) ?? artifactBuild.get(id))
+      .find(Boolean)
     const pipeline = build
       ? pipelinesById.get(build.pipeline_id)
       : ids.map((id) => pipelinesById.get(id)).find(Boolean)
-    const projectId =
+    const project = projectsById.get(
       build?.project_id ??
-      pipeline?.project_id ??
-      ids.find((id) => projectsById.has(id))
-    const project = projectId ? projectsById.get(projectId) : undefined
+        pipeline?.project_id ??
+        ids.find((id) => projectsById.has(id)) ??
+        '',
+    )
     const actor = entry.actor_id ? usersById.get(entry.actor_id) : undefined
     const names: Record<string, string> = {}
     for (const id of ids) {
       const label = known.get(id)
       if (label !== undefined) names[id] = label
     }
-
     return {
       ...entry,
       actor_name: actor?.display_name ?? null,
@@ -137,89 +114,72 @@ function createNameResolver() {
   }
 }
 
-function matchesSearch(entry: AuditLogEntry, query: string) {
-  const needle = query.toLowerCase()
-  return [
-    entry.action,
-    entry.action.replaceAll('_', ' '),
-    entry.actor_email,
-    entry.actor_name,
-    entry.details,
-    entry.resource_id,
-    entry.project_name,
-    entry.pipeline_name,
-  ].some((value) => value?.toLowerCase().includes(needle))
-}
-
 export const auditLogHandlers = [
   demoApi.listAuditLogs(async ({ request }) => {
     await demoDelay(200)
-    const params = new URL(request.url).searchParams
-    const actorId = params.get('actor_id')
-    const tokenId = params.get('token_id')
-    const query = params.get('q')?.trim()
-    const kind = params.get('category')
-    const fromTs = Number(params.get('from_ts')) || undefined
-    const toTs = Number(params.get('to_ts')) || undefined
-    const resolveNames = createNameResolver()
-
+    const p = new URL(request.url).searchParams
+    const actorId = p.get('actor_id')
+    const tokenId = p.get('token_id')
+    const q = p.get('q')?.trim()
+    const kind = p.get('category')
+    const fromTs = Number(p.get('from_ts')) || undefined
+    const toTs = Number(p.get('to_ts')) || undefined
     const filtered = demoState.auditLogs
-      .map(resolveNames)
+      .map(createNameResolver())
       .filter(
-        (entry) =>
+        (e) =>
           (!actorId ||
-            (actorId === 'system'
-              ? !entry.actor_id
-              : entry.actor_id === actorId)) &&
-          (!tokenId || entry.token_id === tokenId) &&
-          (!kind || entry.category === kind) &&
-          (!query || matchesSearch(entry, query)) &&
-          (!fromTs || entry.created_at >= fromTs) &&
-          (!toTs || entry.created_at <= toTs),
+            (actorId === 'system' ? !e.actor_id : e.actor_id === actorId)) &&
+          (!tokenId || e.token_id === tokenId) &&
+          (!kind || e.category === kind) &&
+          (!q ||
+            matchesQuery(q, [
+              e.action,
+              e.action.replaceAll('_', ' '),
+              e.actor_email,
+              e.actor_name,
+              e.details,
+              e.resource_id,
+              e.project_name,
+              e.pipeline_name,
+            ])) &&
+          (!fromTs || e.created_at >= fromTs) &&
+          (!toTs || e.created_at <= toTs),
       )
-      .sort(
-        (left, right) =>
-          right.created_at - left.created_at || right.id - left.id,
-      )
-
-    const page = paginate(filtered, params)
-    return HttpResponse.json({
-      entries: page.items,
-      total: page.total,
-    })
+      .sort((a, b) => b.created_at - a.created_at || b.id - a.id)
+    const page = paginate(filtered, p)
+    return json({ entries: page.items, total: page.total })
   }),
 
   demoApi.getAuditLogActivity(async ({ request }) => {
     await demoDelay(150)
-    const params = new URL(request.url).searchParams
-    const span = Math.min(Number(params.get('days')) || 14, 90)
-    const offset = (Number(params.get('utc_offset_minutes')) || 0) * 60
-    const dayOf = (epochSecs: number) => Math.floor((epochSecs + offset) / DAY)
+    const p = new URL(request.url).searchParams
+    const span = Math.min(Number(p.get('days')) || 14, 90)
+    const offset = (Number(p.get('utc_offset_minutes')) || 0) * 60
+    const dayOf = (s: number) => Math.floor((s + offset) / DAY)
     const firstDay = dayOf(nowEpoch()) - (span - 1)
-    const dayCounts = new Map<number, number>()
-    const actorIds = new Set<string>()
+    const counts = new Map<number, number>()
+    const actors = new Set<string>()
     let total = 0
     let problems = 0
-
-    for (const entry of demoState.auditLogs) {
-      const day = dayOf(entry.created_at)
+    for (const e of demoState.auditLogs) {
+      const day = dayOf(e.created_at)
       if (day < firstDay) continue
       total += 1
-      dayCounts.set(day, (dayCounts.get(day) ?? 0) + 1)
-      if (entry.actor_id) actorIds.add(entry.actor_id)
-      if (/blocked|failed|not_allowed/.test(entry.action)) problems += 1
+      counts.set(day, (counts.get(day) ?? 0) + 1)
+      if (e.actor_id) actors.add(e.actor_id)
+      if (/blocked|failed|not_allowed/.test(e.action)) problems += 1
     }
-
-    return HttpResponse.json({
-      days: Array.from({ length: span }, (_, index) => {
-        const day = firstDay + index
+    return json({
+      days: Array.from({ length: span }, (_, i) => {
+        const day = firstDay + i
         return {
           date: new Date(day * DAY * 1000).toISOString().slice(0, 10),
-          count: dayCounts.get(day) ?? 0,
+          count: counts.get(day) ?? 0,
         }
       }),
       total,
-      actors: actorIds.size,
+      actors: actors.size,
       problems,
     })
   }),
