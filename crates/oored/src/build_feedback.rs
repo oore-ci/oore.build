@@ -4,6 +4,10 @@
 //! note lands on the build's timeline and goes to the project's notification
 //! channels as a `qa_feedback` event.
 
+use crate::util::ApiFailure;
+use crate::util::ApiResult;
+use crate::util::log_internal_err;
+use crate::util::{bad_request, conflict, internal_err, not_found};
 use std::sync::Arc;
 
 use axum::Json;
@@ -13,7 +17,7 @@ use axum::http::{StatusCode, header};
 use axum::response::Response;
 use base64::Engine as _;
 use oore_contract::{
-    ApiError, BUILD_FEEDBACK_MAX_FIELD_CHARS, BUILD_FEEDBACK_MAX_MESSAGE_CHARS,
+    BUILD_FEEDBACK_MAX_FIELD_CHARS, BUILD_FEEDBACK_MAX_MESSAGE_CHARS,
     BUILD_FEEDBACK_MAX_SCREENSHOT_BYTES, BuildFeedback, CreateBuildFeedbackRequest,
     ListBuildFeedbackResponse,
 };
@@ -26,9 +30,7 @@ use crate::extractors::AuthUser;
 use crate::project_rbac::{
     ProjectPermission, require_project_permission, resolve_effective_project_role,
 };
-use crate::util::{api_err, log_api_err, now_unix};
-
-type ApiFailure = (StatusCode, Json<ApiError>);
+use crate::util::{api_err, now_unix};
 
 /// Request body limit for the create route: a base64 screenshot plus text.
 pub const MAX_FEEDBACK_REQUEST_BYTES: usize =
@@ -40,7 +42,7 @@ const RATE_WINDOW_SECS: i64 = 10 * 60;
 use crate::util::store_error;
 
 fn invalid(message: impl Into<String>) -> ApiFailure {
-    api_err(StatusCode::BAD_REQUEST, "invalid_input", message)
+    bad_request("invalid_input", message)
 }
 
 /// Trim, drop control characters and enforce a character limit. Line breaks
@@ -129,7 +131,7 @@ async fn authorize_build(
         .fetch_optional(pool)
         .await
         .map_err(|e| store_error("Failed to fetch build", e))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
+        .ok_or_else(|| not_found("not_found", "Build not found"))?;
     let effective = resolve_effective_project_role(
         pool,
         &auth.0.user_id,
@@ -140,7 +142,7 @@ async fn authorize_build(
     .await?;
     require_project_permission(&effective, permission).map_err(|(status, body)| {
         if status == StatusCode::NOT_FOUND {
-            api_err(StatusCode::NOT_FOUND, "not_found", "Build not found")
+            not_found("not_found", "Build not found")
         } else {
             (status, body)
         }
@@ -355,8 +357,7 @@ pub async fn create_build_feedback(
             let key = format!("feedback/{project_id}/{build_id}/{feedback_id}.{extension}");
             let storage = state.storage.read().await.clone();
             if matches!(storage, crate::storage::StorageBackend::Disabled) {
-                return Err(api_err(
-                    StatusCode::CONFLICT,
+                return Err(conflict(
                     "storage_unavailable",
                     "Screenshots need artifact storage. Send the note without one, or ask an admin to set up storage.",
                 ));
@@ -366,11 +367,7 @@ pub async fn create_build_feedback(
                 .await
                 .map_err(|e| {
                     error!(error = %e, %build_id, "failed to store feedback screenshot");
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "storage_error",
-                        "Failed to store the screenshot",
-                    )
+                    internal_err("storage_error", "Failed to store the screenshot")
                 })?;
             (Some(key), Some(content_type))
         }
@@ -410,13 +407,7 @@ pub async fn create_build_feedback(
     let feedback = load_feedback(pool, &feedback_id)
         .await
         .map_err(|e| store_error("Failed to load feedback", e))?
-        .ok_or_else(|| {
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load feedback",
-            )
-        })?;
+        .ok_or_else(|| internal_err("store_error", "Failed to load feedback"))?;
 
     if let Err(e) = crate::notification_dispatch::dispatch_build_feedback(
         pool,
@@ -436,7 +427,7 @@ pub async fn list_build_feedback(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path(build_id): Path<String>,
-) -> Result<Json<ListBuildFeedbackResponse>, ApiFailure> {
+) -> ApiResult<ListBuildFeedbackResponse> {
     let pool = &state.db;
     authorize_build(pool, &auth, &build_id, ProjectPermission::Read).await?;
     let rows = sqlx::query(select_feedback!(
@@ -459,7 +450,7 @@ pub async fn get_build_feedback_screenshot(
 ) -> Result<Response, ApiFailure> {
     let pool = &state.db;
     authorize_build(pool, &auth, &build_id, ProjectPermission::Read).await?;
-    let not_found = || api_err(StatusCode::NOT_FOUND, "not_found", "Screenshot not found");
+    let not_found = || not_found("not_found", "Screenshot not found");
     let row = sqlx::query(
         "SELECT screenshot_key FROM build_feedback \
          WHERE id = ?1 AND build_id = ?2 AND screenshot_key IS NOT NULL",
@@ -478,11 +469,7 @@ pub async fn get_build_feedback_screenshot(
         .await
         .map_err(|e| {
             error!(error = %e, %key, "failed to read feedback screenshot");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "storage_error",
-                "Failed to read the screenshot",
-            )
+            internal_err("storage_error", "Failed to read the screenshot")
         })?
         .ok_or_else(not_found)?;
     // Sniff again: the stored object is served with the type of its bytes,
@@ -503,8 +490,7 @@ pub async fn get_build_feedback_screenshot(
         )
         .header(header::CACHE_CONTROL, "private, no-store")
         .body(Body::from(bytes))
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        .map_err(log_internal_err(
             "response_error",
             "Failed to send the screenshot",
         ))

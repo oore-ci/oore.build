@@ -9,9 +9,9 @@ import {
 } from '@oore/client/solid-query'
 import { useNavigate } from '@solidjs/router'
 import { useMutation, useQuery } from '@tanstack/solid-query'
-import { createMemo, createSignal, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, onFlush, Show } from 'solid-js'
 import { offers, pipelineRequest, TYPED } from '../data/add-pipeline'
-import { scoped, spared } from '../data/cache'
+import { optional, when } from '../data/cache'
 import { client } from '../data/client'
 import { links } from '../data/links'
 import { refresh } from '../data/refresh'
@@ -30,20 +30,20 @@ export function AddPipeline(props: {
   const navigate = useNavigate()
   const overlays = useOverlays()
   const path = () => ({ project_id: props.project.id })
-  const listed = useQuery(() => {
-    const options = spared(
-      scoped(
+  const listed = useQuery(() =>
+    when(
+      optional(
         listRepositoryConfigFilesOptions({ client: client(), path: path() }),
       ),
-    )
-    return { ...options, enabled: options.enabled && props.open }
-  })
-  const detected = useQuery(() => {
-    const options = spared(
-      scoped(detectProjectAppOptions({ client: client(), path: path() })),
-    )
-    return { ...options, enabled: options.enabled && props.open }
-  })
+      props.open,
+    ),
+  )
+  const detected = useQuery(() =>
+    when(
+      optional(detectProjectAppOptions({ client: client(), path: path() })),
+      props.open,
+    ),
+  )
   /** Both answers are in, so the choice does not change under the person. */
   const read = () => listed.isSuccess && detected.isSuccess
   const found = createMemo(() =>
@@ -84,6 +84,22 @@ export function AddPipeline(props: {
     onSuccess: () => refresh('Pipelines', 'Projects'),
   }))
   const run = useRunBuild()
+
+  const resetDraft = () => {
+    add.reset()
+    run.reset()
+    setPicked(undefined)
+    setTypedPath('')
+    setTypedName(undefined)
+    setWorkflow(ANY)
+  }
+  createEffect(
+    () => props.open,
+    (open) => {
+      if (open) resetDraft()
+    },
+  )
+
   const done = async () => {
     const body = request()
     if (!body) return
@@ -95,17 +111,22 @@ export function AddPipeline(props: {
       // The sheet stays open and says so.
       return
     }
-    const made = links.pipeline(props.project.id, pipelineId) ?? links.home()
-    props.onClose()
-    if (!runsNow) return navigate(made)
+    const made = links.pipeline(props.project.id, pipelineId)
+    if (!runsNow) {
+      onFlush(() => props.onClose())
+      navigate(made)
+      return
+    }
     try {
       const started = await run.mutate({
         projectId: props.project.id,
         pipelineId,
         branch: '',
       })
-      navigate(links.build(started.build.id) ?? made)
+      onFlush(() => props.onClose())
+      navigate(links.build(started.build.id))
     } catch (cause) {
+      onFlush(() => props.onClose())
       navigate(made)
       overlays.notify(refusal(cause, 'Could not start the build'))
     }
@@ -122,7 +143,10 @@ export function AddPipeline(props: {
           ? refusal(add.error, 'Could not add the pipeline')
           : undefined
       }
-      onClose={props.onClose}
+      onClose={() => {
+        resetDraft()
+        props.onClose()
+      }}
       onDone={() => void done()}
     >
       <Show when={read()}>

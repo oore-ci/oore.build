@@ -55,6 +55,7 @@ jobs:
               - '.oxlintrc.json'
               - 'Makefile'
               - '.github/workflows/validate.yml'
+              - '.github/actions/setup-js/**'
             docs:
               - 'apps/docs/**'
               - 'apps/site/**'
@@ -67,6 +68,7 @@ jobs:
               - '.oxlintrc.json'
               - 'Makefile'
               - '.github/workflows/validate.yml'
+              - '.github/actions/setup-js/**'
             rust:
               - 'crates/**'
               - 'apps/docs/public/openapi.json'
@@ -78,6 +80,7 @@ jobs:
               - 'tools/release-smoke.sh'
               - 'Makefile'
               - '.github/workflows/validate.yml'
+              - '.github/actions/setup-rust/**'
             installer:
               - 'crates/oore/**'
               - 'crates/oore-cli-ui/**'
@@ -91,6 +94,7 @@ jobs:
               - 'tools/install-smoke.sh'
               - 'Makefile'
               - '.github/workflows/validate.yml'
+              - '.github/actions/setup-rust/**'
             installer_macos:
               - 'scripts/install.sh'
               - 'scripts/uninstall.sh'
@@ -102,6 +106,7 @@ jobs:
               - 'crates/oore/src/install_manifest.rs'
               - 'crates/oore-contract/src/install_root.rs'
               - 'rust-toolchain.toml'
+              - '.github/actions/setup-rust/**'
             tooling:
               - 'scripts/**'
               - 'tools/**'
@@ -117,17 +122,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # Self-hosted runners keep Bun's install cache on disk, so skip the
-      # upload to the Actions cache.
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.4
-          no-cache: ${{ runner.environment == 'self-hosted' }}
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
+      - uses: ./.github/actions/setup-js
 
       - name: Format check
         run: make format-check
@@ -152,17 +147,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # Self-hosted runners keep Bun's install cache on disk, so skip the
-      # upload to the Actions cache.
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.4
-          no-cache: ${{ runner.environment == 'self-hosted' }}
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
+      - uses: ./.github/actions/setup-js
 
       - name: Format check
         if: needs.changes.outputs.frontend != 'true'
@@ -188,57 +173,9 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Read pinned Rust toolchain
-        id: rust-toolchain
-        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-
-      # Self-hosted hosts have no preinstalled toolchain guarantee. Cargo
-      # still reads rust-toolchain.toml, so this only makes sure it exists.
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+      - uses: ./.github/actions/setup-rust
         with:
-          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           components: rustfmt, clippy
-
-      # Self-hosted runners reuse a per-runner target directory outside the
-      # workspace (checkout's clean would delete target/), so they skip the
-      # Actions cache round trip and start from the previous build.
-      - name: Use persistent target directory
-        if: runner.environment == 'self-hosted'
-        run: |
-          target_dir="$HOME/.cache/oore-ci/cargo-target/$RUNNER_NAME"
-          mkdir -p "$target_dir"
-          # CI builds with CARGO_INCREMENTAL=0; drop any leftover incremental state.
-          rm -rf "$target_dir/debug/incremental"
-          # Run cache maintenance at most once every 24h so every PR does not
-          # pay a full APFS `du -sk` walk (~70s on a warm target directory).
-          gc_stamp="$target_dir/.last-gc-check"
-          if [ ! -f "$gc_stamp" ] || [ -z "$(find "$gc_stamp" -mmin -1440 2>/dev/null)" ]; then
-            # Prune stale workspace crate artifacts older than 3 days first
-            # without touching warm third-party dependency caches.
-            if [ -d "$target_dir/debug/deps" ]; then
-              find "$target_dir/debug/deps" -maxdepth 1 -type f -mtime +3 \
-                \( -name 'oore*' -o -name 'liboore*' -o -name 'cli_contract*' -o -name 'pipeline*' -o -name 'openapi_export*' \) \
-                -delete
-            fi
-            # Only wipe the whole directory if it still passes 30 GiB after pruning.
-            if [ "$(du -sk "$target_dir" | cut -f1)" -gt 31457280 ]; then
-              rm -rf "$target_dir"
-              mkdir -p "$target_dir"
-            fi
-            touch "$gc_stamp"
-          fi
-          echo "CARGO_TARGET_DIR=$target_dir" >> "$GITHUB_ENV"
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: runner.environment == 'github-hosted'
-        with:
-          cache-bin: false
-          cache-on-failure: true
-
-      # The Makefile caps local builds at 4 jobs; CI uses every core.
-      - name: Use all CPU cores
-        run: echo "CARGO_BUILD_JOBS=$(getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
 
       - name: Format check
         run: make format-rust-check
@@ -264,50 +201,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Read pinned Rust toolchain
-        id: rust-toolchain
-        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
-
-      - name: Use persistent target directory
-        if: runner.environment == 'self-hosted'
-        run: |
-          target_dir="$HOME/.cache/oore-ci/cargo-target/$RUNNER_NAME"
-          mkdir -p "$target_dir"
-          # CI builds with CARGO_INCREMENTAL=0; drop any leftover incremental state.
-          rm -rf "$target_dir/debug/incremental"
-          # Run cache maintenance at most once every 24h so every PR does not
-          # pay a full `du -sk` walk on a warm target directory.
-          gc_stamp="$target_dir/.last-gc-check"
-          if [ ! -f "$gc_stamp" ] || [ -z "$(find "$gc_stamp" -mmin -1440 2>/dev/null)" ]; then
-            # Prune stale workspace crate artifacts older than 3 days first
-            # without touching warm third-party dependency caches.
-            if [ -d "$target_dir/debug/deps" ]; then
-              find "$target_dir/debug/deps" -maxdepth 1 -type f -mtime +3 \
-                \( -name 'oore*' -o -name 'liboore*' -o -name 'cli_contract*' -o -name 'pipeline*' -o -name 'openapi_export*' \) \
-                -delete
-            fi
-            # Only wipe the whole directory if it still passes 30 GiB after pruning.
-            if [ "$(du -sk "$target_dir" | cut -f1)" -gt 31457280 ]; then
-              rm -rf "$target_dir"
-              mkdir -p "$target_dir"
-            fi
-            touch "$gc_stamp"
-          fi
-          echo "CARGO_TARGET_DIR=$target_dir" >> "$GITHUB_ENV"
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: runner.environment == 'github-hosted'
-        with:
-          cache-bin: false
-          cache-on-failure: true
-
-      - name: Use all CPU cores
-        run: echo "CARGO_BUILD_JOBS=$(getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-rust
 
       - name: Install, update and uninstall through the bootstrap scripts
         run: make smoke-install
@@ -323,22 +217,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Read pinned Rust toolchain
-        id: rust-toolchain
-        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          cache-bin: false
-          cache-on-failure: true
-
-      - name: Use all CPU cores
-        run: echo "CARGO_BUILD_JOBS=$(getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-rust
 
       - name: Install, update and uninstall through the bootstrap scripts
         run: make smoke-install
@@ -356,17 +235,7 @@ jobs:
       SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # Self-hosted runners keep Bun's install cache on disk, so skip the
-      # upload to the Actions cache.
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.4
-          no-cache: ${{ runner.environment == 'self-hosted' }}
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
+      - uses: ./.github/actions/setup-js
 
       - name: Install actionlint and ShellCheck
         run: |
@@ -405,9 +274,6 @@ jobs:
       - name: Evaluate path-aware validation
         run: |
           test "$CHANGES_RESULT" = success
-          case "$FRONTEND_RESULT" in success|skipped) ;; *) exit 1 ;; esac
-          case "$DOCS_RESULT" in success|skipped) ;; *) exit 1 ;; esac
-          case "$RUST_RESULT" in success|skipped) ;; *) exit 1 ;; esac
-          case "$INSTALLER_RESULT" in success|skipped) ;; *) exit 1 ;; esac
-          case "$INSTALLER_MACOS_RESULT" in success|skipped) ;; *) exit 1 ;; esac
-          case "$TOOLING_RESULT" in success|skipped) ;; *) exit 1 ;; esac
+          for result in "$FRONTEND_RESULT" "$DOCS_RESULT" "$RUST_RESULT" "$INSTALLER_RESULT" "$INSTALLER_MACOS_RESULT" "$TOOLING_RESULT"; do
+            case "$result" in success|skipped) ;; *) exit 1 ;; esac
+          done

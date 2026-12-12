@@ -27,8 +27,8 @@ export function Menu(props: { label?: string; items: Array<MenuItem> }) {
         </svg>
       </MenuTrigger>
       <MenuContent align="end" sideOffset={4}>
-        <For each={props.items}>
-          {(item) => <Item value={item.title}>{item.title}</Item>}
+        <For each={props.items} keyed={(item) => item.title}>
+          {(item) => <Item value={item().title}>{item().title}</Item>}
         </For>
       </MenuContent>
     </Root>

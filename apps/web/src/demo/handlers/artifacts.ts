@@ -1,19 +1,19 @@
 import { demoApi } from './api'
-import { HttpResponse, delay } from 'msw'
-import * as z from 'zod'
+import { HttpResponse } from 'msw'
 import { ago } from '../seed'
 import { demoState } from '../state'
+import { demoDelay } from './helpers'
 
 export const artifactHandlers = [
   demoApi.generateDownloadLink(async () => {
-    await delay(200)
+    await demoDelay(200)
     return HttpResponse.json({
       download_url: '#demo-download',
       expires_at: ago(-3600), // 1 hour from now
     })
   }),
   demoApi.createArtifactInstallLink(async ({ params }) => {
-    await delay(200)
+    await demoDelay(200)
     const artifact = Object.values(demoState.artifacts)
       .flatMap((artifacts) => artifacts ?? [])
       .find((candidate) => candidate.id === params.artifact_id)
@@ -26,33 +26,6 @@ export const artifactHandlers = [
       download_url: '#demo-download',
       manifest_url: ios ? 'https://demo.oore.build/manifest.plist' : undefined,
       expires_at: ago(-3600),
-    })
-  }),
-  demoApi.createScopedDownloadToken(async ({ params, request }) => {
-    await delay(200)
-    const artifact = Object.values(demoState.artifacts)
-      .flatMap((artifacts) => artifacts ?? [])
-      .find((candidate) => candidate.id === params.artifact_id)
-    if (!artifact) {
-      return HttpResponse.json(
-        { error: 'Artifact not found', code: 'not_found' },
-        { status: 404 },
-      )
-    }
-    const body = z
-      .object({
-        ttl_secs: z.number().optional(),
-        single_use: z.boolean().optional(),
-      })
-      .parse(await request.json())
-    const token = `demo_${crypto.randomUUID().replaceAll('-', '')}`
-    return HttpResponse.json({
-      id: `artifact-token-${crypto.randomUUID().slice(0, 8)}`,
-      download_url: `/v1/artifacts/${artifact.id}/download?token=${token}`,
-      token,
-      prefix: token.slice(0, 12),
-      expires_at: ago(-(body.ttl_secs ?? 86400)),
-      single_use: body.single_use ?? false,
     })
   }),
 ]

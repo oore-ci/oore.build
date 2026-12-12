@@ -1,8 +1,9 @@
 // Kit: Table. Rows that share columns. The first column names the row and,
 // when the row leads somewhere, is its link; the link covers the whole row.
 import type { JSX } from '@solidjs/web'
-import { createMemo, For, Show } from 'solid-js'
-import { Menu, type MenuItem } from './menu'
+import { createMemo, For, Loading, Show } from 'solid-js'
+import { LazyMenu } from './lazy-menu'
+import type { MenuItem } from './menu'
 import { State, type StateName } from './state'
 
 export interface Column<Item> {
@@ -35,10 +36,16 @@ export function Table<Item>(props: {
       .filter(Boolean)
       .join(' ')
   }
-  const style = createMemo(() => ({
-    '--cols': tracks(false),
-    '--cols-phone': tracks(true),
-  }))
+  const style = createMemo(
+    () => ({
+      '--cols': tracks(false),
+      '--cols-phone': tracks(true),
+    }),
+    {
+      equals: (a, b) =>
+        a['--cols'] === b['--cols'] && a['--cols-phone'] === b['--cols-phone'],
+    },
+  )
   const look = (column: Column<Item>, index: number) => [
     'cell',
     { end: column.fit, hs: index > 0 && !column.keep, m: index > 0 },
@@ -51,10 +58,10 @@ export function Table<Item>(props: {
           <Show when={props.state}>
             <span role="columnheader" aria-label="State" />
           </Show>
-          <For each={props.columns}>
+          <For each={props.columns} keyed={(column) => column.title}>
             {(column, index) => (
-              <span class={look(column, index())} role="columnheader">
-                {column.title}
+              <span class={look(column(), index())} role="columnheader">
+                {column().title}
               </span>
             )}
           </For>
@@ -74,17 +81,19 @@ export function Table<Item>(props: {
                   </span>
                 )}
               </Show>
-              <For each={props.columns}>
+              <For each={props.columns} keyed={(column) => column.title}>
                 {(column, index) => (
-                  <span class={look(column, index())} role="cell">
-                    <Show when={index() === 0} fallback={column.cell(item())}>
+                  <span class={look(column(), index())} role="cell">
+                    <Show when={index() === 0} fallback={column().cell(item())}>
                       <Show
                         when={props.href?.(item())}
-                        fallback={<span class="t">{column.cell(item())}</span>}
+                        fallback={
+                          <span class="t">{column().cell(item())}</span>
+                        }
                       >
                         {(href) => (
                           <a class="t" href={href()}>
-                            {column.cell(item())}
+                            {column().cell(item())}
                           </a>
                         )}
                       </Show>
@@ -95,7 +104,9 @@ export function Table<Item>(props: {
               <Show when={props.menu}>
                 {(menu) => (
                   <span class="act" role="cell">
-                    <Menu items={menu()(item())} />
+                    <Loading>
+                      <LazyMenu items={menu()(item())} />
+                    </Loading>
                   </span>
                 )}
               </Show>

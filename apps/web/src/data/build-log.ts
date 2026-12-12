@@ -8,7 +8,7 @@ import { getBuildLogs } from '@oore/client/operations'
 import { getBuildLogsOptions } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
 import { createEffect, createMemo, createSignal, untrack } from 'solid-js'
-import { scoped } from './cache'
+import { scoped, when } from './cache'
 import { client } from './client'
 import { createLogFrameBatcher, mergeBuildLogChunks } from './log-merge'
 import { session } from './session'
@@ -150,17 +150,26 @@ export function useBuildLog(
   const [followed, setFollowed] = createSignal<{
     of: string
     lines: Array<BuildLogChunk>
-  }>({ of: '', lines: [] })
+  }>(() => ({ of: buildId(), lines: [] }))
 
-  // The build's page refreshes every few seconds; only another build, or
-  // this one ending, should start or stop the following.
-  const followedId = createMemo(() =>
-    going() && session().token ? buildId() : undefined,
+  // The build's page refreshes every few seconds; only another build, another
+  // session, or this one ending, should start or stop the following.
+  const followedId = createMemo(
+    () => {
+      const { instance, token } = session()
+      return going() && token
+        ? { id: buildId(), baseUrl: instance.baseUrl, token }
+        : undefined
+    },
+    {
+      equals: (a, b) =>
+        a?.id === b?.id && a?.baseUrl === b?.baseUrl && a?.token === b?.token,
+    },
   )
-  createEffect(followedId, (id) => {
-    if (!id) return undefined
-    return follow(untrack(client), id, {
-      onLines: (lines) => setFollowed({ of: id, lines }),
+  createEffect(followedId, (next) => {
+    if (!next) return undefined
+    return follow(untrack(client), next.id, {
+      onLines: (lines) => setFollowed({ of: next.id, lines }),
       onDone,
     })
   })
@@ -168,11 +177,12 @@ export function useBuildLog(
   const whole = useQuery(() => {
     const api = client()
     const id = buildId()
-    const options = scoped(
-      getBuildLogsOptions({ client: api, path: { build_id: id } }),
+    const options = when(
+      scoped(getBuildLogsOptions({ client: api, path: { build_id: id } })),
+      !going(),
     )
     return {
-      enabled: options.enabled && !going(),
+      enabled: options.enabled,
       queryKey: options.queryKey,
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         wholeLog(api, id, signal),

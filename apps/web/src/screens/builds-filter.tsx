@@ -6,7 +6,7 @@ import {
 } from '@oore/client/solid-query'
 import { useSearchParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
-import { createMemo, createSignal } from 'solid-js'
+import { createMemo } from 'solid-js'
 import {
   ANYONE,
   appChoices,
@@ -19,32 +19,34 @@ import {
   personChoices,
   type BuildsAsked,
 } from '../data/build-filter'
-import { scoped, spared } from '../data/cache'
+import { optional, when } from '../data/cache'
 import { client } from '../data/client'
 import { Field, Sheet, type Act, type MenuItem } from '../kit'
+import { useSheetDraft } from './screen-helpers'
 
 const MOST_APPS = 100
 const MOST_PEOPLE = 100
 
 export function useBuildsFilter() {
   const [search, setSearch] = useSearchParams()
+  const sheet = useSheetDraft<BuildsAsked>()
+  const edit = sheet.draft
   const listed = useQuery(() =>
-    spared(
-      scoped(
-        listProjectsOptions({ client: client(), query: { limit: MOST_APPS } }),
-      ),
+    optional(
+      listProjectsOptions({ client: client(), query: { limit: MOST_APPS } }),
     ),
   )
   const apps = () =>
     (listed.isSuccess ? listed.data : undefined)?.projects ?? []
   const started = useQuery(() =>
-    spared(
-      scoped(
+    when(
+      optional(
         listBuildActorsOptions({
           client: client(),
           query: { limit: MOST_PEOPLE },
         }),
       ),
+      sheet.isOpen(),
     ),
   )
   // The selects keep their lists while the other fields are typed in.
@@ -56,13 +58,11 @@ export function useBuildsFilter() {
     ),
   )
   const asked = () => askedFrom(search)
-  const [edit, setEdit] = createSignal<BuildsAsked>()
-  const set = (part: Partial<BuildsAsked>) =>
-    setEdit((now) => (now ? { ...now, ...part } : now))
   const apply = () => {
     const now = edit()
-    if (now) setSearch(askedWords(now))
-    setEdit(undefined)
+    sheet.closeAnd(() => {
+      if (now) setSearch(askedWords(now))
+    })
   }
 
   return {
@@ -73,7 +73,7 @@ export function useBuildsFilter() {
       verb: 'Filter',
       plain: true,
       onAct: () => {
-        setEdit(asked())
+        sheet.open(asked())
       },
     }),
     menu: (): Array<MenuItem> =>
@@ -89,10 +89,10 @@ export function useBuildsFilter() {
         : [],
     Sheet: () => (
       <Sheet
-        open={edit() !== undefined}
+        open={sheet.isOpen()}
         title="Filter builds"
         verb="Show"
-        onClose={() => setEdit(undefined)}
+        onClose={sheet.close}
         onDone={apply}
       >
         <Field
@@ -100,20 +100,20 @@ export function useBuildsFilter() {
           label="App"
           value={edit()?.app || EVERY_APP}
           options={choices()}
-          onChange={(app) => set({ app: app === EVERY_APP ? '' : app })}
+          onChange={(app) => sheet.patch({ app: app === EVERY_APP ? '' : app })}
         />
         <Field
           kind="code"
           label="Branch"
           value={edit()?.branch ?? ''}
-          onChange={(branch) => set({ branch })}
+          onChange={(branch) => sheet.patch({ branch })}
         />
         <Field
           kind="select"
           label="Started by"
           value={edit()?.by || ANYONE}
           options={people()}
-          onChange={(by) => set({ by: by === ANYONE ? '' : by })}
+          onChange={(by) => sheet.patch({ by: by === ANYONE ? '' : by })}
         />
       </Sheet>
     ),

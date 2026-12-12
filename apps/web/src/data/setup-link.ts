@@ -1,7 +1,7 @@
 // The link `oore setup` opens carries a token after the `#`. It leaves the
 // address bar before anything renders.
 import { session } from './session'
-import { chooseInstance, savedInstances } from './session-edit'
+import { savedInstances, selectInstance } from './session-edit'
 import { setupLink, type SetupLink } from './setup'
 import { rereadSetupSession } from './setup-session'
 
@@ -16,8 +16,8 @@ export function takeSetupLink(): void {
   )
   history.replaceState(history.state, '', link.address)
   if (link.use) {
-    chooseInstance({ baseUrl: link.use })
-    rereadSetupSession()
+    const next = selectInstance({ baseUrl: link.use })
+    if (next) rereadSetupSession(next.instance.id)
   }
   linked = link
 }

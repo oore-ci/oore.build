@@ -5,6 +5,9 @@
 //! config path refresh it off the webhook's hot path, and on the default
 //! branch a new valid file no pipeline uses can become a pipeline.
 
+use crate::util::ApiFailure;
+use crate::util::SqliteRowExt;
+use crate::util::not_found;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -12,24 +15,21 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, Pipeline, PipelineExecutionConfig, PipelineHealth, PipelineHealthState,
-    RepositoryConfigFile, RepositoryConfigFilePipeline, RepositoryConfigFilesResponse,
-    RepositoryWorkflowPreview,
+    Pipeline, PipelineExecutionConfig, PipelineHealth, PipelineHealthState, RepositoryConfigFile,
+    RepositoryConfigFilePipeline, RepositoryConfigFilesResponse, RepositoryWorkflowPreview,
 };
 use sqlx::Row;
 use tracing::{info, warn};
 
 use crate::AppState;
 use crate::extractors::AuthUser;
-use crate::project_rbac::{
-    ProjectPermission, require_project_permission, resolve_effective_project_role,
-};
+use crate::project_rbac::ProjectPermission;
 use crate::repository_workflows::{
     config_path_candidates, discover_at, load_project_source, resolve_source_branch,
 };
-use crate::util::{api_err, map_store_error, now_unix};
+use crate::util::{map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 /// Refreshes are rare and short; one at a time keeps two of them from both
 /// adding a pipeline for the same new file.
@@ -167,7 +167,7 @@ pub(crate) async fn load_cache(
         .iter()
         .map(|row| CachedFile {
             path: row.get("path"),
-            valid: row.get::<i64, _>("valid") != 0,
+            valid: row.flag("valid"),
             errors: serde_json::from_str(&row.get::<String, _>("errors")).unwrap_or_default(),
             workflows: serde_json::from_str(&row.get::<String, _>("workflows")).unwrap_or_default(),
             seen_at: row.get("seen_at"),
@@ -178,7 +178,7 @@ pub(crate) async fn load_cache(
         branch: branch.to_string(),
         sha: scan.get("sha"),
         scanned_at: scan.get("scanned_at"),
-        truncated: scan.get::<i64, _>("truncated") != 0,
+        truncated: scan.flag("truncated"),
         error: scan.get("error"),
         files,
     }))
@@ -302,7 +302,7 @@ pub(crate) async fn refresh(
     project_id: &str,
     pushed: Option<(&str, &str)>,
     force: bool,
-) -> Result<RefreshOutcome, (StatusCode, Json<ApiError>)> {
+) -> Result<RefreshOutcome, ApiFailure> {
     let _guard = REFRESH_LOCK.lock().await;
     let Some(branch) = default_branch(pool, project_id)
         .await
@@ -755,16 +755,8 @@ async fn authorize(
     auth: &AuthUser,
     project_id: &str,
     permission: ProjectPermission,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
-    let effective = resolve_effective_project_role(
-        &state.db,
-        &auth.0.user_id,
-        &auth.0.role,
-        project_id,
-        &auth.0.auth_source,
-    )
-    .await?;
-    require_project_permission(&effective, permission)?;
+) -> Result<(), ApiFailure> {
+    crate::project_rbac::require_project_access(&state.db, &auth.0, project_id, permission).await?;
     let exists: bool = sqlx::query_scalar("SELECT COUNT(*) > 0 FROM projects WHERE id = ?1")
         .bind(project_id)
         .fetch_one(&state.db)
@@ -773,11 +765,7 @@ async fn authorize(
             "Failed to update the repository config cache",
         ))?;
     if !exists {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Project not found",
-        ));
+        return Err(not_found("not_found", "Project not found"));
     }
     Ok(())
 }

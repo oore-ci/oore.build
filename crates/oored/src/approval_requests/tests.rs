@@ -2,16 +2,19 @@
 //! never runs with more than the approver could do.
 
 use serde_json::{Value, json};
-use sqlx::SqlitePool;
 
 struct Daemon {
-    base: String,
+    inner: crate::store::test_db::TestDaemon,
     admin: String,
     /// A developer who is only a viewer of app p1.
     viewer: String,
-    pool: SqlitePool,
-    client: reqwest::Client,
-    _dir: tempfile::TempDir,
+}
+
+impl std::ops::Deref for Daemon {
+    type Target = crate::store::test_db::TestDaemon;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
 }
 
 struct Answer {
@@ -21,18 +24,6 @@ struct Answer {
 }
 
 impl Daemon {
-    async fn get(&self, token: &str, path: &str) -> (u16, Value) {
-        let response = self
-            .client
-            .get(format!("{}{path}", self.base))
-            .bearer_auth(token)
-            .send()
-            .await
-            .unwrap();
-        let status = response.status().as_u16();
-        (status, response.json().await.unwrap_or(Value::Null))
-    }
-
     async fn post(&self, token: &str, path: &str, body: Value) -> Answer {
         self.post_with_key(token, path, body, None).await
     }
@@ -100,12 +91,7 @@ impl Daemon {
 }
 
 async fn daemon() -> Daemon {
-    let dir = tempfile::tempdir().unwrap();
-    let store = crate::store::SetupStore::connect(dir.path().join("data/oore.db"))
-        .await
-        .unwrap();
-    let pool = store.pool().clone();
-    for statement in [
+    let inner = crate::store::test_db::TestDaemon::start(&[
         "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
          VALUES ('adm', 'admin@example.com', 'adm', 'admin', 0, 0), \
                 ('dev', 'dev@example.com', 'dev', 'developer', 0, 0)",
@@ -119,20 +105,14 @@ async fn daemon() -> Daemon {
            queued_at, created_at, updated_at) \
          VALUES ('b1', 'p1', 'pl1', 1, 'running', 'manual', 0, 0, 0), \
                 ('b2', 'p1', 'pl1', 2, 'running', 'manual', 0, 0, 0)",
-    ] {
-        sqlx::query(statement).execute(&pool).await.unwrap();
-    }
-    let sessions = crate::session::SessionStore::new(pool.clone());
-    let admin = sessions.create_session("adm", 3600).await.unwrap();
-    let viewer = sessions.create_session("dev", 3600).await.unwrap();
-    let base = crate::store::test_db::spawn_router(store, vec![7u8; 32]).await;
+    ])
+    .await;
+    let admin = inner.session("adm").await;
+    let viewer = inner.session("dev").await;
     Daemon {
-        base,
+        inner,
         admin,
         viewer,
-        pool,
-        client: reqwest::Client::new(),
-        _dir: dir,
     }
 }
 

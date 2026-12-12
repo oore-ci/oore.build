@@ -11,6 +11,9 @@
 //! The device code is stored hashed, and the token is made only when the
 //! device picks it up, so no usable secret sits in the table.
 
+use crate::util::ApiFailure;
+use crate::util::ApiResult;
+use crate::util::{bad_request, conflict, internal_err, not_found};
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -19,7 +22,7 @@ use axum::Json;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use oore_contract::{
-    ApiError, ApproveDeviceLoginRequest, CreateApiTokenResponse, DeviceLoginRequestSummary,
+    ApproveDeviceLoginRequest, CreateApiTokenResponse, DeviceLoginRequestSummary,
     DeviceLoginStatus, DeviceLoginTokenRequest, SetupState, StartDeviceLoginRequest,
     StartDeviceLoginResponse,
 };
@@ -36,13 +39,10 @@ use crate::api_tokens::{
 };
 use crate::extractors::AuthUser;
 use crate::session::Ability;
-use crate::store::write_audit_log;
 #[cfg(test)]
 use crate::token::DEFAULT_API_TOKEN_TTL_SECS;
 use crate::token::{generate_token, hash_token};
 use crate::util::{api_err, clean_text, map_store_error, now_unix};
-
-type ApiFailure = (StatusCode, Json<ApiError>);
 
 /// How long a code works.
 const CODE_TTL_SECS: i64 = 10 * 60;
@@ -170,7 +170,7 @@ fn db_error(
 ) -> impl FnOnce(sqlx::Error) -> ApiFailure {
     move |e| {
         error!(error = %e, "{context}");
-        api_err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", message)
+        internal_err("db_error", message)
     }
 }
 
@@ -255,7 +255,7 @@ pub async fn start(
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     body: Option<Json<StartDeviceLoginRequest>>,
-) -> Result<Json<StartDeviceLoginResponse>, ApiFailure> {
+) -> ApiResult<StartDeviceLoginResponse> {
     let source = crate::effective_client_ip(peer_addr, &headers);
     let now = now_unix();
     if !state.device_login.admit_start(source, now) {
@@ -274,8 +274,7 @@ pub async fn start(
             .setup_state
     };
     if setup_state != SetupState::Ready {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "setup_incomplete",
             "Auth endpoints are only available after setup is complete",
         ));
@@ -382,7 +381,7 @@ pub async fn poll(
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<DeviceLoginTokenRequest>,
-) -> Result<Json<CreateApiTokenResponse>, ApiFailure> {
+) -> ApiResult<CreateApiTokenResponse> {
     let source = crate::effective_client_ip(peer_addr, &headers);
     let now = now_unix();
     if !state.device_login.admit_poll(source, now) {
@@ -402,8 +401,7 @@ pub async fn poll(
             "Failed to check sign-in",
         ))?
         .ok_or_else(|| {
-            api_err(
-                StatusCode::BAD_REQUEST,
+            bad_request(
                 "invalid_device_code",
                 "This device code is not known. Run `oore login` again.",
             )
@@ -425,31 +423,26 @@ pub async fn poll(
             "Failed to check sign-in",
         ))?;
     if last_polled.is_some_and(|last| polled_ms - last < interval_ms - POLL_GRACE_MS) {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "slow_down",
             "Polling too fast. Wait longer between polls.",
         ));
     }
 
     match status_of(&row, now) {
-        DeviceLoginStatus::Pending => Err(api_err(
-            StatusCode::BAD_REQUEST,
+        DeviceLoginStatus::Pending => Err(bad_request(
             "authorization_pending",
             "Waiting for someone to approve the code in the browser.",
         )),
-        DeviceLoginStatus::Denied => Err(api_err(
-            StatusCode::BAD_REQUEST,
+        DeviceLoginStatus::Denied => Err(bad_request(
             "access_denied",
             "The sign-in was denied in the browser.",
         )),
-        DeviceLoginStatus::Expired => Err(api_err(
-            StatusCode::BAD_REQUEST,
+        DeviceLoginStatus::Expired => Err(bad_request(
             "expired_token",
             "The code expired. Run `oore login` again.",
         )),
-        DeviceLoginStatus::Consumed => Err(api_err(
-            StatusCode::BAD_REQUEST,
+        DeviceLoginStatus::Consumed => Err(bad_request(
             "expired_token",
             "The code was already used. Run `oore login` again.",
         )),
@@ -466,8 +459,7 @@ async fn issue_token(
 ) -> Result<CreateApiTokenResponse, ApiFailure> {
     let id: String = row.get("id");
     let Some(approver) = row.get::<Option<String>, _>("decided_by") else {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "expired_token",
             "The person who approved this code is gone. Run `oore login` again.",
         ));
@@ -508,8 +500,7 @@ async fn issue_token(
         "Failed to sign in",
     ))?;
     if claimed.rows_affected() != 1 {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "expired_token",
             "The code was already used. Run `oore login` again.",
         ));
@@ -538,7 +529,7 @@ async fn issue_token(
         "abilities": abilities.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(" "),
         "via": "device sign-in",
     });
-    if let Err(e) = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&approver),
         "api_token_created",
@@ -546,10 +537,7 @@ async fn issue_token(
         Some(&created.id),
         Some(&details.to_string()),
     )
-    .await
-    {
-        error!(error = %e, "failed to write audit log for device sign-in token");
-    }
+    .await;
     info!(user_id = %approver, token_id = %created.id, "device sign-in token issued");
 
     Ok(CreateApiTokenResponse {
@@ -581,8 +569,7 @@ async fn require_person(state: &AppState, auth: &AuthUser) -> Result<(), ApiFail
 
 async fn load_by_user_code(state: &AppState, raw: &str) -> Result<SqliteRow, ApiFailure> {
     let not_found = || {
-        api_err(
-            StatusCode::NOT_FOUND,
+        not_found(
             "not_found",
             "No sign-in request has this code. Check the code on the device.",
         )
@@ -608,11 +595,7 @@ fn require_pending(row: &SqliteRow, now: i64) -> Result<(), ApiFailure> {
             "This code was already approved."
         }
     };
-    Err(api_err(
-        StatusCode::CONFLICT,
-        "device_login_not_pending",
-        message,
-    ))
+    Err(conflict("device_login_not_pending", message))
 }
 
 /// `GET /v1/auth/device/requests/{user_code}`
@@ -620,7 +603,7 @@ pub async fn get_request(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path(user_code): Path<String>,
-) -> Result<Json<DeviceLoginRequestSummary>, ApiFailure> {
+) -> ApiResult<DeviceLoginRequestSummary> {
     require_person(&state, &auth).await?;
     let row = load_by_user_code(&state, &user_code).await?;
     Ok(Json(summary(&row, &auth.0.role, now_unix())))
@@ -632,7 +615,7 @@ pub async fn approve(
     auth: AuthUser,
     Path(user_code): Path<String>,
     body: Option<Json<ApproveDeviceLoginRequest>>,
-) -> Result<Json<DeviceLoginRequestSummary>, ApiFailure> {
+) -> ApiResult<DeviceLoginRequestSummary> {
     require_person(&state, &auth).await?;
     let req = body.map(|Json(body)| body).unwrap_or_default();
     let now = now_unix();
@@ -678,8 +661,7 @@ pub async fn approve(
         "Failed to approve the sign-in request",
     ))?;
     if updated.rows_affected() != 1 {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "device_login_not_pending",
             "This code was already approved, denied or expired.",
         ));
@@ -695,7 +677,7 @@ pub async fn approve(
         "ask_first": limits.approval_abilities.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(" "),
         "expires_at": expires_at,
     });
-    if let Err(e) = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&auth.0.user_id),
         "device_login_approved",
@@ -703,10 +685,7 @@ pub async fn approve(
         Some(&id),
         Some(&details.to_string()),
     )
-    .await
-    {
-        error!(error = %e, "failed to write audit log for device sign-in approval");
-    }
+    .await;
     info!(user_id = %auth.0.user_id, request_id = %id, "device sign-in approved");
 
     let row = load_by_user_code(&state, &user_code).await?;
@@ -718,7 +697,7 @@ pub async fn deny(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path(user_code): Path<String>,
-) -> Result<Json<DeviceLoginRequestSummary>, ApiFailure> {
+) -> ApiResult<DeviceLoginRequestSummary> {
     require_person(&state, &auth).await?;
     let now = now_unix();
     let row = load_by_user_code(&state, &user_code).await?;
@@ -738,8 +717,7 @@ pub async fn deny(
         "Failed to deny the sign-in request",
     ))?;
     if updated.rows_affected() != 1 {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "device_login_not_pending",
             "This code was already approved, denied or expired.",
         ));
@@ -748,7 +726,7 @@ pub async fn deny(
         "client_name": row.get::<String, _>("client_name"),
         "ip": row.get::<Option<String>, _>("requester_ip"),
     });
-    if let Err(e) = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&auth.0.user_id),
         "device_login_denied",
@@ -756,10 +734,7 @@ pub async fn deny(
         Some(&id),
         Some(&details.to_string()),
     )
-    .await
-    {
-        error!(error = %e, "failed to write audit log for device sign-in denial");
-    }
+    .await;
     info!(user_id = %auth.0.user_id, request_id = %id, "device sign-in denied");
 
     let row = load_by_user_code(&state, &user_code).await?;
@@ -773,12 +748,16 @@ mod tests {
     use sqlx::SqlitePool;
 
     struct Daemon {
-        base: String,
+        inner: crate::store::test_db::TestDaemon,
         admin: String,
         developer: String,
-        pool: SqlitePool,
-        client: reqwest::Client,
-        _dir: tempfile::TempDir,
+    }
+
+    impl std::ops::Deref for Daemon {
+        type Target = crate::store::test_db::TestDaemon;
+        fn deref(&self) -> &Self::Target {
+            &self.inner
+        }
     }
 
     impl Daemon {
@@ -789,20 +768,7 @@ mod tests {
             path: &str,
             body: Option<Value>,
         ) -> (u16, Value) {
-            let url = format!("{}{path}", self.base);
-            let mut request = match method {
-                "GET" => self.client.get(url),
-                _ => self.client.post(url),
-            };
-            if let Some(token) = token {
-                request = request.bearer_auth(token);
-            }
-            if let Some(body) = body {
-                request = request.json(&body);
-            }
-            let response = request.send().await.unwrap();
-            let status = response.status().as_u16();
-            (status, response.json().await.unwrap_or(Value::Null))
+            self.inner.request(method, token, path, body).await
         }
 
         async fn start(&self) -> Value {
@@ -838,34 +804,23 @@ mod tests {
     }
 
     async fn daemon() -> Daemon {
-        let dir = tempfile::tempdir().unwrap();
-        let store = crate::store::SetupStore::connect(dir.path().join("data/oore.db"))
-            .await
-            .unwrap();
-        let mut setup = store.init_if_missing().await.unwrap();
-        setup.setup_state = SetupState::Ready;
-        store.save(&setup).await.unwrap();
-        let pool = store.pool().clone();
-        for statement in [
-            "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
-             VALUES ('adm', 'admin@example.com', 'adm', 'admin', 0, 0), \
-                    ('dev', 'dev@example.com', 'dev', 'developer', 0, 0)",
-            "INSERT INTO projects (id, name, created_by, created_at, updated_at) \
-             VALUES ('p1', 'Kite', 'adm', 0, 0), ('p2', 'Coin', 'adm', 0, 0)",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
-        let sessions = crate::session::SessionStore::new(pool.clone());
-        let admin = sessions.create_session("adm", 3600).await.unwrap();
-        let developer = sessions.create_session("dev", 3600).await.unwrap();
-        let base = crate::store::test_db::spawn_router(store, vec![7u8; 32]).await;
+        let inner = crate::store::test_db::TestDaemon::start_with_setup(
+            &[
+                "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
+                 VALUES ('adm', 'admin@example.com', 'adm', 'admin', 0, 0), \
+                        ('dev', 'dev@example.com', 'dev', 'developer', 0, 0)",
+                "INSERT INTO projects (id, name, created_by, created_at, updated_at) \
+                 VALUES ('p1', 'Kite', 'adm', 0, 0), ('p2', 'Coin', 'adm', 0, 0)",
+            ],
+            Some(Some(SetupState::Ready)),
+        )
+        .await;
+        let admin = inner.session("adm").await;
+        let developer = inner.session("dev").await;
         Daemon {
-            base,
+            inner,
             admin,
             developer,
-            pool,
-            client: reqwest::Client::new(),
-            _dir: dir,
         }
     }
 

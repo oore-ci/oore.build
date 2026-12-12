@@ -1,27 +1,43 @@
 // The frame every screen sits in: the sidebar, and above the page the one
 // Notice for a state that blocks the whole app.
 import { isOoreApiError } from '@oore/client/client'
+import type { User } from '@oore/client/models'
 import { getMeOptions } from '@oore/client/solid-query'
 import { useIsRouting, useLocation } from '@solidjs/router'
 import type { JSX } from '@solidjs/web'
 import { useQuery } from '@tanstack/solid-query'
-import { Progress } from '@ui-sdk/solid/progress'
-import { createEffect, Errored, For, lazy, Loading, Show } from 'solid-js'
+import {
+  createEffect,
+  createMemo,
+  Errored,
+  For,
+  lazy,
+  Loading,
+  Show,
+} from 'solid-js'
 import { scoped } from '../data/cache'
 import { client } from '../data/client'
 import { isTester } from '../data/permissions'
 import { session } from '../data/session'
 import { signInHref, standsAlone } from '../data/opening'
-import { Notice, type Blocker } from '../kit/notice'
+import type { Blocker } from '../kit/notice'
 import { Pending } from '../kit/pending'
-import { Failed } from './failed'
 import { placesFor, settingsFor } from './places'
-import { Search } from './search'
 import { Wordmark } from './wordmark'
 
 const demo = import.meta.env.VITE_DEMO_MODE === 'true'
 
+const Search = lazy(() =>
+  import('./search').then((module) => ({ default: module.Search })),
+)
 const NeedsDot = lazy(() => import('./needs-dot'))
+const RoutingProgress = lazy(() => import('./routing-progress'))
+const Failed = lazy(() =>
+  import('./failed').then((module) => ({ default: module.Failed })),
+)
+const Notice = lazy(() =>
+  import('../kit/notice').then((module) => ({ default: module.Notice })),
+)
 
 /** Answers a proxy gives when the daemon behind it is not there. */
 const GATEWAY_ERRORS = new Set([502, 503, 504])
@@ -42,21 +58,19 @@ export function Shell(props: { children: JSX.Element }) {
 
   // The demo answers every request in the browser and has no event stream.
   // The stream's code arrives after the first paint; it is not needed for it.
-  createEffect(
-    () => session().token,
-    (token) => {
-      if (!token || demo) return undefined
-      let stop: (() => void) | undefined
-      let left = false
-      void import('../data/live').then((live) => {
-        if (!left) stop = live.followLiveEvents()
-      })
-      return () => {
-        left = true
-        stop?.()
-      }
-    },
-  )
+  const token = createMemo(() => session().token)
+  createEffect(token, (next) => {
+    if (!next || demo) return undefined
+    let stop: (() => void) | undefined
+    let left = false
+    void import('../data/live').then((live) => {
+      if (!left) stop = live.followLiveEvents()
+    })
+    return () => {
+      left = true
+      stop?.()
+    }
+  })
 
   const blocker = (): Blocker | undefined => {
     if (!session().token) {
@@ -97,20 +111,26 @@ export function Shell(props: { children: JSX.Element }) {
           </header>
         }
       >
-        <Sidebar />
+        <Sidebar user={me.data?.user} />
       </Show>
       <main class="main">
         <Loading>
           <Show when={routing()}>
-            <Progress class="going" aria-label="Loading" />
+            <RoutingProgress />
           </Show>
         </Loading>
         <Show when={!alone() && blocker()}>
-          {(now) => <Notice blocker={now()} />}
+          {(now) => (
+            <Loading>
+              <Notice blocker={now()} />
+            </Loading>
+          )}
         </Show>
         <Errored
           fallback={(cause, reset) => (
-            <Failed cause={cause()} onRetry={reset} />
+            <Loading>
+              <Failed cause={cause()} onRetry={reset} />
+            </Loading>
           )}
         >
           <Loading fallback={<Pending />}>{props.children}</Loading>
@@ -120,20 +140,30 @@ export function Shell(props: { children: JSX.Element }) {
   )
 }
 
-function Sidebar() {
-  const me = useQuery(() => scoped(getMeOptions({ client: client() })))
+function Sidebar(props: { user?: User }) {
+  const role = createMemo(() => session().role)
+  const places = createMemo(() => placesFor(role()))
+  const settings = createMemo(() => settingsFor(role()))
   return (
     <aside class="side">
       <a href="/" aria-label="Oore home">
         <Wordmark />
       </a>
-      <Search />
+      <Loading
+        fallback={
+          <div class="find" aria-hidden="true">
+            <span>Search</span>
+          </div>
+        }
+      >
+        <Search />
+      </Loading>
       <nav class="nav" aria-label="Workspace">
-        <For each={placesFor(session().role)}>
+        <For each={places()} keyed={(place) => place.href}>
           {(place) => (
-            <a href={place.href}>
-              <span>{place.title}</span>
-              <Show when={place.href === '/' && !isTester(session().role)}>
+            <a href={place().href}>
+              <span>{place().title}</span>
+              <Show when={place().href === '/' && !isTester(role())}>
                 <Errored fallback={() => undefined}>
                   <Loading>
                     <NeedsDot />
@@ -146,7 +176,7 @@ function Sidebar() {
         <a class="po" href="/account">
           <span>Account</span>
         </a>
-        <Show when={settingsFor(session().role)[0]}>
+        <Show when={settings()[0]}>
           {(first) => (
             <a class="po" href={first().href}>
               <span>Settings</span>
@@ -154,15 +184,15 @@ function Sidebar() {
           )}
         </Show>
       </nav>
-      <Show when={settingsFor(session().role).length > 0}>
+      <Show when={settings().length > 0}>
         <nav class="nav s" aria-labelledby="nav-settings">
           <div class="navh" id="nav-settings">
             Settings
           </div>
-          <For each={settingsFor(session().role)}>
+          <For each={settings()} keyed={(place) => place.href}>
             {(place) => (
-              <a href={place.href}>
-                <span>{place.title}</span>
+              <a href={place().href}>
+                <span>{place().title}</span>
               </a>
             )}
           </For>
@@ -170,7 +200,7 @@ function Sidebar() {
       </Show>
       <Errored fallback={() => undefined}>
         <Loading>
-          <Show when={me.data?.user}>
+          <Show when={props.user}>
             {(user) => (
               <a class="who" href="/account">
                 {user().display_name?.trim() || user().email}

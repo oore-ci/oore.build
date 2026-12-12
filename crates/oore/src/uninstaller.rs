@@ -1805,7 +1805,7 @@ fn prune_empty_component_directories(root: &Path) -> anyhow::Result<()> {
             }
         };
         anyhow::ensure!(
-            metadata.file_type().is_dir() && metadata.uid() == current_effective_uid(),
+            metadata.file_type().is_dir() && metadata.uid() == crate::current_effective_uid(),
             "refusing to prune unsafe component directory {}",
             path.display()
         );
@@ -1896,7 +1896,8 @@ fn validate_existing_ancestors(root: &Path, relative: &Path) -> anyhow::Result<(
         match fs::symlink_metadata(&current) {
             Ok(metadata) => {
                 anyhow::ensure!(
-                    metadata.file_type().is_dir() && metadata.uid() == current_effective_uid(),
+                    metadata.file_type().is_dir()
+                        && metadata.uid() == crate::current_effective_uid(),
                     "component parent is not an owned directory: {}",
                     current.display()
                 );
@@ -1917,7 +1918,7 @@ fn validate_owned_tree(root: &Path, expected_dev: u64) -> anyhow::Result<()> {
         let metadata = fs::symlink_metadata(&path)
             .with_context(|| format!("failed to inspect {}", path.display()))?;
         anyhow::ensure!(
-            metadata.uid() == current_effective_uid(),
+            metadata.uid() == crate::current_effective_uid(),
             "purge or component tree contains a path owned by another user: {}",
             path.display()
         );
@@ -1964,7 +1965,7 @@ fn owned_directory_metadata(path: &Path, description: &str) -> anyhow::Result<fs
         path.display()
     );
     anyhow::ensure!(
-        metadata.uid() == current_effective_uid(),
+        metadata.uid() == crate::current_effective_uid(),
         "{description} is owned by another user: {}",
         path.display()
     );
@@ -1989,7 +1990,7 @@ fn validate_owned_regular_metadata(
         path.display()
     );
     anyhow::ensure!(
-        metadata.uid() == current_effective_uid(),
+        metadata.uid() == crate::current_effective_uid(),
         "{description} is owned by another user: {}",
         path.display()
     );
@@ -2084,7 +2085,7 @@ fn updater_service_present() -> anyhow::Result<bool> {
     }
     launchd_job_loaded(&format!(
         "gui/{}/{}",
-        current_effective_uid(),
+        crate::current_effective_uid(),
         UPDATER_SERVICE_LABEL
     ))
 }
@@ -2095,11 +2096,6 @@ fn launchd_job_loaded(service: &str) -> anyhow::Result<bool> {
         .output()
         .with_context(|| format!("failed to inspect launchd service {service}"))?;
     Ok(output.status.success())
-}
-
-fn current_effective_uid() -> u32 {
-    // SAFETY: `geteuid` has no arguments, pointer requirements, or failure state.
-    unsafe { libc::geteuid() }
 }
 
 #[cfg(test)]

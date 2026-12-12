@@ -3,7 +3,6 @@ import type { BuildTestResultsResponse } from '@oore/client/models'
 
 const HISTORY_WINDOW = 20
 
-// Builds #42 and #43 predate the demo data set.
 const older = [
   { build_id: 'build-demo-h42', build_number: 42 },
   { build_id: 'build-demo-h43', build_number: 43 },
@@ -14,14 +13,38 @@ const recent = [
   { build_id: BUILD_IDS.failed1, build_number: 46 },
 ]
 
-function history(
+const history = (
   runs: Array<{ build_id: string; build_number: number }>,
   failed: Array<number>,
-) {
-  return runs.map((run) => ({
+) =>
+  runs.map((run) => ({
     ...run,
     status: failed.includes(run.build_number) ? 'failed' : 'passed',
   }))
+
+const summary = (
+  total: number,
+  passed: number,
+  failed: number,
+  skipped: number,
+  duration_ms: number,
+) => ({ total, passed, failed, skipped, duration_ms })
+
+const stepRow = (
+  step: string,
+  total: number,
+  passed: number,
+  failed: number,
+  skipped: number,
+  duration_ms: number,
+  device?: string,
+) => {
+  const row: NonNullable<BuildTestResultsResponse['steps']>[number] = {
+    step,
+    ...summary(total, passed, failed, skipped, duration_ms),
+  }
+  if (device) row.device = device
+  return row
 }
 
 const checkoutTimeout = {
@@ -37,34 +60,13 @@ const checkoutTimeout = {
 
 export const demoBuildTests = {
   [BUILD_IDS.succeeded6]: {
-    summary: {
-      total: 47,
-      passed: 46,
-      failed: 0,
-      skipped: 1,
-      duration_ms: 10400,
-    },
-    steps: [
-      {
-        step: 'flutter test',
-        total: 47,
-        passed: 46,
-        failed: 0,
-        skipped: 1,
-        duration_ms: 10400,
-      },
-    ],
+    summary: summary(47, 46, 0, 1, 10400),
+    steps: [stepRow('flutter test', 47, 46, 0, 1, 10400)],
     failures: [],
     history_window: HISTORY_WINDOW,
   },
   [BUILD_IDS.timedOut1]: {
-    summary: {
-      total: 47,
-      passed: 45,
-      failed: 1,
-      skipped: 1,
-      duration_ms: 15800,
-    },
+    summary: summary(47, 45, 1, 1, 15800),
     failures: [
       {
         ...checkoutTimeout,
@@ -74,13 +76,7 @@ export const demoBuildTests = {
     history_window: HISTORY_WINDOW,
   },
   [BUILD_IDS.failed1]: {
-    summary: {
-      total: 47,
-      passed: 44,
-      failed: 2,
-      skipped: 1,
-      duration_ms: 11200,
-    },
+    summary: summary(47, 44, 2, 1, 11200),
     failures: [
       {
         ...checkoutTimeout,
@@ -102,40 +98,11 @@ export const demoBuildTests = {
     history_window: HISTORY_WINDOW,
   },
   [BUILD_IDS.deviceTestsFailed]: {
-    summary: {
-      total: 82,
-      passed: 81,
-      failed: 1,
-      skipped: 0,
-      duration_ms: 228600,
-    },
+    summary: summary(82, 81, 1, 0, 228600),
     steps: [
-      {
-        step: 'Unit tests',
-        total: 58,
-        passed: 58,
-        failed: 0,
-        skipped: 0,
-        duration_ms: 11200,
-      },
-      {
-        step: 'UI tests (iOS)',
-        device: 'iPhone 16 (iOS 18.2)',
-        total: 12,
-        passed: 12,
-        failed: 0,
-        skipped: 0,
-        duration_ms: 112300,
-      },
-      {
-        step: 'UI tests (Android)',
-        device: 'pixel_7 (API 36)',
-        total: 12,
-        passed: 11,
-        failed: 1,
-        skipped: 0,
-        duration_ms: 105100,
-      },
+      stepRow('Unit tests', 58, 58, 0, 0, 11200),
+      stepRow('UI tests (iOS)', 12, 12, 0, 0, 112300, 'iPhone 16 (iOS 18.2)'),
+      stepRow('UI tests (Android)', 12, 11, 1, 0, 105100, 'pixel_7 (API 36)'),
     ],
     failures: [
       {

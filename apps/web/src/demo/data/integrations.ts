@@ -5,13 +5,39 @@ import type {
   IntegrationRepository,
 } from '@oore/client/models'
 
-interface DemoInstallationData {
-  [integrationId: string]: Array<IntegrationInstallation>
-}
+const D = 86400
+const GH_AVATAR = 'https://avatars.githubusercontent.com/u/9919?v=4'
+const GL_AVATAR =
+  'https://gitlab.com/uploads/-/system/group/avatar/6543/gitlab-logo-500.png'
 
-interface DemoRepositoryData {
-  [integrationId: string]: Array<IntegrationRepository>
-}
+const makeRepos = (
+  installation_id: string,
+  avatar_url: string,
+  rows: Array<
+    readonly [string, string, string, string, boolean, number, number]
+  >,
+): Array<IntegrationRepository> =>
+  rows.map(
+    ([
+      id,
+      external_id,
+      full_name,
+      default_branch,
+      is_private,
+      created,
+      updated,
+    ]) => ({
+      id,
+      installation_id,
+      external_id,
+      full_name,
+      default_branch,
+      is_private,
+      avatar_url,
+      created_at: ago(D * created),
+      updated_at: ago(D * updated),
+    }),
+  )
 
 export const demoIntegrations: Array<Integration> = [
   {
@@ -24,8 +50,8 @@ export const demoIntegrations: Array<Integration> = [
     app_id: '12345',
     app_slug: 'oore-ci',
     created_by: USER_IDS.owner,
-    created_at: ago(86400 * 60),
-    updated_at: ago(86400 * 1),
+    created_at: ago(D * 60),
+    updated_at: ago(D),
   },
   {
     id: INTEGRATION_IDS.gitlab,
@@ -35,12 +61,12 @@ export const demoIntegrations: Array<Integration> = [
     status: 'active',
     display_name: 'GitLab CI',
     created_by: USER_IDS.admin,
-    created_at: ago(86400 * 30),
-    updated_at: ago(86400 * 5),
+    created_at: ago(D * 30),
+    updated_at: ago(D * 5),
   },
 ]
 
-export const demoInstallations: DemoInstallationData = {
+export const demoInstallations = {
   [INTEGRATION_IDS.github]: [
     {
       id: 'install-001',
@@ -48,60 +74,19 @@ export const demoInstallations: DemoInstallationData = {
       external_id: '98765',
       account_name: 'acme-corp',
       account_type: 'Organization',
-      created_at: ago(86400 * 58),
+      created_at: ago(D * 58),
     },
   ],
   [INTEGRATION_IDS.gitlab]: [],
-}
+} satisfies Record<string, Array<IntegrationInstallation>>
 
-export const demoRepositories: DemoRepositoryData = {
-  [INTEGRATION_IDS.github]: [
-    {
-      id: 'repo-001',
-      installation_id: 'install-001',
-      external_id: '111',
-      full_name: 'acme-corp/flutter-shop',
-      default_branch: 'main',
-      is_private: true,
-      avatar_url: 'https://avatars.githubusercontent.com/u/9919?v=4',
-      created_at: ago(86400 * 58),
-      updated_at: ago(86400 * 1),
-    },
-    {
-      id: 'repo-002',
-      installation_id: 'install-001',
-      external_id: '222',
-      full_name: 'acme-corp/internal-admin',
-      default_branch: 'develop',
-      is_private: true,
-      avatar_url: 'https://avatars.githubusercontent.com/u/9919?v=4',
-      created_at: ago(86400 * 45),
-      updated_at: ago(86400 * 2),
-    },
-    {
-      id: 'repo-003-gh',
-      installation_id: 'install-001',
-      external_id: '333',
-      full_name: 'acme-corp/design-system',
-      default_branch: 'main',
-      is_private: false,
-      avatar_url: 'https://avatars.githubusercontent.com/u/9919?v=4',
-      created_at: ago(86400 * 30),
-      updated_at: ago(86400 * 10),
-    },
-  ],
-  [INTEGRATION_IDS.gitlab]: [
-    {
-      id: 'repo-003',
-      installation_id: '',
-      external_id: '444',
-      full_name: 'acme-corp/native-payments',
-      default_branch: 'main',
-      is_private: true,
-      avatar_url:
-        'https://gitlab.com/uploads/-/system/group/avatar/6543/gitlab-logo-500.png',
-      created_at: ago(86400 * 25),
-      updated_at: ago(86400 * 3),
-    },
-  ],
-}
+export const demoRepositories = {
+  [INTEGRATION_IDS.github]: makeRepos('install-001', GH_AVATAR, [
+    ['repo-001', '111', 'acme-corp/flutter-shop', 'main', true, 58, 1],
+    ['repo-002', '222', 'acme-corp/internal-admin', 'develop', true, 45, 2],
+    ['repo-003-gh', '333', 'acme-corp/design-system', 'main', false, 30, 10],
+  ]),
+  [INTEGRATION_IDS.gitlab]: makeRepos('', GL_AVATAR, [
+    ['repo-003', '444', 'acme-corp/native-payments', 'main', true, 25, 3],
+  ]),
+} satisfies Record<string, Array<IntegrationRepository>>

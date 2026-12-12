@@ -9,13 +9,15 @@ export interface SetupSession {
   expiresAt?: number
 }
 
-const tokenKey = () => `oore_setup_session_${session().instance.id}`
-const expiresKey = () => `oore_setup_session_expires_${session().instance.id}`
+const tokenKey = (instanceId = session().instance.id) =>
+  `oore_setup_session_${instanceId}`
+const expiresKey = (instanceId = session().instance.id) =>
+  `oore_setup_session_expires_${instanceId}`
 
-function read(): SetupSession | undefined {
-  const token = sessionStorage.getItem(tokenKey())
+function read(instanceId = session().instance.id): SetupSession | undefined {
+  const token = sessionStorage.getItem(tokenKey(instanceId))
   if (!token) return undefined
-  const expiresAt = Number(sessionStorage.getItem(expiresKey()))
+  const expiresAt = Number(sessionStorage.getItem(expiresKey(instanceId)))
   if (!Number.isFinite(expiresAt) || expiresAt === 0) return { token }
   return expiresAt * 1000 > Date.now() ? { token, expiresAt } : undefined
 }
@@ -45,8 +47,8 @@ export function forgetSetupSession(): void {
 }
 
 /** After the browser was pointed at another Oore. */
-export function rereadSetupSession(): void {
-  setHeld(read())
+export function rereadSetupSession(instanceId?: string): void {
+  setHeld(read(instanceId))
 }
 
 /** The longest wait a browser timer can hold. */

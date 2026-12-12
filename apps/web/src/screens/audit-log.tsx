@@ -4,9 +4,8 @@ import {
   getAuditLogActivityOptions,
   listAuditLogsOptions,
 } from '@oore/client/solid-query'
-import { useSearchParams } from '@solidjs/router'
 import { useQueries, useQuery } from '@tanstack/solid-query'
-import { createMemo, createSignal, For, Show } from 'solid-js'
+import { createMemo, For, Show } from 'solid-js'
 import { answer } from '../data/answer'
 import {
   activityLine,
@@ -16,16 +15,18 @@ import {
   describeAuditEntry,
   groupAuditEntries,
 } from '../data/audit-log'
-import { scoped, spared } from '../data/cache'
+import { optional, scoped } from '../data/cache'
 import { client } from '../data/client'
 import { links } from '../data/links'
-import { Bad, Button, Empty, Page, Row, Section, Tabs } from '../kit'
+import { Bad, Empty, Page, Row, Section, Tabs } from '../kit'
+import { usePagedList, useTabParam } from './screen-helpers'
+import { ShowMoreRow } from './show-more'
 
 const PAGE = 100
 const DAYS = 30
 
 function AuditList(props: { category?: AuditLogCategory }) {
-  const [pages, setPages] = createSignal(1)
+  const { pages, more } = usePagedList()
   const asked = useQueries(() => ({
     queries: Array.from({ length: pages() }, (_, page) =>
       scoped(
@@ -62,17 +63,17 @@ function AuditList(props: { category?: AuditLogCategory }) {
           <Section title={auditDayLabel(day().date)}>
             <For each={day().rows} keyed={(row) => String(row.entry.id)}>
               {(row) => {
-                const said = () => describeAuditEntry(row().entry)
+                const said = createMemo(() => describeAuditEntry(row().entry))
+                const href = createMemo(() => {
+                  const id = row().entry.build_id
+                  return id ? links.build(id) : undefined
+                })
                 return (
                   <Row
                     state={said().problem ? 'bad' : 'none'}
                     title={auditSentence(said())}
                     meta={said().meta ?? undefined}
-                    href={
-                      row().entry.build_id
-                        ? links.build(row().entry.build_id ?? '')
-                        : undefined
-                    }
+                    href={href()}
                   >
                     <Show when={said().problem}>
                       {(problem) => <Bad>{problem()}</Bad>}
@@ -92,47 +93,37 @@ function AuditList(props: { category?: AuditLogCategory }) {
           </Section>
         )}
       </For>
-      <Show when={entries().length < total()}>
-        <Row title={`${entries().length} of ${total()}`}>
-          <Button
-            pending={loadingMore()}
-            onClick={() => setPages((count) => count + 1)}
-          >
-            Show more
-          </Button>
-        </Row>
-      </Show>
+      <ShowMoreRow
+        shown={entries().length}
+        total={total()}
+        pending={loadingMore()}
+        onMore={more}
+      />
     </Show>
   )
 }
 
 const KINDS = ['all', 'builds', 'settings', 'access'] as const
-type Kind = (typeof KINDS)[number]
 
 export default function AuditLog() {
-  const [search, setSearch] = useSearchParams()
+  const [kind, setKind] = useTabParam(KINDS, 'all', 'kind')
   const activity = useQuery(() =>
-    spared(
-      scoped(
-        getAuditLogActivityOptions({
-          client: client(),
-          query: {
-            days: DAYS,
-            utc_offset_minutes: -new Date().getTimezoneOffset(),
-          },
-        }),
-      ),
+    optional(
+      getAuditLogActivityOptions({
+        client: client(),
+        query: {
+          days: DAYS,
+          utc_offset_minutes: -new Date().getTimezoneOffset(),
+        },
+      }),
     ),
   )
-  const kind = (): Kind => KINDS.find((each) => each === search.kind) ?? 'all'
   return (
     <Page title="Audit log" meta={activityLine(answer(activity), DAYS)}>
       <Tabs
         label="Which events"
         value={kind()}
-        onChange={(next) =>
-          setSearch({ kind: next === 'all' ? undefined : next })
-        }
+        onChange={setKind}
         tabs={[
           { id: 'all', title: 'All', body: () => <AuditList /> },
           {

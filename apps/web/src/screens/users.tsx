@@ -2,10 +2,9 @@
 import type { User, UserRole } from '@oore/client/models'
 import { listUsersOptions } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
-import { createSignal, For, Show } from 'solid-js'
+import { createMemo, For, Show } from 'solid-js'
 import { scoped } from '../data/cache'
 import { client } from '../data/client'
-import { refusal } from '../data/refusal'
 import { useUserActions } from '../data/user-actions'
 import {
   GIVEN_ROLES,
@@ -28,6 +27,7 @@ import {
   useOverlays,
   type MenuItem,
 } from '../kit'
+import { useActionRunner, useSheetDraft } from './screen-helpers'
 
 const MOST = 200
 
@@ -40,45 +40,40 @@ interface Adding {
 
 export default function Users() {
   const overlays = useOverlays()
+  const runner = useActionRunner()
   const actions = useUserActions()
   const listed = useQuery(() =>
     scoped(listUsersOptions({ client: client(), query: { limit: MOST } })),
   )
-  const sorted = () => split(listed.data?.users ?? [])
-  const [adding, setAdding] = createSignal<Adding>()
+  const sorted = createMemo(() => split(listed.data?.users ?? []))
+  const sheet = useSheetDraft<Adding>(actions.invite, actions.addService)
+  const adding = sheet.draft
 
-  const move = async (user: User, role: UserRole, title: string) => {
-    try {
-      await actions.setRole.mutate({ id: user.id, role })
-      overlays.notify(`${userName(user)} is now ${title}`)
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not change the role'))
-    }
-  }
-  const disable = async (user: User) => {
-    const yes = await overlays.confirm({
-      title: `Disable ${userName(user)}?`,
-      consequence: isService(user)
-        ? 'Its tokens stop working until it is enabled again.'
-        : 'They are signed out and cannot sign in until enabled again.',
-      verb: 'Disable',
+  const move = (user: User, role: UserRole, title: string) =>
+    runner.run(() => actions.setRole.mutate({ id: user.id, role }), {
+      done: `${userName(user)} is now ${title}`,
+      failed: 'Could not change the role',
     })
-    if (!yes) return
-    try {
-      await actions.disable.mutate(user.id)
-      overlays.notify(`${userName(user)} is disabled`)
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not disable the account'))
-    }
-  }
-  const enable = async (user: User) => {
-    try {
-      await actions.enable.mutate(user.id)
-      overlays.notify(`${userName(user)} is enabled`)
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not enable the account'))
-    }
-  }
+  const disable = (user: User) =>
+    runner.confirmAndRun(
+      {
+        title: `Disable ${userName(user)}?`,
+        consequence: isService(user)
+          ? 'Its tokens stop working until it is enabled again.'
+          : 'They are signed out and cannot sign in until enabled again.',
+        verb: 'Disable',
+      },
+      () => actions.disable.mutate(user.id),
+      {
+        done: `${userName(user)} is disabled`,
+        failed: 'Could not disable the account',
+      },
+    )
+  const enable = (user: User) =>
+    runner.run(() => actions.enable.mutate(user.id), {
+      done: `${userName(user)} is enabled`,
+      failed: 'Could not enable the account',
+    })
   const menu = (user: User): Array<MenuItem> => {
     if (user.role === 'owner') return []
     if (user.status === 'disabled') {
@@ -92,45 +87,41 @@ export default function Users() {
       { title: 'Disable', onAct: () => void disable(user) },
     ]
   }
-  const account = (user: () => User) => (
-    <Row
-      state={userState(user())}
-      title={userName(user())}
-      meta={userEmail(user())}
-    >
-      {standing(user())}
-      <Show when={menu(user()).length > 0}>
-        <Menu label={`Actions for ${userName(user())}`} items={menu(user())} />
-      </Show>
-    </Row>
-  )
+  const account = (user: () => User) => {
+    const items = createMemo(() => menu(user()))
+    return (
+      <Row
+        state={userState(user())}
+        title={userName(user())}
+        meta={userEmail(user())}
+      >
+        {standing(user())}
+        <Show when={items().length > 0}>
+          <Menu label={`Actions for ${userName(user())}`} items={items()} />
+        </Show>
+      </Row>
+    )
+  }
 
   const add = async () => {
     const now = adding()
     if (!now) return
-    try {
-      if (now.what === 'person') {
-        await actions.invite.mutate({ email: now.name.trim(), role: now.role })
-        overlays.notify(`Invited ${now.name.trim()}`)
-      } else {
-        await actions.addService.mutate({
-          name: now.name.trim(),
-          role: now.role,
-        })
-        overlays.notify(`Added ${now.name.trim()}`)
-      }
-      setAdding(undefined)
-    } catch {
-      // The sheet stays open and says so.
-    }
+    const name = now.name.trim()
+    await sheet.submit(
+      () =>
+        now.what === 'person'
+          ? actions.invite.mutate({ email: name, role: now.role })
+          : actions.addService.mutate({ name, role: now.role }),
+      () =>
+        overlays.notify(
+          now.what === 'person' ? `Invited ${name}` : `Added ${name}`,
+        ),
+    )
   }
   const sending = () =>
     adding()?.what === 'service' ? actions.addService : actions.invite
-  const open = (what: Adding['what']) => {
-    actions.invite.reset()
-    actions.addService.reset()
-    setAdding({ what, name: '', role: 'developer' })
-  }
+  const open = (what: Adding['what']) =>
+    sheet.open({ what, name: '', role: 'developer' })
 
   return (
     <Page
@@ -152,27 +143,21 @@ export default function Users() {
         </For>
       </Section>
       <Sheet
-        open={adding() !== undefined}
+        open={sheet.isOpen()}
         title={
           adding()?.what === 'service' ? 'Add service account' : 'Invite person'
         }
         verb={adding()?.what === 'service' ? 'Add' : 'Invite'}
         pending={sending().isPending}
-        error={
-          sending().isError
-            ? refusal(sending().error, 'Could not add the account')
-            : undefined
-        }
-        onClose={() => setAdding(undefined)}
+        error={sheet.error(sending(), 'Could not add the account')}
+        onClose={sheet.close}
         onDone={() => void add()}
       >
         <Field
           kind="text"
           label={adding()?.what === 'service' ? 'Name' : 'Email'}
           value={adding()?.name ?? ''}
-          onChange={(name) =>
-            setAdding((now) => (now ? { ...now, name } : now))
-          }
+          onChange={sheet.field('name')}
         />
         <Field
           kind="select"
@@ -181,7 +166,7 @@ export default function Users() {
           options={GIVEN_ROLES}
           onChange={(next) => {
             const role = givenRole(next)
-            if (role) setAdding((now) => (now ? { ...now, role } : now))
+            if (role) sheet.patch({ role })
           }}
         />
       </Sheet>

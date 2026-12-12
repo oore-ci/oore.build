@@ -21,9 +21,8 @@ import {
   updateProjectGooglePlayConnection,
   updateProjectMember,
 } from '@oore/client/operations'
-import { useMutation } from '@tanstack/solid-query'
 import { client } from './client'
-import { refresh, refreshAsked } from './refresh'
+import { mutateAction, mutateActionAsked } from './refresh'
 
 export const APP_ROLES: Array<{ id: ProjectRole; title: string }> = [
   { id: 'maintainer', title: 'Maintainer' },
@@ -44,41 +43,33 @@ export function roleTitle(role: ProjectRole): string {
 
 export function useAppActions(projectId: () => string) {
   const path = () => ({ project_id: projectId() })
-  /** One change to the app, and the answers it makes stale. */
-  const change = <Sent, Made>(
-    send: (sent: Sent) => Promise<Made>,
-    ...stale: Array<string>
-  ) =>
-    useMutation(() => ({
-      mutationFn: send,
-      onSuccess: () => refresh(...stale),
-    }))
 
   return {
     /** Following is this person's own: it changes what they are told. */
-    follow: useMutation(() => ({
-      mutationFn: (on: boolean) =>
+    follow: mutateActionAsked(
+      (on: boolean) =>
         on
           ? addProjectFavorite({ client: client(), path: path() })
           : removeProjectFavorite({ client: client(), path: path() }),
-      onSuccess: () => refreshAsked('getProject', 'listProjects'),
-    })),
-    update: change(
+      'getProject',
+      'listProjects',
+    ),
+    update: mutateAction(
       (body: UpdateProjectRequest) =>
         updateProject({ client: client(), path: path(), body }),
       'Projects',
     ),
-    remove: change<void, unknown>(
+    remove: mutateAction<void, unknown>(
       () => deleteProject({ client: client(), path: path() }),
       'Projects',
       'Builds',
     ),
-    addMember: change(
+    addMember: mutateAction(
       (body: { user_id: string; role: ProjectRole }) =>
         addProjectMember({ client: client(), path: path(), body }),
       'Project Members',
     ),
-    changeMember: change(
+    changeMember: mutateAction(
       (sent: { userId: string; role: ProjectRole }) =>
         updateProjectMember({
           client: client(),
@@ -87,7 +78,7 @@ export function useAppActions(projectId: () => string) {
         }),
       'Project Members',
     ),
-    removeMember: change(
+    removeMember: mutateAction(
       (userId: string) =>
         removeProjectMember({
           client: client(),
@@ -95,7 +86,7 @@ export function useAppActions(projectId: () => string) {
         }),
       'Project Members',
     ),
-    setAppStore: change(
+    setAppStore: mutateAction(
       (body: UpdateProjectAppStoreConnectionRequest) =>
         updateProjectAppStoreConnection({
           client: client(),
@@ -104,11 +95,11 @@ export function useAppActions(projectId: () => string) {
         }),
       'App Stores',
     ),
-    clearAppStore: change<void, unknown>(
+    clearAppStore: mutateAction<void, unknown>(
       () => deleteProjectAppStoreConnection({ client: client(), path: path() }),
       'App Stores',
     ),
-    setPlay: change(
+    setPlay: mutateAction(
       (body: UpdateProjectGooglePlayConnectionRequest) =>
         updateProjectGooglePlayConnection({
           client: client(),
@@ -118,12 +109,12 @@ export function useAppActions(projectId: () => string) {
       'App Stores',
     ),
     /** Asks the store whether it takes the key; the app's row keeps the answer. */
-    checkAppStore: change(
+    checkAppStore: mutateAction(
       (body: UpdateProjectAppStoreConnectionRequest) =>
         testProjectAppStoreConnection({ client: client(), path: path(), body }),
       'App Stores',
     ),
-    checkPlay: change(
+    checkPlay: mutateAction(
       (body: UpdateProjectGooglePlayConnectionRequest) =>
         testProjectGooglePlayConnection({
           client: client(),
@@ -132,7 +123,7 @@ export function useAppActions(projectId: () => string) {
         }),
       'App Stores',
     ),
-    clearPlay: change<void, unknown>(
+    clearPlay: mutateAction<void, unknown>(
       () =>
         deleteProjectGooglePlayConnection({ client: client(), path: path() }),
       'App Stores',

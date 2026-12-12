@@ -13,7 +13,6 @@ use tracing::{error, info, warn};
 use crate::retention::{load_effective_policy, load_global_policy};
 use crate::scheduler::{BuildStateEvent, RunnerStateEvent, Scheduler};
 use crate::storage::StorageBackend;
-use crate::store::write_audit_log;
 use crate::util::now_unix;
 
 /// Default lease timeout for assigned builds (5 minutes).
@@ -629,7 +628,7 @@ async fn run_retention_cleanup(
             "retention_cleanup: run completed"
         );
 
-        let _ = write_audit_log(
+        crate::store::audit_event(
             pool,
             None,
             "retention_cleanup_completed",
@@ -1142,7 +1141,7 @@ async fn expired_artifact_monitor(pool: SqlitePool, storage: Arc<RwLock<StorageB
                 "ran_at": now,
             });
 
-            let _ = write_audit_log(
+            crate::store::audit_event(
                 &pool,
                 None,
                 "artifact_expiry_cleanup_completed",

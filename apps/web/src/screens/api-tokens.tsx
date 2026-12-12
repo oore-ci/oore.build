@@ -9,10 +9,9 @@ import {
 import { useQuery } from '@tanstack/solid-query'
 import { createMemo, createSignal, For, Show } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped, spared } from '../data/cache'
+import { optional, scoped, when } from '../data/cache'
 import { client } from '../data/client'
 import { seesEveryApp } from '../data/permissions'
-import { refusal } from '../data/refusal'
 import { session } from '../data/session'
 import { nowSeconds } from '../data/time'
 import { useTokenActions } from '../data/token-actions'
@@ -29,23 +28,15 @@ import {
   type TokenEdit,
 } from '../data/tokens'
 import { isService, userName } from '../data/users'
-import {
-  Copy,
-  Field,
-  Menu,
-  Page,
-  Row,
-  Section,
-  Sheet,
-  useOverlays,
-} from '../kit'
+import { Copy, Field, Menu, Page, Row, Section, Sheet } from '../kit'
+import { useActionRunner, useSheetDraft } from './screen-helpers'
 
 const MOST = 100
 /** Reading is what every token can do, so it never asks first. */
 const ASKING = ABILITIES.filter((ability) => ability.id !== 'read')
 
 export default function ApiTokens() {
-  const overlays = useOverlays()
+  const runner = useActionRunner()
   const actions = useTokenActions()
   const own = () => session().role
   const admin = () => seesEveryApp(own())
@@ -53,30 +44,27 @@ export default function ApiTokens() {
     scoped(listApiTokensOptions({ client: client(), query: { limit: MOST } })),
   )
   const apps = useQuery(() =>
-    spared(
-      scoped(listProjectsOptions({ client: client(), query: { limit: 100 } })),
-    ),
+    optional(listProjectsOptions({ client: client(), query: { limit: 100 } })),
   )
   // Only admins may list accounts, so only they offer a service account.
-  const accounts = useQuery(() => ({
-    ...spared(
-      scoped(listUsersOptions({ client: client(), query: { limit: 200 } })),
+  const accounts = useQuery(() =>
+    when(
+      optional(listUsersOptions({ client: client(), query: { limit: 200 } })),
+      admin(),
     ),
-    enabled: admin(),
-  }))
+  )
   const services = createMemo(() =>
     (answer(accounts, admin())?.users ?? []).filter(
       (user) => isService(user) && user.status !== 'disabled',
     ),
   )
-  const tokens = () => sortedTokens(listed.data?.tokens ?? [])
-  const working = () => tokens().filter(works)
-  const ended = () => tokens().filter((token) => !works(token))
+  const tokens = createMemo(() => sortedTokens(listed.data?.tokens ?? []))
+  const working = createMemo(() => tokens().filter(works))
+  const ended = createMemo(() => tokens().filter((token) => !works(token)))
 
-  const [edit, setEdit] = createSignal<TokenEdit>()
+  const sheet = useSheetDraft<TokenEdit>(actions.create)
+  const edit = sheet.draft
   const [made, setMade] = createSignal<{ name: string; value: string }>()
-  const change = (next: Partial<TokenEdit>) =>
-    setEdit((now) => (now ? { ...now, ...next } : now))
   const roles = () => {
     const account = services().find((user) => user.id === edit()?.actsAs)
     return tokenRoles(own(), account?.role)
@@ -85,35 +73,29 @@ export default function ApiTokens() {
   const asking = () =>
     ASKING.filter((ability) => (edit()?.abilities ?? []).includes(ability.id))
 
-  const open = () => {
-    actions.create.reset()
-    setEdit(newToken(own() === 'qa_viewer' ? 'qa_viewer' : 'developer'))
-  }
+  const open = () =>
+    sheet.open(newToken(own() === 'qa_viewer' ? 'qa_viewer' : 'developer'))
   const create = async () => {
     const now = edit()
     if (!now) return
-    try {
-      const token = await actions.create.mutate(tokenBody(now, nowSeconds()))
-      setMade({ name: token.name, value: token.token })
-      setEdit(undefined)
-    } catch {
-      // The sheet stays open and says so.
-    }
+    await sheet.submit(
+      () => actions.create.mutate(tokenBody(now, nowSeconds())),
+      (token) => setMade({ name: token.name, value: token.token }),
+    )
   }
-  const revoke = async (token: ApiTokenSummary) => {
-    const yes = await overlays.confirm({
-      title: `Revoke ${token.name}?`,
-      consequence: 'Anything using it loses access at once.',
-      verb: 'Revoke',
-    })
-    if (!yes) return
-    try {
-      await actions.revoke.mutate(token.id)
-      overlays.notify(`${token.name} is revoked`)
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not revoke the token'))
-    }
-  }
+  const revoke = (token: ApiTokenSummary) =>
+    runner.confirmAndRun(
+      {
+        title: `Revoke ${token.name}?`,
+        consequence: 'Anything using it loses access at once.',
+        verb: 'Revoke',
+      },
+      () => actions.revoke.mutate(token.id),
+      {
+        done: `${token.name} is revoked`,
+        failed: 'Could not revoke the token',
+      },
+    )
 
   return (
     <Page title="API tokens" action={{ verb: 'Create token', onAct: open }}>
@@ -154,23 +136,19 @@ export default function ApiTokens() {
         </Section>
       </Show>
       <Sheet
-        open={edit() !== undefined}
+        open={sheet.isOpen()}
         title="Create token"
         verb="Create"
         pending={actions.create.isPending}
-        error={
-          actions.create.isError
-            ? refusal(actions.create.error, 'Could not create the token')
-            : undefined
-        }
-        onClose={() => setEdit(undefined)}
+        error={sheet.error(actions.create, 'Could not create the token')}
+        onClose={sheet.close}
         onDone={() => void create()}
       >
         <Field
           kind="text"
           label="Name"
           value={edit()?.name ?? ''}
-          onChange={(name) => change({ name })}
+          onChange={sheet.field('name')}
         />
         <Show when={services().length > 0}>
           <Field
@@ -188,7 +166,7 @@ export default function ApiTokens() {
               const account = services().find((user) => user.id === actsAs)
               const allowed = tokenRoles(own(), account?.role)
               const kept = allowed.find((role) => role.id === edit()?.role)
-              change({ actsAs, role: (kept ?? allowed[0]).id })
+              sheet.patch({ actsAs, role: (kept ?? allowed[0]).id })
             }}
           />
         </Show>
@@ -199,7 +177,7 @@ export default function ApiTokens() {
           options={roles()}
           onChange={(next) => {
             const role = roles().find((each) => each.id === next)
-            if (role) change({ role: role.id })
+            if (role) sheet.patch({ role: role.id })
           }}
         />
         <Field
@@ -207,14 +185,14 @@ export default function ApiTokens() {
           label="Expires"
           value={edit()?.expiry ?? '90'}
           options={EXPIRIES}
-          onChange={(expiry) => change({ expiry })}
+          onChange={sheet.field('expiry')}
         />
         <Field
           kind="checks"
           label="Can"
           value={edit()?.abilities ?? []}
           options={ABILITIES}
-          onChange={(abilities) => change({ abilities })}
+          onChange={sheet.field('abilities')}
         />
         <Show when={asking().length > 0}>
           <Field
@@ -222,7 +200,7 @@ export default function ApiTokens() {
             label="Asks first"
             value={edit()?.asks ?? []}
             options={asking()}
-            onChange={(asks) => change({ asks })}
+            onChange={sheet.field('asks')}
           />
         </Show>
         <Show when={(answer(apps)?.projects ?? []).length > 1}>
@@ -234,7 +212,7 @@ export default function ApiTokens() {
               id: app.id,
               title: app.name,
             }))}
-            onChange={(chosen) => change({ apps: chosen })}
+            onChange={sheet.field('apps')}
           />
         </Show>
       </Sheet>

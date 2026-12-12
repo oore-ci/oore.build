@@ -1,12 +1,14 @@
 //! Build retention policy settings and cleanup endpoints.
 
+use crate::util::ApiFailure;
+use crate::util::log_internal_err;
+use crate::util::{bad_request, not_found};
 use std::str::FromStr;
 
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, EffectiveProjectRetentionResponse, ProjectRetentionOverride, RetentionCleanupSummary,
+    EffectiveProjectRetentionResponse, ProjectRetentionOverride, RetentionCleanupSummary,
     RetentionCleanupSummaryResponse, RetentionCleanupTarget, RetentionPolicy,
     RetentionPolicyResponse, UpdateProjectRetentionOverrideRequest, UpdateRetentionPolicyRequest,
 };
@@ -14,14 +16,11 @@ use sqlx::Row;
 
 use crate::AppState;
 use crate::extractors::AuthUser;
-use crate::project_rbac::{
-    ProjectPermission, require_project_permission, resolve_effective_project_role,
-};
+use crate::project_rbac::ProjectPermission;
 use crate::rbac::check_permission;
-use crate::store::write_audit_log;
-use crate::util::{api_err, log_api_err, map_store_error, now_unix};
+use crate::util::{map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 const RETENTION_PERMISSION_RESOURCE: &str = "instance_settings";
 
 // ── Helpers ──────────────────────────────────────────────────────
@@ -46,7 +45,7 @@ fn validate_retention_limits(
     max_builds_per_project: Option<i64>,
     max_artifact_size_bytes: Option<i64>,
     artifact_ttl_days: Option<i64>,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+) -> Result<(), ApiFailure> {
     for (field, value) in [
         ("max_age_days", max_age_days),
         ("max_builds_per_project", max_builds_per_project),
@@ -54,8 +53,7 @@ fn validate_retention_limits(
         ("artifact_ttl_days", artifact_ttl_days),
     ] {
         if value.is_some_and(|value| value < 1) {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "validation_error",
                 format!("{field} must be at least 1"),
             ));
@@ -70,18 +68,10 @@ async fn project_pool_with_permission(
     auth: &AuthUser,
     project_id: &str,
     permission: ProjectPermission,
-) -> Result<sqlx::SqlitePool, (StatusCode, Json<ApiError>)> {
+) -> Result<sqlx::SqlitePool, ApiFailure> {
     let pool = state.db.clone();
 
-    let effective = resolve_effective_project_role(
-        &pool,
-        &auth.0.user_id,
-        &auth.0.role,
-        project_id,
-        &auth.0.auth_source,
-    )
-    .await?;
-    require_project_permission(&effective, permission)?;
+    crate::project_rbac::require_project_access(&pool, &auth.0, project_id, permission).await?;
 
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)")
         .bind(project_id)
@@ -89,11 +79,7 @@ async fn project_pool_with_permission(
         .await
         .map_err(map_store_error("Failed to verify project"))?;
     if !exists {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Project not found",
-        ));
+        return Err(not_found("not_found", "Project not found"));
     }
 
     Ok(pool)
@@ -198,8 +184,7 @@ pub async fn get_retention_policy(
 
     let pool = &state.db;
 
-    let policy = load_global_policy(pool).await.map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    let policy = load_global_policy(pool).await.map_err(log_internal_err(
         "internal_error",
         "Failed to load retention policy",
     ))?;
@@ -222,8 +207,7 @@ pub async fn update_retention_policy(
 
     // Validate numeric fields to prevent self-DoS (tight loop) or mass deletion (negative values)
     if req.cleanup_interval_secs < 60 {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "validation_error",
             "cleanup_interval_secs must be at least 60",
         ));
@@ -265,8 +249,7 @@ pub async fn update_retention_policy(
     .bind(now)
     .execute(pool)
     .await
-    .map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    .map_err(log_internal_err(
         "internal_error",
         "Failed to update retention policy",
     ))?;
@@ -281,7 +264,7 @@ pub async fn update_retention_policy(
     }))
     .ok();
 
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         "update_retention_policy",
@@ -291,8 +274,7 @@ pub async fn update_retention_policy(
     )
     .await;
 
-    let policy = load_global_policy(pool).await.map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    let policy = load_global_policy(pool).await.map_err(log_internal_err(
         "internal_error",
         "Failed to reload retention policy",
     ))?;
@@ -310,8 +292,7 @@ pub async fn get_project_retention(
     let pool =
         project_pool_with_permission(&state, &auth, &project_id, ProjectPermission::Read).await?;
 
-    let global = load_global_policy(&pool).await.map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    let global = load_global_policy(&pool).await.map_err(log_internal_err(
         "internal_error",
         "Failed to load retention policy",
     ))?;
@@ -320,8 +301,7 @@ pub async fn get_project_retention(
         .bind(&project_id)
         .fetch_optional(&pool)
         .await
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        .map_err(log_internal_err(
             "internal_error",
             "Failed to load project retention override",
         ))?;
@@ -402,13 +382,12 @@ pub async fn update_project_retention(
     .bind(now)
     .execute(&pool)
     .await
-    .map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    .map_err(log_internal_err(
         "internal_error",
         "Failed to update project retention override",
     ))?;
 
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "update_project_retention",
@@ -434,13 +413,12 @@ pub async fn delete_project_retention(
         .bind(&project_id)
         .execute(&pool)
         .await
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        .map_err(log_internal_err(
             "internal_error",
             "Failed to delete project retention override",
         ))?;
 
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "delete_project_retention",
@@ -476,8 +454,7 @@ pub async fn get_last_cleanup(
     )
     .fetch_optional(pool)
     .await
-    .map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    .map_err(log_internal_err(
         "internal_error",
         "Failed to load last cleanup summary",
     ))?;

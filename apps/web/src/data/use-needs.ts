@@ -14,8 +14,9 @@ import {
   listRunnersOptions,
 } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
+import { createMemo } from 'solid-js'
 import { answer } from './answer'
-import { cache, scoped, spared } from './cache'
+import { cache, optional, scoped, when } from './cache'
 import { client } from './client'
 import {
   agentNeeds,
@@ -45,47 +46,48 @@ const HOUR = 3600
 const SIGNING_EVERYWHERE = 'signingEverywhere'
 
 /** One app's signing identities; an app that cannot say has none to remind of. */
-async function signingOf(api: OoreClient, projectId: string) {
+async function signingOf(
+  api: OoreClient,
+  projectId: string,
+  signal: AbortSignal,
+) {
   try {
     const answer = await listSigningIdentities({
       client: api,
       path: { project_id: projectId },
+      signal,
     })
     return answer.identities
   } catch {
+    if (signal.aborted) throw signal.reason
     return []
   }
 }
 
 /** What Home itself lists. "Needs you" reads the same answers. */
-export function homeQueries() {
+export function homeQueries(includeRunners = true) {
   const role = () => session().role
-  const seesRunners = () => can(role(), 'runners:read')
+  const seesRunners = () => includeRunners && can(role(), 'runners:read')
   const builds = useQuery(() =>
     scoped(listBuildsOptions({ client: client(), query: { limit: 50 } })),
   )
   const insights = useQuery(() =>
-    spared(
-      scoped(
-        getBuildInsightsOptions({
-          client: client(),
-          query: { days: INSIGHTS_DAYS },
-        }),
-      ),
+    optional(
+      getBuildInsightsOptions({
+        client: client(),
+        query: { days: INSIGHTS_DAYS },
+      }),
     ),
   )
   const projects = useQuery(() =>
     scoped(listProjectsOptions({ client: client(), query: { limit: 100 } })),
   )
-  const runners = useQuery(() => {
-    const options = spared(
-      scoped(listRunnersOptions({ client: client(), query: { limit: 1 } })),
-    )
-    return {
-      ...options,
-      enabled: options.enabled && seesRunners(),
-    }
-  })
+  const runners = useQuery(() =>
+    when(
+      optional(listRunnersOptions({ client: client(), query: { limit: 1 } })),
+      seesRunners(),
+    ),
+  )
   return { builds, insights, projects, runners, seesRunners }
 }
 
@@ -93,49 +95,44 @@ export function homeQueries() {
  * Everything that needs someone now, broken things first. Reading it waits
  * for the answers, so read it under `<Loading>`.
  */
-export function useNeeds(): () => Array<Need> {
+export function useNeeds(
+  sharedHome?: ReturnType<typeof homeQueries>,
+): () => Array<Need> {
   const role = () => session().role
   const repairs = () => can(role(), 'integrations:write')
   const seesSigning = () => seesEveryApp(role())
 
-  const { builds, insights, projects, runners, seesRunners } = homeQueries()
-  const incidents = useQuery(() => {
-    const options = spared(
-      scoped(
+  const { builds, insights, projects, runners, seesRunners } =
+    sharedHome ?? homeQueries()
+  const incidents = useQuery(() =>
+    when(
+      optional(
         listOperatorIncidentsOptions({
           client: client(),
           query: { status: 'open' },
         }),
       ),
-    )
-    return { ...options, enabled: options.enabled && repairs() }
-  })
-  const inbox = useQuery(() =>
-    spared(scoped(getInboxOptions({ client: client() }))),
-  )
-  const releases = useQuery(() =>
-    spared(
-      scoped(listReleasesOptions({ client: client(), query: { limit: 200 } })),
+      repairs(),
     ),
   )
+  const inbox = useQuery(() => optional(getInboxOptions({ client: client() })))
+  const releases = useQuery(() =>
+    optional(listReleasesOptions({ client: client(), query: { limit: 200 } })),
+  )
   const agents = useQuery(() =>
-    spared(
-      scoped(
-        listApprovalRequestsOptions({
-          client: client(),
-          query: { status: 'pending', limit: 20 },
-        }),
-      ),
+    optional(
+      listApprovalRequestsOptions({
+        client: client(),
+        query: { status: 'pending', limit: 20 },
+      }),
     ),
   )
   const feedback = useQuery(() =>
-    spared(
-      scoped(
-        listRecentFeedbackOptions({
-          client: client(),
-          query: { days: FEEDBACK_DAYS },
-        }),
-      ),
+    optional(
+      listRecentFeedbackOptions({
+        client: client(),
+        query: { days: FEEDBACK_DAYS },
+      }),
     ),
   )
   // Signing reminders look across every app, so only people who can see
@@ -152,20 +149,20 @@ export function useNeeds(): () => Array<Need> {
       // Shaped like a generated key, so a signing change asks it again.
       queryKey: [instance.id, { _id: SIGNING_EVERYWHERE, tags: ['Projects'] }],
       enabled: !!token && seesSigning(),
-      queryFn: async () => {
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
         const { projects: every } = await cache.ensureQueryData({
           queryKey: apps.queryKey,
           queryFn: apps.queryFn,
         })
         const found = await Promise.all(
-          every.map((project) => signingOf(api, project.id)),
+          every.map((project) => signingOf(api, project.id, signal)),
         )
         return found.flat()
       },
     }
   })
 
-  return () => {
+  return createMemo(() => {
     const now = nowSeconds()
     // Expiry moves by the day; the hour keeps the list still between ticks.
     const hour = Math.floor(now / HOUR) * HOUR
@@ -188,5 +185,5 @@ export function useNeeds(): () => Array<Need> {
       ...agentNeeds(answer(agents)?.approval_requests ?? [], now),
       ...feedbackNeeds(answer(feedback)?.feedback ?? [], now),
     ])
-  }
+  })
 }

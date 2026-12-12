@@ -67,15 +67,3 @@ export const demoReleaseNotes: Array<VersionReleaseNotes> = [
     updated_at: ago(9000),
   },
 ]
-
-/** Notes a "Draft from commits" returns, by project. */
-export function demoDraftNotes(
-  commitTitles: Array<string>,
-  sinceVersion: string | null,
-) {
-  const text = [...new Set(commitTitles)]
-    .slice(0, 12)
-    .map((title) => `• ${title}`)
-    .join('\n')
-  return { text, since_version: sinceVersion }
-}

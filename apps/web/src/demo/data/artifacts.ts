@@ -1,214 +1,94 @@
 import { BUILD_IDS, ago } from '../seed'
 import type { Artifact } from '@oore/client/models'
 
+const TYPES = new Map<string, Artifact['artifact_type']>([
+  ['generic', 'generic'],
+  ['aab', 'aab'],
+  ['ipa', 'ipa'],
+  ['apk', 'apk'],
+])
+
+const iosMeta = (
+  bundle_identifier: string,
+  display_name: string,
+  version: string,
+  build_number: string,
+  effective_export_method = 'release-testing',
+): Artifact['metadata'] => ({
+  ios_app: { bundle_identifier, display_name, version, build_number },
+  ios_signing: { bundle_ids: [bundle_identifier], effective_export_method },
+})
+
+const androidMeta = (
+  version_name: string,
+  version_code: string,
+  extra?: Record<string, string | number>,
+): Artifact['metadata'] => ({
+  ...extra,
+  android_app: { version_name, version_code },
+})
+
+const META = new Map<string, Artifact['metadata']>([
+  ['art-device-047', { device_capture: true }],
+  [
+    'art-005',
+    iosMeta('build.oore.fluttershop', 'Flutter Shop', '2.4.0', '141'),
+  ],
+  ['art-001', androidMeta('2.4.0', '141', { abi: 'armeabi-v7a', minSdk: 21 })],
+  ['art-002', androidMeta('2.4.0', '141', { abi: 'arm64-v8a', minSdk: 21 })],
+  ['art-003', androidMeta('2.7.0', '46', { buildType: 'debug' })],
+  ['art-004', iosMeta('build.oore.fluttershop', 'Flutter Shop', '1.4.0', '84')],
+  ['art-006', androidMeta('3.2.0', '132')],
+  [
+    'art-007',
+    iosMeta('build.oore.nativepayments', 'Native Payments', '3.2.0', '132'),
+  ],
+  ['art-008', androidMeta('2.6.0', '146')],
+  [
+    'art-009',
+    iosMeta('build.oore.fluttershop', 'Flutter Shop', '2.6.0', '146', 'ad-hoc'),
+  ],
+])
+
+const B = BUILD_IDS
+const APK = 'build/app/outputs/flutter-apk'
+
+// buildId|id|name|type|path|size|ago|checksum
+const ROWS = `
+${B.deviceTestsFailed}|art-device-047|device-failure-UI-tests--Android-.png|generic|.oore/device-captures/UI-tests--Android-.png|184320|4985|7c1d9e0f2a3b
+${B.failedPublish1}|art-aab-141|app-release.aab|aab|build/app/outputs/bundle/release/app-release.aab|40054374|3000|9a8b7c6d5e4f
+${B.succeeded1}|art-005|FlutterShop.ipa|ipa|build/ios/ipa/FlutterShop.ipa|32505856|7020|c3d4e5f6a7b8
+${B.succeeded1}|art-001|app-armeabi-v7a-release.apk|apk|${APK}/app-armeabi-v7a-release.apk|19084288|7020|a1b2c3d4e5f6
+${B.succeeded1}|art-002|app-arm64-v8a-release.apk|apk|${APK}/app-arm64-v8a-release.apk|20054016|7020|b2c3d4e5f6a7
+${B.succeeded2}|art-003|app-debug.apk|apk|${APK}/app-debug.apk|44695552|14160|
+${B.succeeded3}|art-004|FlutterShop.ipa|ipa|build/ios/ipa/FlutterShop.ipa|32505856|28260|c3d4e5f6a7b8
+${B.succeeded6}|art-006|native-payments-release.apk|apk|${APK}/app-release.apk|24117248|171540|d4e5f6a7b8c9
+${B.succeeded6}|art-007|NativePayments.ipa|ipa|build/ios/ipa/NativePayments.ipa|35651584|171540|e5f6a7b8c9d0
+${B.succeeded8}|art-008|flutter-shop-release.apk|apk|${APK}/app-release.apk|22649241|240|f6a7b8c9d0e1
+${B.succeeded8}|art-009|FlutterShop.ipa|ipa|build/ios/ipa/FlutterShop.ipa|33240883|240|a7b8c9d0e1f2
+`
+  .trim()
+  .split('\n')
+
 interface DemoArtifactData {
   [buildId: string]: Array<Artifact>
 }
 
-export const demoArtifacts: DemoArtifactData = {
-  [BUILD_IDS.deviceTestsFailed]: [
-    {
-      id: 'art-device-047',
-      build_id: BUILD_IDS.deviceTestsFailed,
-      name: 'device-failure-UI-tests--Android-.png',
-      artifact_type: 'generic',
-      file_path: '.oore/device-captures/UI-tests--Android-.png',
-      file_size: 184320,
-      checksum: 'sha256:7c1d9e0f2a3b...',
-      metadata: { device_capture: true },
-      state: 'available',
-      created_at: ago(4985),
-    },
-  ],
-  [BUILD_IDS.failedPublish1]: [
-    {
-      id: 'art-aab-141',
-      build_id: BUILD_IDS.failedPublish1,
-      name: 'app-release.aab',
-      artifact_type: 'aab',
-      file_path: 'build/app/outputs/bundle/release/app-release.aab',
-      file_size: 40054374,
-      checksum: 'sha256:9a8b7c6d5e4f...',
-      metadata: {},
-      state: 'available',
-      created_at: ago(3000),
-    },
-  ],
-  [BUILD_IDS.succeeded1]: [
-    {
-      id: 'art-005',
-      build_id: BUILD_IDS.succeeded1,
-      name: 'FlutterShop.ipa',
-      artifact_type: 'ipa',
-      file_path: 'build/ios/ipa/FlutterShop.ipa',
-      file_size: 32505856,
-      checksum: 'sha256:c3d4e5f6a7b8...',
-      metadata: {
-        ios_app: {
-          bundle_identifier: 'build.oore.fluttershop',
-          display_name: 'Flutter Shop',
-          version: '2.4.0',
-          build_number: '141',
-        },
-        ios_signing: {
-          bundle_ids: ['build.oore.fluttershop'],
-          effective_export_method: 'release-testing',
-        },
-      },
-      state: 'available',
-      created_at: ago(7020),
-    },
-    {
-      id: 'art-001',
-      build_id: BUILD_IDS.succeeded1,
-      name: 'app-armeabi-v7a-release.apk',
-      artifact_type: 'apk',
-      file_path: 'build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk',
-      file_size: 19084288,
-      checksum: 'sha256:a1b2c3d4e5f6...',
-      metadata: {
-        abi: 'armeabi-v7a',
-        minSdk: 21,
-        android_app: { version_name: '2.4.0', version_code: '141' },
-      },
-      state: 'available',
-      created_at: ago(7020),
-    },
-    {
-      id: 'art-002',
-      build_id: BUILD_IDS.succeeded1,
-      name: 'app-arm64-v8a-release.apk',
-      artifact_type: 'apk',
-      file_path: 'build/app/outputs/flutter-apk/app-arm64-v8a-release.apk',
-      file_size: 20054016,
-      checksum: 'sha256:b2c3d4e5f6a7...',
-      metadata: {
-        abi: 'arm64-v8a',
-        minSdk: 21,
-        android_app: { version_name: '2.4.0', version_code: '141' },
-      },
-      state: 'available',
-      created_at: ago(7020),
-    },
-  ],
-  [BUILD_IDS.succeeded2]: [
-    {
-      id: 'art-003',
-      build_id: BUILD_IDS.succeeded2,
-      name: 'app-debug.apk',
-      artifact_type: 'apk',
-      file_path: 'build/app/outputs/flutter-apk/app-debug.apk',
-      file_size: 44695552,
-      metadata: {
-        buildType: 'debug',
-        android_app: { version_name: '2.7.0', version_code: '46' },
-      },
-      state: 'available',
-      created_at: ago(14160),
-    },
-  ],
-  [BUILD_IDS.succeeded3]: [
-    {
-      id: 'art-004',
-      build_id: BUILD_IDS.succeeded3,
-      name: 'FlutterShop.ipa',
-      artifact_type: 'ipa',
-      file_path: 'build/ios/ipa/FlutterShop.ipa',
-      file_size: 32505856,
-      checksum: 'sha256:c3d4e5f6a7b8...',
-      metadata: {
-        ios_app: {
-          bundle_identifier: 'build.oore.fluttershop',
-          display_name: 'Flutter Shop',
-          version: '1.4.0',
-          build_number: '84',
-        },
-        ios_signing: {
-          bundle_ids: ['build.oore.fluttershop'],
-          effective_export_method: 'release-testing',
-        },
-      },
-      state: 'available',
-      created_at: ago(28260),
-    },
-  ],
-  [BUILD_IDS.succeeded6]: [
-    {
-      id: 'art-006',
-      build_id: BUILD_IDS.succeeded6,
-      name: 'native-payments-release.apk',
-      artifact_type: 'apk',
-      file_path: 'build/app/outputs/flutter-apk/app-release.apk',
-      file_size: 24117248,
-      checksum: 'sha256:d4e5f6a7b8c9...',
-      metadata: {
-        android_app: { version_name: '3.2.0', version_code: '132' },
-      },
-      state: 'available',
-      created_at: ago(171540),
-    },
-    {
-      id: 'art-007',
-      build_id: BUILD_IDS.succeeded6,
-      name: 'NativePayments.ipa',
-      artifact_type: 'ipa',
-      file_path: 'build/ios/ipa/NativePayments.ipa',
-      file_size: 35651584,
-      checksum: 'sha256:e5f6a7b8c9d0...',
-      metadata: {
-        ios_app: {
-          bundle_identifier: 'build.oore.nativepayments',
-          display_name: 'Native Payments',
-          version: '3.2.0',
-          build_number: '132',
-        },
-        ios_signing: {
-          bundle_ids: ['build.oore.nativepayments'],
-          effective_export_method: 'release-testing',
-        },
-      },
-      state: 'available',
-      created_at: ago(171540),
-    },
-  ],
-  // The newest FlutterShop build: what a tester installs first.
-  [BUILD_IDS.succeeded8]: [
-    {
-      id: 'art-008',
-      build_id: BUILD_IDS.succeeded8,
-      name: 'flutter-shop-release.apk',
-      artifact_type: 'apk',
-      file_path: 'build/app/outputs/flutter-apk/app-release.apk',
-      file_size: 22649241,
-      checksum: 'sha256:f6a7b8c9d0e1...',
-      metadata: {
-        android_app: { version_name: '2.6.0', version_code: '146' },
-      },
-      state: 'available',
-      created_at: ago(240),
-    },
-    {
-      id: 'art-009',
-      build_id: BUILD_IDS.succeeded8,
-      name: 'FlutterShop.ipa',
-      artifact_type: 'ipa',
-      file_path: 'build/ios/ipa/FlutterShop.ipa',
-      file_size: 33240883,
-      checksum: 'sha256:a7b8c9d0e1f2...',
-      metadata: {
-        ios_app: {
-          bundle_identifier: 'build.oore.fluttershop',
-          display_name: 'Flutter Shop',
-          version: '2.6.0',
-          build_number: '146',
-        },
-        ios_signing: {
-          bundle_ids: ['build.oore.fluttershop'],
-          effective_export_method: 'ad-hoc',
-        },
-      },
-      state: 'available',
-      created_at: ago(240),
-    },
-  ],
+export const demoArtifacts: DemoArtifactData = {}
+for (const line of ROWS) {
+  const [build_id, id, name, rawType, file_path, size, createdAgo, checksum] =
+    line.split('|')
+  const item: Artifact = {
+    id,
+    build_id,
+    name,
+    artifact_type: TYPES.get(rawType) ?? 'generic',
+    file_path,
+    file_size: Number(size),
+    metadata: META.get(id) ?? {},
+    state: 'available',
+    created_at: ago(Number(createdAgo)),
+  }
+  if (checksum) item.checksum = `sha256:${checksum}...`
+  ;(demoArtifacts[build_id] ??= []).push(item)
 }

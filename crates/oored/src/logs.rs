@@ -1,3 +1,6 @@
+use crate::util::ApiFailure;
+use crate::util::log_internal_err;
+use crate::util::{bad_request, forbidden, internal_err, not_found, unauthorized};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -9,7 +12,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use oore_contract::{
-    ApiError, AppendBuildLogsRequest, AppendBuildLogsResponse, BuildLogChunk, BuildLogsResponse,
+    AppendBuildLogsRequest, AppendBuildLogsResponse, BuildLogChunk, BuildLogsResponse,
     StreamTokenResponse,
 };
 use serde::Deserialize;
@@ -28,9 +31,9 @@ use crate::runners::RunnerAuth;
 use crate::scheduler::{BuildLogEvent, BuildStateEvent};
 use crate::session::{AuthSource, SessionInfo};
 use crate::token::{generate_token, hash_token};
-use crate::util::{api_err, log_api_err, map_store_error, now_unix};
+use crate::util::{api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 /// Maximum number of log lines stored per build.
 const MAX_LOG_LINES_PER_BUILD: i64 = 10_000;
@@ -363,8 +366,8 @@ fn wants_plain_text(headers: &HeaderMap) -> bool {
         })
 }
 
-fn invalid_log_query(message: &str) -> (StatusCode, Json<ApiError>) {
-    api_err(StatusCode::BAD_REQUEST, "invalid_input", message)
+fn invalid_log_query(message: &str) -> ApiFailure {
+    bad_request("invalid_input", message)
 }
 
 #[derive(Debug, Deserialize)]
@@ -375,20 +378,20 @@ pub struct SseTokenQuery {
 async fn load_build_project_id(
     pool: &sqlx::SqlitePool,
     build_id: &str,
-) -> Result<String, (StatusCode, Json<ApiError>)> {
+) -> Result<String, ApiFailure> {
     sqlx::query_scalar("SELECT project_id FROM builds WHERE id = ?1")
         .bind(build_id)
         .fetch_optional(pool)
         .await
         .map_err(map_store_error("Failed to fetch build"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))
+        .ok_or_else(|| not_found("not_found", "Build not found"))
 }
 
 pub(crate) async fn require_build_log_read(
     pool: &sqlx::SqlitePool,
     session: &SessionInfo,
     build_id: &str,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+) -> Result<(), ApiFailure> {
     require_build_permission(pool, session, build_id, ProjectPermission::Read).await
 }
 
@@ -398,16 +401,12 @@ pub(crate) async fn require_build_permission(
     session: &SessionInfo,
     build_id: &str,
     permission: ProjectPermission,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+) -> Result<(), ApiFailure> {
     let project_id = load_build_project_id(pool, build_id).await?;
     // Log streams outlive the request scope, so apply the token's app list
     // from the session itself.
     if !session.allows_project(&project_id) {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Build not found",
-        ));
+        return Err(not_found("not_found", "Build not found"));
     }
     let effective = resolve_effective_project_role(
         pool,
@@ -455,10 +454,9 @@ async fn require_current_stream_authorization(
     pool: &sqlx::SqlitePool,
     authorization: &StreamAuthorization,
     build_id: &str,
-) -> Result<SessionInfo, (StatusCode, Json<ApiError>)> {
+) -> Result<SessionInfo, ApiFailure> {
     if authorization.expires_at <= now_unix() {
-        return Err(api_err(
-            StatusCode::UNAUTHORIZED,
+        return Err(unauthorized(
             "stream_authorization_ended",
             "Stream authorization expired",
         ));
@@ -469,8 +467,7 @@ async fn require_current_stream_authorization(
         .map_err(map_store_error("Failed to validate stream authorization"))?
         .filter(|session| session.user_id == authorization.user_id)
         .ok_or_else(|| {
-            api_err(
-                StatusCode::UNAUTHORIZED,
+            unauthorized(
                 "stream_authorization_ended",
                 "Stream authorization is no longer active",
             )
@@ -553,8 +550,7 @@ pub async fn append_build_logs(
 ) -> ApiResult<AppendBuildLogsResponse> {
     // Verify runner identity matches the path
     if runner_auth.runner_id != runner_id {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "runner_mismatch",
             "Runner token does not match the requested runner ID",
         ));
@@ -568,12 +564,11 @@ pub async fn append_build_logs(
         .fetch_optional(&pool)
         .await
         .map_err(map_store_error("Failed to fetch build"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
+        .ok_or_else(|| not_found("not_found", "Build not found"))?;
 
     let build_runner_id: Option<String> = build_row.get("runner_id");
     if build_runner_id.as_deref() != Some(&runner_id) {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "runner_mismatch",
             "This build is not assigned to your runner",
         ));
@@ -586,14 +581,7 @@ pub async fn append_build_logs(
     let now = now_unix();
     let appended = store_log_chunks(&pool, &job_id, &req.chunks, now)
         .await
-        .map_err(|e| {
-            error!(error = %e, build_id = %job_id, "failed to store build log chunks");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to insert log chunk",
-            )
-        })?;
+        .map_err(crate::util::map_store_error("Failed to insert log chunk"))?;
 
     info!(
         build_id = %job_id,
@@ -709,7 +697,7 @@ pub async fn get_build_logs(
     Path(build_id): Path<String>,
     Query(params): Query<GetBuildLogsQuery>,
     headers: HeaderMap,
-) -> Result<Response, (StatusCode, Json<ApiError>)> {
+) -> Result<Response, ApiFailure> {
     let pool = state.db.clone();
     require_build_log_read(&pool, &auth.0, &build_id).await?;
 
@@ -753,11 +741,7 @@ pub async fn get_build_logs(
 
     let store_error = |e: sqlx::Error| {
         error!(error = %e, "failed to fetch build logs");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to fetch build logs",
-        )
+        internal_err("store_error", "Failed to fetch build logs")
     };
 
     let response = if step.is_none() && search.is_none() && tail.is_none() {
@@ -856,13 +840,10 @@ pub async fn create_stream_token(
     let pool = state.db.clone();
     require_build_log_read(&pool, &auth.0, &build_id).await?;
 
-    let credential_hash = hash_token(crate::util::extract_bearer(&headers).ok_or_else(|| {
-        api_err(
-            StatusCode::UNAUTHORIZED,
-            "missing_auth",
-            "Authentication required",
-        )
-    })?);
+    let credential_hash = hash_token(
+        crate::util::extract_bearer(&headers)
+            .ok_or_else(|| unauthorized("missing_auth", "Authentication required"))?,
+    );
     let (token, expires_at) = state
         .stream_tokens
         .create(&auth.0, credential_hash, &build_id)
@@ -889,7 +870,7 @@ pub async fn stream_build_logs(
     Path(build_id): Path<String>,
     Query(sse_query): Query<SseTokenQuery>,
     headers: axum::http::HeaderMap,
-) -> Result<axum::response::Response, (StatusCode, Json<ApiError>)> {
+) -> Result<axum::response::Response, ApiFailure> {
     // Authenticate: ?token= accepts ONLY short-lived stream tokens (never session tokens).
     // Authorization header accepts full session tokens for non-browser clients (curl, etc.).
     // This prevents long-lived session tokens from appearing in URL query strings.
@@ -899,15 +880,12 @@ pub async fn stream_build_logs(
     let authorization = if let Some(qt) = query_token {
         // Query param: must be a valid one-use stream token — reject if not
         let entry = state.stream_tokens.consume(qt).ok_or_else(|| {
-            api_err(
-                StatusCode::UNAUTHORIZED,
-                "invalid_stream_token",
+            unauthorized("invalid_stream_token",
                 "Invalid or expired stream token (obtain one via POST /v1/builds/{build_id}/stream-token)",
             )
         })?;
         if entry.build_id != build_id {
-            return Err(api_err(
-                StatusCode::FORBIDDEN,
+            return Err(forbidden(
                 "stream_token_build_mismatch",
                 "Stream token is not valid for this build",
             ));
@@ -919,18 +897,11 @@ pub async fn stream_build_logs(
             .sessions
             .validate_session(ht)
             .await
-            .map_err(log_api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
+            .map_err(log_internal_err(
                 "session_error",
                 "Session validation failed",
             ))?
-            .ok_or_else(|| {
-                api_err(
-                    StatusCode::UNAUTHORIZED,
-                    "invalid_session",
-                    "Invalid or expired session token",
-                )
-            })?;
+            .ok_or_else(|| unauthorized("invalid_session", "Invalid or expired session token"))?;
         StreamAuthorization {
             user_id: session.user_id,
             credential_hash: hash_token(ht),
@@ -938,8 +909,7 @@ pub async fn stream_build_logs(
             expires_at: (now_unix() + STREAM_TOKEN_TTL_SECS).min(session.expires_at),
         }
     } else {
-        return Err(api_err(
-            StatusCode::UNAUTHORIZED,
+        return Err(unauthorized(
             "missing_auth",
             "Authentication required (pass token query param or Authorization header)",
         ));

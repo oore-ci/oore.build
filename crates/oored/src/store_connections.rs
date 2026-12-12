@@ -7,16 +7,16 @@
 //! Store Connect); those are listed as overrides. Without a connection,
 //! pipelines keep working with their own settings as before.
 
+use crate::util::ApiFailure;
+use crate::util::{bad_request, conflict, not_found};
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, AppStoreConnectionTestResponse, GooglePlayCredentialsTestResponse,
-    ProjectAppStoreConnection, ProjectGooglePlayConnection, ProjectStoreOverride,
-    ProjectStoresResponse, PublishStore, UpdateProjectAppStoreConnectionRequest,
-    UpdateProjectGooglePlayConnectionRequest,
+    AppStoreConnectionTestResponse, GooglePlayCredentialsTestResponse, ProjectAppStoreConnection,
+    ProjectGooglePlayConnection, ProjectStoreOverride, ProjectStoresResponse, PublishStore,
+    UpdateProjectAppStoreConnectionRequest, UpdateProjectGooglePlayConnectionRequest,
 };
 use sqlx::{FromRow, SqlitePool};
 use tracing::{info, warn};
@@ -25,15 +25,11 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::app_store_connect::AppStoreConnect;
 use crate::extractors::AuthUser;
-use crate::project_rbac::{
-    ProjectPermission, require_project_permission, resolve_effective_project_role,
-};
+use crate::project_rbac::{ProjectPermission, require_project_permission};
 use crate::secrets::{resolve_secret_value, secret_name_visible, visible_secret_version};
-use crate::store::write_audit_log;
-use crate::util::{api_err, now_unix};
+use crate::util::now_unix;
 
-type ApiFailure = (StatusCode, Json<ApiError>);
-type ApiResult<T> = Result<Json<T>, ApiFailure>;
+use crate::util::ApiResult;
 
 const GOOGLE_PLAY: &str = "google_play";
 const APP_STORE: &str = "app_store";
@@ -110,7 +106,7 @@ pub(crate) async fn pipeline_google_play_connection(
 use crate::util::store_error;
 
 fn invalid(code: &'static str, message: impl Into<String>) -> ApiFailure {
-    api_err(StatusCode::BAD_REQUEST, code, message)
+    bad_request(code, message)
 }
 
 async fn require_project(
@@ -119,22 +115,20 @@ async fn require_project(
     project_id: &str,
     permission: ProjectPermission,
 ) -> Result<(), ApiFailure> {
-    let role = resolve_effective_project_role(
+    let role = crate::project_rbac::require_project_access(
         &state.db,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         project_id,
-        &auth.0.auth_source,
+        ProjectPermission::Read,
     )
     .await?;
-    require_project_permission(&role, ProjectPermission::Read)?;
     let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM projects WHERE id = ?1")
         .bind(project_id)
         .fetch_optional(&state.db)
         .await
         .map_err(|e| store_error("Failed to load the app", e))?;
     if exists.is_none() {
-        return Err(api_err(StatusCode::NOT_FOUND, "not_found", "App not found"));
+        return Err(not_found("not_found", "App not found"));
     }
     require_project_permission(&role, permission)
 }
@@ -325,7 +319,7 @@ async fn audit(
     details: serde_json::Value,
 ) {
     let details = details.to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&auth.0.user_id),
         action,
@@ -507,8 +501,7 @@ pub async fn delete_project_google_play_connection(
     .await
     .map_err(|e| store_error("Failed to disconnect Google Play", e))?;
     if !dependents.is_empty() {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "store_connection_in_use",
             format!(
                 "{} upload to Google Play with this connection. Turn their uploads off first.",

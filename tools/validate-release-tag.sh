@@ -8,17 +8,9 @@ fi
 
 tag="$1"
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-workspace_version="$(awk '
-  $0 == "[workspace.package]" { inside = 1; next }
-  inside && /^\[/ { exit }
-  inside && /^[[:space:]]*version[[:space:]]*=/ {
-    value = $0
-    sub(/^[^=]*=[[:space:]]*"/, "", value)
-    sub(/"[[:space:]]*$/, "", value)
-    print value
-    exit
-  }
-' "$root_dir/Cargo.toml")"
+# shellcheck source=tools/release-lib.sh
+source "$root_dir/tools/release-lib.sh"
+workspace_version="$(workspace_version "$root_dir/Cargo.toml")"
 
 [[ "$workspace_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
   echo "Cargo.toml has no valid workspace package version." >&2

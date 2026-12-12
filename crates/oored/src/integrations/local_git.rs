@@ -1,3 +1,6 @@
+use crate::util::ApiFailure;
+use crate::util::log_internal_err;
+use crate::util::{bad_request, conflict, forbidden, internal_err, not_found};
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -6,9 +9,9 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{ConnectInfo, Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use oore_contract::{
-    ApiError, BrowseLocalGitDirectoriesResponse, CreateLocalGitIntegrationRequest,
+    BrowseLocalGitDirectoriesResponse, CreateLocalGitIntegrationRequest,
     CreateLocalGitIntegrationResponse, Integration, IntegrationRepository,
     ListIntegrationsResponse, LocalGitDirectoryEntry, LocalGitPathSuggestion, OkResponse,
 };
@@ -21,47 +24,34 @@ use super::{delete_integration_records, row_to_integration};
 use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
-use crate::store::write_audit_log;
-use crate::util::{api_err, log_api_err, map_store_error, now_unix};
+use crate::util::{map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 const MAX_BROWSE_DIRECTORY_ENTRIES: usize = 300;
 
-pub(crate) fn normalize_repo_path(
-    raw: &str,
-    field: &str,
-) -> Result<PathBuf, (StatusCode, Json<ApiError>)> {
+pub(crate) fn normalize_repo_path(raw: &str, field: &str) -> Result<PathBuf, ApiFailure> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            format!("{field} is required"),
-        ));
+        return Err(bad_request("invalid_input", format!("{field} is required")));
     }
 
     let candidate = PathBuf::from(trimmed);
     if !candidate.is_absolute() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             format!("{field} must be an absolute path"),
         ));
     }
 
     std::fs::canonicalize(&candidate).map_err(|_| {
-        api_err(
-            StatusCode::BAD_REQUEST,
+        bad_request(
             "invalid_input",
             format!("{field} does not exist or is not accessible"),
         )
     })
 }
 
-pub(crate) fn assert_git_repo(
-    path: &std::path::Path,
-    field: &str,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+pub(crate) fn assert_git_repo(path: &std::path::Path, field: &str) -> Result<(), ApiFailure> {
     let path_str = path.to_string_lossy().into_owned();
 
     let inside = Command::new("git")
@@ -89,8 +79,7 @@ pub(crate) fn assert_git_repo(
         return Ok(());
     }
 
-    Err(api_err(
-        StatusCode::BAD_REQUEST,
+    Err(bad_request(
         "invalid_repository",
         format!("{field} is not a valid git repository"),
     ))
@@ -111,7 +100,7 @@ pub(crate) fn resolve_default_branch(path: &std::path::Path) -> Option<String> {
 pub(crate) async fn resolve_branch_commit(
     repo_path: &str,
     branch: &str,
-) -> Result<super::BranchHead, (StatusCode, Json<ApiError>)> {
+) -> Result<super::BranchHead, ApiFailure> {
     let repo_path = repo_path.to_string();
     let branch = branch.to_string();
     tokio::task::spawn_blocking(move || {
@@ -126,29 +115,21 @@ pub(crate) async fn resolve_branch_commit(
                 "--",
             ])
             .output()
-            .map_err(log_api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
+            .map_err(log_internal_err(
                 "git_error",
                 "Failed to inspect the local repository",
             ))?;
         if !output.status.success() {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_ref",
                 format!("Branch '{branch}' was not found in the linked repository"),
             ));
         }
-        parse_branch_head(&String::from_utf8_lossy(&output.stdout)).ok_or_else(|| {
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "git_error",
-                "Git returned an invalid commit identifier",
-            )
-        })
+        parse_branch_head(&String::from_utf8_lossy(&output.stdout))
+            .ok_or_else(|| internal_err("git_error", "Git returned an invalid commit identifier"))
     })
     .await
-    .map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    .map_err(log_internal_err(
         "git_error",
         "Failed to inspect the local repository",
     ))?
@@ -172,7 +153,7 @@ pub(crate) async fn compare_commits(
     repo_path: &str,
     base: &str,
     head: &str,
-) -> Result<Vec<super::CommitSummary>, (StatusCode, Json<ApiError>)> {
+) -> Result<Vec<super::CommitSummary>, ApiFailure> {
     let repo_path = repo_path.to_string();
     let range = format!("{base}..{head}");
     tokio::task::spawn_blocking(move || {
@@ -186,14 +167,12 @@ pub(crate) async fn compare_commits(
                 &range,
             ])
             .output()
-            .map_err(log_api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
+            .map_err(log_internal_err(
                 "git_error",
                 "Failed to compare repository revisions",
             ))?;
         if !output.status.success() {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_ref",
                 "The previous or target commit is unavailable",
             ));
@@ -210,8 +189,7 @@ pub(crate) async fn compare_commits(
             .collect())
     })
     .await
-    .map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    .map_err(log_internal_err(
         "git_error",
         "Failed to compare repository revisions",
     ))?
@@ -223,9 +201,7 @@ struct LocalGitRepoInspection {
     repo_name: String,
 }
 
-async fn inspect_local_git_repo(
-    raw_path: &str,
-) -> Result<LocalGitRepoInspection, (StatusCode, Json<ApiError>)> {
+async fn inspect_local_git_repo(raw_path: &str) -> Result<LocalGitRepoInspection, ApiFailure> {
     let raw_path = raw_path.to_string();
     tokio::task::spawn_blocking(move || {
         let canonical_path = normalize_repo_path(&raw_path, "repository_path")?;
@@ -254,35 +230,24 @@ pub struct BrowseLocalGitDirectoriesQuery {
     pub path: Option<String>,
 }
 
-fn canonicalize_directory(raw: &str) -> Result<PathBuf, (StatusCode, Json<ApiError>)> {
+fn canonicalize_directory(raw: &str) -> Result<PathBuf, ApiFailure> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "path must not be empty",
-        ));
+        return Err(bad_request("invalid_input", "path must not be empty"));
     }
 
     let candidate = PathBuf::from(trimmed);
     if !candidate.is_absolute() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "path must be an absolute path",
         ));
     }
 
-    let canonical = std::fs::canonicalize(&candidate).map_err(|_| {
-        api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "path does not exist or is not accessible",
-        )
-    })?;
+    let canonical = std::fs::canonicalize(&candidate)
+        .map_err(|_| bad_request("invalid_input", "path does not exist or is not accessible"))?;
     if !canonical.is_dir() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "path must point to a directory",
         ));
@@ -353,8 +318,7 @@ pub async fn browse_local_git_directories(
             source_ip = %effective_ip,
             "blocked local git directory browsing from non-loopback client"
         );
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "loopback_required",
             "Local filesystem browsing is only available from loopback clients",
         ));
@@ -370,11 +334,7 @@ pub async fn browse_local_git_directories(
         };
 
         let read_dir = std::fs::read_dir(&current_path).map_err(|_| {
-            api_err(
-                StatusCode::BAD_REQUEST,
-                "invalid_input",
-                "path does not exist or is not accessible",
-            )
+            bad_request("invalid_input", "path does not exist or is not accessible")
         })?;
 
         let mut directories = Vec::new();
@@ -471,8 +431,7 @@ pub async fn create_local_git_integration(
     .await
     .map_err(map_store_error("Failed to check existing integrations"))?;
     if let Some(integration_id) = existing_id {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "already_exists",
             format!("Repository already connected via integration {integration_id}"),
         ));
@@ -528,7 +487,7 @@ pub async fn create_local_git_integration(
         "created_by": auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "integration_created",
@@ -627,13 +586,7 @@ pub async fn delete_local_git_integration(
     .fetch_optional(&pool)
     .await
     .map_err(map_store_error("Failed to query integration"))?
-    .ok_or_else(|| {
-        api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Local git integration not found",
-        )
-    })?;
+    .ok_or_else(|| not_found("not_found", "Local git integration not found"))?;
 
     let display_name: Option<String> = row.get("display_name");
 
@@ -647,7 +600,7 @@ pub async fn delete_local_git_integration(
         "deleted_by": auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "integration_deleted",

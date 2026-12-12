@@ -57,41 +57,14 @@ validate_safe_dev_dir() {
   esac
 }
 
-stop_previous_dev_daemon() {
-  if [[ ! -f "$OORE_DEV_DAEMON_PID_FILE" ]]; then
-    return 0
-  fi
-
-  local pid=""
-  pid="$(cat "$OORE_DEV_DAEMON_PID_FILE" 2>/dev/null || true)"
-  rm -f "$OORE_DEV_DAEMON_PID_FILE"
-
-  if [[ -z "$pid" ]]; then
-    return 0
-  fi
-
+stop_pid_file() {
+  local pid_file="$1" label="$2" pid=""
+  [[ -f "$pid_file" ]] || return 0
+  pid="$(cat "$pid_file" 2>/dev/null || true)"
+  rm -f "$pid_file"
+  [[ -n "$pid" ]] || return 0
   if kill -0 "$pid" >/dev/null 2>&1; then
-    log "Stopping previous dev daemon PID $pid..."
-    kill "$pid" >/dev/null 2>&1 || true
-    sleep 1
-  fi
-}
-
-stop_previous_tunnel() {
-  if [[ ! -f "$OORE_DEV_TUNNEL_PID_FILE" ]]; then
-    return 0
-  fi
-
-  local pid=""
-  pid="$(cat "$OORE_DEV_TUNNEL_PID_FILE" 2>/dev/null || true)"
-  rm -f "$OORE_DEV_TUNNEL_PID_FILE"
-
-  if [[ -z "$pid" ]]; then
-    return 0
-  fi
-
-  if kill -0 "$pid" >/dev/null 2>&1; then
-    log "Stopping previous Cloudflare tunnel PID $pid..."
+    log "Stopping previous $label PID $pid..."
     kill "$pid" >/dev/null 2>&1 || true
     sleep 1
   fi
@@ -237,11 +210,7 @@ open_setup_ui() {
     return 1
   fi
 
-  local backend_url="$OORE_DEV_DAEMON_URL"
-  if [[ -n "$OORE_DEV_PUBLIC_TUNNEL_URL" ]]; then
-    backend_url="$OORE_DEV_PUBLIC_TUNNEL_URL"
-  fi
-
+  local backend_url="${OORE_DEV_PUBLIC_TUNNEL_URL:-$OORE_DEV_DAEMON_URL}"
   local setup_url="${OORE_DEV_HOSTED_UI}/setup?backend=${backend_url}"
   log "Opening: $setup_url"
   open "$setup_url" >/dev/null 2>&1 || true
@@ -277,10 +246,7 @@ watch_setup() {
       instance_id="$(echo "$status_json" | sed -n 's/.*"instance_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
       printf '\nSetup complete! Instance ID: %s\n' "$instance_id"
       printf 'Your Oore dev instance is ready.\n\n'
-      local backend_url="$OORE_DEV_DAEMON_URL"
-      if [[ -n "$OORE_DEV_PUBLIC_TUNNEL_URL" ]]; then
-        backend_url="$OORE_DEV_PUBLIC_TUNNEL_URL"
-      fi
+      local backend_url="${OORE_DEV_PUBLIC_TUNNEL_URL:-$OORE_DEV_DAEMON_URL}"
       printf '  Dashboard:  %s\n' "$OORE_DEV_HOSTED_UI"
       printf '  API:        %s\n' "$backend_url"
       printf '  Docs:       https://docs.oore.build\n\n'
@@ -337,10 +303,7 @@ print_summary() {
   fi
   if [[ -n "$OORE_DEV_BOOTSTRAP_TOKEN" ]]; then
     log "Bootstrap token: $OORE_DEV_BOOTSTRAP_TOKEN"
-    local backend_url="$OORE_DEV_DAEMON_URL"
-    if [[ -n "$OORE_DEV_PUBLIC_TUNNEL_URL" ]]; then
-      backend_url="$OORE_DEV_PUBLIC_TUNNEL_URL"
-    fi
+    local backend_url="${OORE_DEV_PUBLIC_TUNNEL_URL:-$OORE_DEV_DAEMON_URL}"
     log "Setup UI: ${OORE_DEV_HOSTED_UI}/setup?backend=${backend_url}"
     log "Backend URL: $backend_url"
   fi
@@ -353,8 +316,8 @@ main() {
   have_cmd cargo || die "cargo is required"
   have_cmd curl || die "curl is required"
 
-  stop_previous_tunnel
-  stop_previous_dev_daemon
+  stop_pid_file "$OORE_DEV_TUNNEL_PID_FILE" 'Cloudflare tunnel'
+  stop_pid_file "$OORE_DEV_DAEMON_PID_FILE" 'dev daemon'
   assert_listen_port_free
   clean_dev_state
   mark_no_spotlight_index

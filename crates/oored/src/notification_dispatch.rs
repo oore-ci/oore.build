@@ -4,6 +4,7 @@
 //! dispatches notifications to configured channels when builds reach terminal
 //! states, runners go offline, or releases and rollouts change state.
 
+use crate::util::SqliteRowExt;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -516,6 +517,55 @@ fn approval_summary(payload: &serde_json::Value, bold: &str, escape: fn(&str) ->
     )
 }
 
+fn mattermost_envelope(text: String) -> serde_json::Value {
+    serde_json::json!({
+        "text": text,
+        "username": "Oore",
+        "icon_url": "https://static.oore.build/logo-avatar-192.png",
+    })
+}
+
+fn email_cta_button(link: Option<&str>, color: &str, label: &str, extra_p_style: &str) -> String {
+    link.map_or_default(|link| {
+        format!(
+            r#"<p{extra_p_style}><a href="{}" style="display: inline-block; background: {color}; color: white; padding: 8px 16px; border-radius: 6px; text-decoration: none;">{label}</a></p>"#,
+            html_escape(link)
+        )
+    })
+}
+
+fn render_email_card(header: Option<(&str, &str)>, body: &str, footer: bool) -> String {
+    let (header_html, card_style) = match header {
+        Some((color, title)) => (
+            format!(
+                r#"
+<div style="background: {color}; color: white; padding: 16px 24px; border-radius: 8px 8px 0 0;">
+  <h2 style="margin: 0;">{title}</h2>
+</div>"#
+            ),
+            "padding: 24px; border: 1px solid #e5e7eb; border-top: none; border-radius: 0 0 8px 8px;",
+        ),
+        None => (
+            String::new(),
+            "padding: 24px; border: 1px solid #e5e7eb; border-radius: 8px;",
+        ),
+    };
+    let footer_html = if footer {
+        r#"
+<p style="color: #9ca3af; font-size: 12px; text-align: center; margin-top: 16px;">Sent by Oore</p>"#
+    } else {
+        ""
+    };
+    format!(
+        r#"<!DOCTYPE html>
+<html><body style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 600px; margin: 0 auto;">{header_html}
+<div style="{card_style}">
+{body}
+</div>{footer_html}
+</body></html>"#
+    )
+}
+
 fn approval_mattermost_payload(
     payload: &serde_json::Value,
     link: Option<&str>,
@@ -527,32 +577,19 @@ fn approval_mattermost_payload(
     if let Some(link) = link {
         text.push_str(&format!(" [Review it]({link})"));
     }
-    serde_json::json!({
-        "text": text,
-        "username": "Oore",
-        "icon_url": "https://static.oore.build/logo-avatar-192.png",
-    })
+    mattermost_envelope(text)
 }
 
 fn approval_email_html(payload: &serde_json::Value, link: Option<&str>) -> (String, String) {
     let subject = approval_summary(payload, "", |value| value.to_string());
     let summary = html_escape(&subject);
-    let button = link.map_or_default(|link| {
-        format!(
-            r#"<p><a href="{}" style="display: inline-block; background: #111827; color: white; padding: 8px 16px; border-radius: 6px; text-decoration: none;">Review it</a></p>"#,
-            html_escape(link)
-        )
-    });
-    let html = format!(
-        r#"<!DOCTYPE html>
-<html><body style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 600px; margin: 0 auto;">
-<div style="padding: 24px; border: 1px solid #e5e7eb; border-radius: 8px;">
-  <p><strong>{summary}</strong></p>
-  <p>It runs only after someone who could do it themselves approves it. It expires in 24 hours.</p>
-  {button}
-</div>
-<p style="color: #9ca3af; font-size: 12px; text-align: center; margin-top: 16px;">Sent by Oore</p>
-</body></html>"#
+    let button = email_cta_button(link, "#111827", "Review it", "");
+    let html = render_email_card(
+        None,
+        &format!(
+            "  <p><strong>{summary}</strong></p>\n  <p>It runs only after someone who could do it themselves approves it. It expires in 24 hours.</p>\n  {button}"
+        ),
+        true,
     );
     (subject, html)
 }
@@ -665,11 +702,7 @@ fn signing_mattermost_payload(
     if let Some(link) = link {
         text.push_str(&format!(" [Replace it]({link})"));
     }
-    serde_json::json!({
-        "text": text,
-        "username": "Oore",
-        "icon_url": "https://static.oore.build/logo-avatar-192.png",
-    })
+    mattermost_envelope(text)
 }
 
 fn signing_email_html(payload: &serde_json::Value, link: Option<&str>) -> (String, String) {
@@ -678,23 +711,11 @@ fn signing_email_html(payload: &serde_json::Value, link: Option<&str>) -> (Strin
         .map_or_default(|(_, rest)| rest.to_string());
     let summary = html_escape(&subject);
     let advice = signing_advice(payload);
-    let button = link
-        .map_or_default(|link| {
-            format!(
-                r#"<p><a href="{}" style="display: inline-block; background: #111827; color: white; padding: 8px 16px; border-radius: 6px; text-decoration: none;">Replace it</a></p>"#,
-                html_escape(link)
-            )
-        });
-    let html = format!(
-        r#"<!DOCTYPE html>
-<html><body style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 600px; margin: 0 auto;">
-<div style="padding: 24px; border: 1px solid #e5e7eb; border-radius: 8px;">
-  <p><strong>{summary}</strong></p>
-  <p>{advice}</p>
-  {button}
-</div>
-<p style="color: #9ca3af; font-size: 12px; text-align: center; margin-top: 16px;">Sent by Oore</p>
-</body></html>"#
+    let button = email_cta_button(link, "#111827", "Replace it", "");
+    let html = render_email_card(
+        None,
+        &format!("  <p><strong>{summary}</strong></p>\n  <p>{advice}</p>\n  {button}"),
+        true,
     );
     (subject, html)
 }
@@ -778,7 +799,7 @@ async fn build_notification(
         return Ok(None);
     };
 
-    let trigger_actor: Option<String> = build_row.try_get("trigger_actor").ok().flatten();
+    let trigger_actor: Option<String> = build_row.opt("trigger_actor");
     let trigger_type: Option<String> = build_row.try_get("trigger_type").ok();
     let (actor_email, actor_login) = build_actor(trigger_type.as_deref(), trigger_actor);
     Ok(Some(Notification {
@@ -1204,30 +1225,24 @@ fn build_notification_payload(
     row: &sqlx::sqlite::SqliteRow,
     event: &BuildStateEvent,
 ) -> serde_json::Value {
-    let project_name: Option<String> = row.try_get("project_name").ok().flatten();
+    let project_name: Option<String> = row.opt("project_name");
     let rehearsal = row
         .try_get::<String, _>("config_snapshot")
         .ok()
         .and_then(|snapshot| serde_json::from_str::<serde_json::Value>(&snapshot).ok())
         .is_some_and(|snapshot| crate::builds::snapshot_rehearsal(&snapshot));
     // Every message names the pipeline, so a rehearsal says so there.
-    let pipeline_name: Option<String> = row
-        .try_get::<Option<String>, _>("pipeline_name")
-        .ok()
-        .flatten()
-        .map(|name| {
-            if rehearsal {
-                format!("{name} (rehearsal, nothing submitted)")
-            } else {
-                name
-            }
-        });
+    let pipeline_name: Option<String> = row.opt::<String>("pipeline_name").map(|name| {
+        if rehearsal {
+            format!("{name} (rehearsal, nothing submitted)")
+        } else {
+            name
+        }
+    });
 
     // A Succeeded build the store has not taken yet says so.
     let release_outcome = row
-        .try_get::<Option<String>, _>("release_states")
-        .ok()
-        .flatten()
+        .opt::<String>("release_states")
         .and_then(|states| BuildReleaseOutcome::from_state_list(&states));
 
     serde_json::json!({
@@ -1238,12 +1253,12 @@ fn build_notification_payload(
             "pipeline_id": row.try_get::<String, _>("pipeline_id").unwrap_or_default(),
             "build_number": row.try_get::<i64, _>("build_number").unwrap_or(0),
             "status": event.to_status,
-            "branch": row.try_get::<Option<String>, _>("branch").ok().flatten(),
-            "commit_sha": row.try_get::<Option<String>, _>("commit_sha").ok().flatten(),
+            "branch": row.opt::<String>("branch"),
+            "commit_sha": row.opt::<String>("commit_sha"),
             "trigger_type": row.try_get::<String, _>("trigger_type").unwrap_or_default(),
-            "trigger_actor": row.try_get::<Option<String>, _>("trigger_actor").ok().flatten(),
-            "started_at": row.try_get::<Option<i64>, _>("started_at").ok().flatten(),
-            "finished_at": row.try_get::<Option<i64>, _>("finished_at").ok().flatten(),
+            "trigger_actor": row.opt::<String>("trigger_actor"),
+            "started_at": row.opt::<i64>("started_at"),
+            "finished_at": row.opt::<i64>("finished_at"),
             "rehearsal": rehearsal,
             "release_outcome": release_outcome,
         },
@@ -1479,11 +1494,7 @@ fn feedback_mattermost_payload(payload: &serde_json::Value) -> serde_json::Value
                 .join(" · "),
         );
     }
-    serde_json::json!({
-        "text": text,
-        "username": "Oore",
-        "icon_url": "https://static.oore.build/logo-avatar-192.png",
-    })
+    mattermost_envelope(text)
 }
 
 fn feedback_email_html(payload: &serde_json::Value, link: Option<&str>) -> (String, String) {
@@ -1495,26 +1506,26 @@ fn feedback_email_html(payload: &serde_json::Value, link: Option<&str>) -> (Stri
         .map(|item| html_escape(item))
         .collect::<Vec<_>>()
         .join(" · ");
-    let button = link
-        .map_or_default(|link| {
-            format!(
-                r#"
-  <p style="margin-bottom: 0;"><a href="{}" style="display: inline-block; background: #2563eb; color: white; padding: 8px 16px; border-radius: 6px; text-decoration: none;">View feedback</a></p>"#,
-                html_escape(link)
+    let button = if link.is_some() {
+        format!(
+            "\n  {}",
+            email_cta_button(
+                link,
+                "#2563eb",
+                "View feedback",
+                r#" style="margin-bottom: 0;""#
             )
-        });
-    let html = format!(
-        r#"<!DOCTYPE html>
-<html><body style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 600px; margin: 0 auto;">
-<div style="background: #2563eb; color: white; padding: 16px 24px; border-radius: 8px 8px 0 0;">
-  <h2 style="margin: 0;">{heading}</h2>
-</div>
-<div style="padding: 24px; border: 1px solid #e5e7eb; border-top: none; border-radius: 0 0 8px 8px;">
-  <p style="white-space: pre-wrap; margin-top: 0;">{message}</p>
-  <p style="color: #6b7280; font-size: 14px;">{context}</p>{button}
-</div>
-<p style="color: #9ca3af; font-size: 12px; text-align: center; margin-top: 16px;">Sent by Oore</p>
-</body></html>"#
+        )
+    } else {
+        String::new()
+    };
+    let html = render_email_card(
+        Some(("#2563eb", &heading)),
+        &format!(
+            r#"  <p style="white-space: pre-wrap; margin-top: 0;">{message}</p>
+  <p style="color: #6b7280; font-size: 14px;">{context}</p>{button}"#
+        ),
+        true,
     );
     (subject, html)
 }
@@ -1774,13 +1785,8 @@ async fn dispatch_slack(
     let bot_token = decrypt_channel_field(channel_row, "encrypted_secret", encryption_key)
         .map_err(|e| anyhow::anyhow!("failed to decrypt channel {channel_id} bot token: {e}"))?;
 
-    let mentions = parse_slack_mentions(
-        channel_row
-            .try_get::<Option<String>, _>("slack_mentions_json")
-            .ok()
-            .flatten()
-            .as_deref(),
-    );
+    let mentions =
+        parse_slack_mentions(channel_row.opt::<String>("slack_mentions_json").as_deref());
     let mention = slack_mention(
         &mentions,
         bot_token.as_deref(),
@@ -1790,10 +1796,7 @@ async fn dispatch_slack(
     .await;
     // With a bot token and a channel ID, a release keeps one message that
     // is edited as it moves, and each change goes in its thread.
-    let slack_channel: Option<String> = channel_row
-        .try_get::<Option<String>, _>("slack_channel_id")
-        .ok()
-        .flatten();
+    let slack_channel: Option<String> = channel_row.opt::<String>("slack_channel_id");
     if notification.category == "release"
         && let (Some(release_id), Some(token), Some(slack_channel)) = (
             notification.release_id.as_deref(),
@@ -2315,18 +2318,14 @@ pub async fn send_test_email(config: &SmtpConfig) -> anyhow::Result<()> {
 }
 
 fn test_email_html() -> String {
-    format!(
-        r#"<!DOCTYPE html>
-<html><body style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 600px; margin: 0 auto;">
-<div style="background: #16a34a; color: white; padding: 16px 24px; border-radius: 8px 8px 0 0;">
-  <h2 style="margin: 0;">Oore — Test Notification</h2>
-</div>
-<div style="padding: 24px; border: 1px solid #e5e7eb; border-top: none; border-radius: 0 0 8px 8px;">
-  <p>This is a test notification from Oore. If you received this email, your SMTP configuration is working correctly.</p>
-  <p style="color: #6b7280; font-size: 14px;">Sent at {}</p>
-</div>
-</body></html>"#,
-        chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC")
+    render_email_card(
+        Some(("#16a34a", "Oore — Test Notification")),
+        &format!(
+            r#"  <p>This is a test notification from Oore. If you received this email, your SMTP configuration is working correctly.</p>
+  <p style="color: #6b7280; font-size: 14px;">Sent at {}</p>"#,
+            chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC")
+        ),
+        false,
     )
 }
 
@@ -2375,22 +2374,18 @@ fn build_email_html(payload: &serde_json::Value) -> (String, String) {
         emoji, project_name_raw, pipeline_name_raw, build_number, status_raw
     );
 
-    let html = format!(
-        r#"<!DOCTYPE html>
-<html><body style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 600px; margin: 0 auto;">
-<div style="background: {color}; color: white; padding: 16px 24px; border-radius: 8px 8px 0 0;">
-  <h2 style="margin: 0;">Build #{build_number} — {status}</h2>
-</div>
-<div style="padding: 24px; border: 1px solid #e5e7eb; border-top: none; border-radius: 0 0 8px 8px;">
-  <table style="width: 100%; border-collapse: collapse;">
+    let title = format!("Build #{build_number} — {status}");
+    let html = render_email_card(
+        Some((color, &title)),
+        &format!(
+            r#"  <table style="width: 100%; border-collapse: collapse;">
     <tr><td style="padding: 8px 0; color: #6b7280;">Project</td><td style="padding: 8px 0; font-weight: 600;">{project_name}</td></tr>
     <tr><td style="padding: 8px 0; color: #6b7280;">Pipeline</td><td style="padding: 8px 0; font-weight: 600;">{pipeline_name}</td></tr>
     <tr><td style="padding: 8px 0; color: #6b7280;">Branch</td><td style="padding: 8px 0;"><code>{branch}</code></td></tr>
     <tr><td style="padding: 8px 0; color: #6b7280;">Status</td><td style="padding: 8px 0; font-weight: 600; color: {color};">{status}</td></tr>{release_row}
-  </table>
-</div>
-<p style="color: #9ca3af; font-size: 12px; text-align: center; margin-top: 16px;">Sent by Oore</p>
-</body></html>"#
+  </table>"#
+        ),
+        true,
     );
 
     (subject, html)
@@ -2406,18 +2401,12 @@ fn runner_email_html(payload: &serde_json::Value) -> (String, String) {
 
     let subject = format!("\u{26A0}\u{FE0F} Runner {} went offline", runner_name_raw);
 
-    let html = format!(
-        r#"<!DOCTYPE html>
-<html><body style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 600px; margin: 0 auto;">
-<div style="background: #d97706; color: white; padding: 16px 24px; border-radius: 8px 8px 0 0;">
-  <h2 style="margin: 0;">⚠️ Runner Offline</h2>
-</div>
-<div style="padding: 24px; border: 1px solid #e5e7eb; border-top: none; border-radius: 0 0 8px 8px;">
-  <p>Runner <strong>{runner_name}</strong> went offline (was <em>{from_status}</em>).</p>
-  <p>Please check the runner status in the Oore dashboard.</p>
-</div>
-<p style="color: #9ca3af; font-size: 12px; text-align: center; margin-top: 16px;">Sent by Oore</p>
-</body></html>"#
+    let html = render_email_card(
+        Some(("#d97706", "⚠️ Runner Offline")),
+        &format!(
+            "  <p>Runner <strong>{runner_name}</strong> went offline (was <em>{from_status}</em>).</p>\n  <p>Please check the runner status in the Oore dashboard.</p>"
+        ),
+        true,
     );
 
     (subject, html)
@@ -2455,19 +2444,12 @@ fn release_email_html(payload: &serde_json::Value) -> (String, String) {
     };
     let heading = html_escape(&summary.replace('`', ""));
 
-    let html = format!(
-        r#"<!DOCTYPE html>
-<html><body style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 600px; margin: 0 auto;">
-<div style="background: {color}; color: white; padding: 16px 24px; border-radius: 8px 8px 0 0;">
-  <h2 style="margin: 0;">{heading}</h2>
-</div>
-<div style="padding: 24px; border: 1px solid #e5e7eb; border-top: none; border-radius: 0 0 8px 8px;">
-  {reason}
-  {console}
-  <p>Open the release in the Oore dashboard for details.</p>
-</div>
-<p style="color: #9ca3af; font-size: 12px; text-align: center; margin-top: 16px;">Sent by Oore</p>
-</body></html>"#
+    let html = render_email_card(
+        Some((color, &heading)),
+        &format!(
+            "  {reason}\n  {console}\n  <p>Open the release in the Oore dashboard for details.</p>"
+        ),
+        true,
     );
 
     (summary.replace('`', ""), html)

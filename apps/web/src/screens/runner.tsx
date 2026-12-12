@@ -2,14 +2,13 @@
 // the few things a person can change about it.
 import type { Runner } from '@oore/client/models'
 import { getRunnerOptions } from '@oore/client/solid-query'
-import { useNavigate, useParams } from '@solidjs/router'
+import { useNavigate } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
-import { createSignal, For, Show } from 'solid-js'
+import { For, Show } from 'solid-js'
 import { scoped } from '../data/cache'
 import { client } from '../data/client'
 import { links } from '../data/links'
 import { can } from '../data/permissions'
-import { refusal } from '../data/refusal'
 import { useRunnerActions, type RunnerEdit } from '../data/runner-actions'
 import {
   cacheSize,
@@ -39,17 +38,16 @@ import {
   type Fact,
   type MenuItem,
 } from '../kit'
+import { DetailRoute } from './detail-route'
+import { useActionRunner, useSheetDraft } from './screen-helpers'
 
 function RunnerPage(props: { runner: Runner }) {
   const navigate = useNavigate()
   const overlays = useOverlays()
+  const run = useActionRunner()
   const runner = () => props.runner
   const actions = useRunnerActions(() => runner().id)
-  const [edit, setEdit] = createSignal<RunnerEdit>()
-  const typed = <Key extends keyof RunnerEdit>(key: Key) => {
-    return (value: RunnerEdit[Key]) =>
-      setEdit((now) => (now ? { ...now, [key]: value } : now))
-  }
+  const sheet = useSheetDraft<RunnerEdit>(actions.update)
 
   const facts = (): Array<Fact> => {
     const caches = cacheSize(runner())
@@ -65,7 +63,7 @@ function RunnerPage(props: { runner: Runner }) {
       ? {
           verb: 'Edit',
           onAct: () =>
-            setEdit({
+            sheet.open({
               name: runner().name,
               labels: labelsText(runner()),
               atOnce: runner().max_concurrent_builds ?? 1,
@@ -75,49 +73,46 @@ function RunnerPage(props: { runner: Runner }) {
   const troubles = () => toolTroubles(runner())
 
   const save = async () => {
-    const now = edit()
+    const now = sheet.draft()
     if (!now) return
-    try {
-      await actions.update.mutate({
-        name: now.name.trim(),
-        custom_labels: labelsFrom(now.labels),
-        max_concurrent_builds: now.atOnce,
-      })
-      setEdit(undefined)
-      overlays.notify('Saved')
-    } catch {
-      // The sheet stays open and says so.
-    }
+    await sheet.submit(
+      () =>
+        actions.update.mutate({
+          name: now.name.trim(),
+          custom_labels: labelsFrom(now.labels),
+          max_concurrent_builds: now.atOnce,
+        }),
+      () => overlays.notify('Saved'),
+    )
   }
-  const purge = async () => {
-    const yes = await overlays.confirm({
-      title: `Purge caches on ${runner().name}?`,
-      consequence:
-        'The next build of each app downloads its dependencies again.',
-      verb: 'Purge caches',
-    })
-    if (!yes) return
-    try {
-      await actions.purge.mutate()
-      overlays.notify('Caches go before its next build')
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not ask for the purge'))
-    }
-  }
-  const remove = async () => {
-    const yes = await overlays.confirm({
-      title: `Remove ${runner().name}?`,
-      consequence: 'It stops taking builds until it is installed again.',
-      verb: 'Remove runner',
-    })
-    if (!yes) return
-    try {
-      await actions.remove.mutate()
-      overlays.notify(`Removed ${runner().name}`)
-      navigate(links.runners() ?? links.home())
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not remove the runner'))
-    }
+  const purge = () =>
+    run.confirmAndRun(
+      {
+        title: `Purge caches on ${runner().name}?`,
+        consequence:
+          'The next build of each app downloads its dependencies again.',
+        verb: 'Purge caches',
+      },
+      () => actions.purge.mutate(),
+      {
+        done: 'Caches go before its next build',
+        failed: 'Could not ask for the purge',
+      },
+    )
+  const remove = () => {
+    const name = runner().name
+    return run.confirmAndRun(
+      {
+        title: `Remove ${name}?`,
+        consequence: 'It stops taking builds until it is installed again.',
+        verb: 'Remove runner',
+      },
+      async () => {
+        await actions.remove.mutate()
+        navigate(links.runners())
+      },
+      { done: `Removed ${name}`, failed: 'Could not remove the runner' },
+    )
   }
   const menu = (): Array<MenuItem> =>
     writes()
@@ -179,62 +174,53 @@ function RunnerPage(props: { runner: Runner }) {
         <Row title="Builds at once">{runner().max_concurrent_builds ?? 1}</Row>
       </Section>
       <Sheet
-        open={edit() !== undefined}
+        open={sheet.isOpen()}
         title={`Edit ${runner().name}`}
         verb="Save"
         pending={actions.update.isPending}
-        error={
-          actions.update.isError
-            ? refusal(actions.update.error, 'Could not save')
-            : undefined
-        }
-        onClose={() => setEdit(undefined)}
+        error={sheet.error(actions.update)}
+        onClose={sheet.close}
         onDone={() => void save()}
       >
         <Field
           kind="text"
           label="Name"
-          value={edit()?.name ?? ''}
-          onChange={typed('name')}
+          value={sheet.draft()?.name ?? ''}
+          onChange={sheet.field('name')}
         />
         <Field
           kind="code"
           label="Labels"
-          value={edit()?.labels ?? ''}
-          onChange={typed('labels')}
+          value={sheet.draft()?.labels ?? ''}
+          onChange={sheet.field('labels')}
         />
         <Field
           kind="number"
           label="Builds at once"
-          value={edit()?.atOnce ?? 1}
-          onChange={typed('atOnce')}
+          value={sheet.draft()?.atOnce ?? 1}
+          onChange={sheet.field('atOnce')}
         />
       </Sheet>
     </Page>
   )
 }
 
-function Loaded(props: { runnerId: string }) {
-  const found = useQuery(() =>
-    scoped(
-      getRunnerOptions({
-        client: client(),
-        path: { runner_id: props.runnerId },
-      }),
-    ),
-  )
-  return (
-    <Show when={found.data}>
-      {(answer) => <RunnerPage runner={answer().runner} />}
-    </Show>
-  )
-}
-
 export default function RunnerScreen() {
-  const params = useParams()
   return (
-    <Show when={params.runnerId} keyed>
-      {(runnerId) => <Loaded runnerId={runnerId} />}
-    </Show>
+    <DetailRoute
+      param="runnerId"
+      ask={(runnerId) =>
+        useQuery(() =>
+          scoped(
+            getRunnerOptions({
+              client: client(),
+              path: { runner_id: runnerId },
+            }),
+          ),
+        )
+      }
+    >
+      {(found) => <RunnerPage runner={found().runner} />}
+    </DetailRoute>
   )
 }

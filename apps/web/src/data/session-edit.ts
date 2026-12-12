@@ -15,6 +15,7 @@ import {
   tokenKey,
   userKey,
   type Instance,
+  type Session,
 } from './session'
 
 /** Every Oore this browser has been pointed at, the one in use first. */
@@ -64,13 +65,23 @@ function saveChoice(target: { id: string } | { baseUrl: string }): boolean {
 }
 
 /**
+ * Points the app at another saved Oore, or at a new one by its address, and
+ * returns the restored session when that Oore exists.
+ */
+export function selectInstance(
+  target: { id: string } | { baseUrl: string },
+): Session | undefined {
+  return saveChoice(target) ? restoreSession() : undefined
+}
+
+/**
  * Points the app at another saved Oore, or at a new one by its address.
  * Says whether this browser is still signed in to it.
  */
 export function chooseInstance(
   target: { id: string } | { baseUrl: string },
 ): boolean {
-  return saveChoice(target) && restoreSession().token !== undefined
+  return selectInstance(target)?.token !== undefined
 }
 
 /**
@@ -122,9 +133,9 @@ export function startSession(answer: SignedIn, way: SignInWay): boolean {
   } catch {
     // Storage is blocked: the session lives until the page is closed.
   }
-  restoreSession()
+  const restored = restoreSession()
   // Storage is blocked when nothing was read back.
-  if (session().token !== answer.session_token) {
+  if (restored.token !== answer.session_token) {
     holdSession({ instance, token: answer.session_token, role })
   }
   return true

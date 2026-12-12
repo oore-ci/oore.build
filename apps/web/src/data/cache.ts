@@ -85,12 +85,6 @@ export function scoped<TData, TKey extends QueryKey>(
 }
 
 /**
- * For a source a page can do without. A failure answers `null` instead of
- * rejecting: a rejected read takes the whole page down when it lands while
- * the page is still opening. The key differs from the plain query's, so a
- * page that needs the same answer never reads a spared `null`.
- */
-/**
  * For what the daemon answers before anyone has signed in, such as how
  * this Oore signs people in.
  */
@@ -100,6 +94,20 @@ export function unsigned<TData>(
   return { ...options, enabled: true }
 }
 
+/** Keeps a scoped query behind another condition while keeping its auth guard. */
+export function when<TData>(
+  options: ScopedOptions<TData>,
+  enabled: boolean,
+): ScopedOptions<TData> {
+  return { ...options, enabled: options.enabled && enabled }
+}
+
+/**
+ * For a source a page can do without. A failure answers `null` instead of
+ * rejecting: a rejected read takes the whole page down when it lands while
+ * the page is still opening. The key differs from the plain query's, so a
+ * page that needs the same answer never reads a spared `null`.
+ */
 export function spared<TData>(
   options: ScopedOptions<TData>,
 ): ScopedOptions<TData | null> {
@@ -120,4 +128,11 @@ export function spared<TData>(
       }
     },
   }
+}
+
+/** Shorthand for `spared(scoped(generated))` for optional data sources. */
+export function optional<TData, TKey extends QueryKey>(
+  generated: GeneratedOptions<TData, TKey>,
+): ScopedOptions<TData | null> {
+  return spared(scoped(generated))
 }

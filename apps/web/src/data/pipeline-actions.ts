@@ -16,9 +16,8 @@ import {
   updatePipelineGooglePlayPublish,
   updatePipelineIosSigning,
 } from '@oore/client/operations'
-import { useMutation } from '@tanstack/solid-query'
 import { client } from './client'
-import { refresh } from './refresh'
+import { mutateAction } from './refresh'
 
 /** The events a repository can start a pipeline with. */
 export const START_EVENTS = [
@@ -74,51 +73,57 @@ export function changes(
 
 export function usePipelineActions(pipelineId: () => string) {
   const path = () => ({ pipeline_id: pipelineId() })
-  const changed = () => refresh('Pipelines', 'Projects')
-  const update = useMutation(() => ({
-    mutationFn: (body: UpdatePipelineRequest) =>
-      updatePipeline({ client: client(), path: path(), body }),
-    onSuccess: changed,
-  }))
-  const remove = useMutation(() => ({
-    mutationFn: () => deletePipeline({ client: client(), path: path() }),
-    onSuccess: changed,
-  }))
-  const setIos = useMutation(() => ({
-    mutationFn: async (body: UpdatePipelineIosSigningRequest) => {
-      const api = client()
-      const saved = await updatePipelineIosSigning({
-        client: api,
-        path: path(),
-        body,
-      })
-      // Signing Oore manages needs its certificate and profiles from App
-      // Store Connect before a build, and Apple's refusal belongs here.
-      if (body.enabled && body.mode === 'api') {
-        await syncPipelineIosSigning({ client: api, path: path() })
-      }
-      return saved
-    },
-    onSuccess: () => refresh('Pipeline Signing', 'Projects'),
-  }))
-  const setAndroid = useMutation(() => ({
-    mutationFn: (body: UpdatePipelineAndroidSigningRequest) =>
-      updatePipelineAndroidSigning({ client: client(), path: path(), body }),
-    onSuccess: () => refresh('Pipeline Signing', 'Projects'),
-  }))
-  const setAppStore = useMutation(() => ({
-    mutationFn: (body: AppStorePublishConfig) =>
-      updatePipelineAppStorePublish({ client: client(), path: path(), body }),
-    onSuccess: () => refresh('Pipelines', 'Pipeline Publishing'),
-  }))
-  const setPlay = useMutation(() => ({
-    mutationFn: (body: GooglePlayPublishConfig) =>
-      updatePipelineGooglePlayPublish({
-        client: client(),
-        path: path(),
-        body,
-      }),
-    onSuccess: () => refresh('Pipelines', 'Pipeline Publishing'),
-  }))
-  return { remove, setAndroid, setAppStore, setIos, setPlay, update }
+  return {
+    remove: mutateAction(
+      () => deletePipeline({ client: client(), path: path() }),
+      'Pipelines',
+      'Projects',
+    ),
+    setAndroid: mutateAction(
+      (body: UpdatePipelineAndroidSigningRequest) =>
+        updatePipelineAndroidSigning({ client: client(), path: path(), body }),
+      'Pipeline Signing',
+      'Projects',
+    ),
+    setAppStore: mutateAction(
+      (body: AppStorePublishConfig) =>
+        updatePipelineAppStorePublish({ client: client(), path: path(), body }),
+      'Pipelines',
+      'Pipeline Publishing',
+    ),
+    setIos: mutateAction(
+      async (body: UpdatePipelineIosSigningRequest) => {
+        const api = client()
+        const saved = await updatePipelineIosSigning({
+          client: api,
+          path: path(),
+          body,
+        })
+        // Signing Oore manages needs its certificate and profiles from App
+        // Store Connect before a build, and Apple's refusal belongs here.
+        if (body.enabled && body.mode === 'api') {
+          await syncPipelineIosSigning({ client: api, path: path() })
+        }
+        return saved
+      },
+      'Pipeline Signing',
+      'Projects',
+    ),
+    setPlay: mutateAction(
+      (body: GooglePlayPublishConfig) =>
+        updatePipelineGooglePlayPublish({
+          client: client(),
+          path: path(),
+          body,
+        }),
+      'Pipelines',
+      'Pipeline Publishing',
+    ),
+    update: mutateAction(
+      (body: UpdatePipelineRequest) =>
+        updatePipeline({ client: client(), path: path(), body }),
+      'Pipelines',
+      'Projects',
+    ),
+  }
 }

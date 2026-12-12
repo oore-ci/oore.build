@@ -5,11 +5,10 @@ import {
   listUsersOptions,
 } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
-import { createSignal, For } from 'solid-js'
+import { For } from 'solid-js'
 import { answer } from '../data/answer'
-import { scoped, spared } from '../data/cache'
+import { optional, scoped } from '../data/cache'
 import { client } from '../data/client'
-import { refusal } from '../data/refusal'
 import { useTesterActions } from '../data/tester-actions'
 import {
   candidates,
@@ -30,59 +29,45 @@ import {
   Sheet,
   useOverlays,
 } from '../kit'
+import { useActionRunner, useSheetDraft } from './screen-helpers'
 
 export default function TesterGroups() {
   const overlays = useOverlays()
+  const runner = useActionRunner()
   const actions = useTesterActions()
   const listed = useQuery(() =>
     scoped(listTesterGroupsOptions({ client: client() })),
   )
   const people = useQuery(() =>
-    spared(
-      scoped(listUsersOptions({ client: client(), query: { limit: 200 } })),
-    ),
+    optional(listUsersOptions({ client: client(), query: { limit: 200 } })),
   )
   const groups = () => listed.data?.groups ?? []
-  const [edit, setEdit] = createSignal<GroupEdit>()
-  const change = (next: Partial<GroupEdit>) =>
-    setEdit((now) => (now ? { ...now, ...next } : now))
-  const open = (next: GroupEdit) => {
-    actions.save.reset()
-    setEdit(next)
-  }
+  const sheet = useSheetDraft<GroupEdit>(actions.save)
+  const edit = sheet.draft
 
   const save = async () => {
     const now = edit()
     if (!now) return
-    try {
-      const saved = await actions.save.mutate({
-        id: now.id,
-        body: groupBody(now),
-      })
-      setEdit(undefined)
-      overlays.notify(`Saved ${saved.name}`)
-    } catch {
-      // The sheet stays open and says so.
-    }
+    await sheet.submit(
+      () => actions.save.mutate({ id: now.id, body: groupBody(now) }),
+      (saved) => overlays.notify(`Saved ${saved.name}`),
+    )
   }
-  const remove = async (group: TesterGroup) => {
-    const yes = await overlays.confirm({
-      title: `Delete ${group.name}?`,
-      consequence: 'Builds already sent to it stay installed.',
-      verb: 'Delete group',
-    })
-    if (!yes) return
-    try {
-      await actions.remove.mutate(group.id)
-    } catch (cause) {
-      overlays.notify(refusal(cause, `Could not delete ${group.name}`))
-    }
-  }
+  const remove = (group: TesterGroup) =>
+    runner.confirmAndRun(
+      {
+        title: `Delete ${group.name}?`,
+        consequence: 'Builds already sent to it stay installed.',
+        verb: 'Delete group',
+      },
+      () => actions.remove.mutate(group.id),
+      { failed: `Could not delete ${group.name}` },
+    )
 
   return (
     <Page
       title="Tester groups"
-      action={{ verb: 'New group', onAct: () => open(newGroup()) }}
+      action={{ verb: 'New group', onAct: () => sheet.open(newGroup()) }}
     >
       <Section title="Groups" count={groups().length}>
         <For
@@ -96,7 +81,10 @@ export default function TesterGroups() {
               <Menu
                 label={`${group().name} actions`}
                 items={[
-                  { title: 'Edit', onAct: () => open(editGroup(group())) },
+                  {
+                    title: 'Edit',
+                    onAct: () => sheet.open(editGroup(group())),
+                  },
                   { title: 'Delete', onAct: () => void remove(group()) },
                 ]}
               />
@@ -105,23 +93,19 @@ export default function TesterGroups() {
         </For>
       </Section>
       <Sheet
-        open={edit() !== undefined}
+        open={sheet.isOpen()}
         title={edit()?.id ? 'Edit group' : 'New group'}
         verb="Save"
         pending={actions.save.isPending}
-        error={
-          actions.save.isError
-            ? refusal(actions.save.error, 'Could not save the group')
-            : undefined
-        }
-        onClose={() => setEdit(undefined)}
+        error={sheet.error(actions.save, 'Could not save the group')}
+        onClose={sheet.close}
         onDone={() => void save()}
       >
         <Field
           kind="text"
           label="Name"
           value={edit()?.name ?? ''}
-          onChange={(name) => change({ name })}
+          onChange={sheet.field('name')}
         />
         <Field
           kind="checks"
@@ -131,7 +115,7 @@ export default function TesterGroups() {
             answer(people)?.users ?? [],
             edit()?.members ?? [],
           )}
-          onChange={(members) => change({ members })}
+          onChange={sheet.field('members')}
         />
       </Sheet>
     </Page>

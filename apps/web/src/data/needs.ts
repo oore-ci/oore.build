@@ -31,47 +31,64 @@ export interface Need {
 }
 
 const DAY = 86_400
-
-function sentence(text: string): string {
-  return `${text.charAt(0).toUpperCase()}${text.slice(1)}`
-}
 const EXCERPT = 90
-
 const ACTIVE = new Set<Build['status']>([
   'queued',
   'scheduled',
   'assigned',
   'running',
 ])
-
 const BLOCK_REASON = {
   instance_paused: 'Direct runner paused',
   repository_unavailable: "Oore can't check out the source",
 } satisfies Record<RunnerPolicyBlockReason, string>
 
-/** Builds that wait on something a person has to fix, oldest first. */
-export function blockedBuilds(builds: ReadonlyArray<Build>): Array<Build> {
-  return builds
-    .filter(
-      (build) => ACTIVE.has(build.status) && build.runner_policy_block_reason,
-    )
-    .sort((a, b) => a.queued_at - b.queued_at)
+const INCIDENT_SUFFIX = new Map<string, string>([
+  ['expired', 'credential expired'],
+  ['expiring', 'credential expires soon'],
+  ['refresh_failed', 'credential could not be refreshed'],
+  ['rejected', 'rejected its credential'],
+  ['low_disk', 'is low on disk space'],
+])
+
+const joinMeta = (...parts: Array<string | undefined | null | false>) =>
+  parts.filter(Boolean).join(' · ')
+const waiting = (n: number) =>
+  n === 1 ? '1 build waiting' : `${n} builds waiting`
+const inDays = (at: number, now: number) => {
+  const days = Math.max(1, Math.round((at - now) / DAY))
+  return days === 1 ? 'expires tomorrow' : `expires in ${days} days`
 }
 
-function waiting(count: number): string {
-  return count === 1 ? '1 build waiting' : `${count} builds waiting`
-}
-
-export function noRunnerNeed(): Need {
-  return {
-    key: 'no-runner',
-    is: 'bad',
-    title: 'No runner is online',
-    meta: 'Builds wait until one checks in',
-    verb: 'Runners',
-    href: links.runners(),
+function groupBy<T>(
+  items: ReadonlyArray<T>,
+  keyOf: (item: T) => string | undefined,
+): Map<string, Array<T>> {
+  const map = new Map<string, Array<T>>()
+  for (const item of items) {
+    const key = keyOf(item)
+    if (key === undefined) continue
+    const bucket = map.get(key)
+    if (bucket) bucket.push(item)
+    else map.set(key, [item])
   }
+  return map
 }
+
+/** Builds that wait on something a person has to fix, oldest first. */
+export const blockedBuilds = (builds: ReadonlyArray<Build>): Array<Build> =>
+  builds
+    .filter((b) => ACTIVE.has(b.status) && b.runner_policy_block_reason)
+    .sort((a, b) => a.queued_at - b.queued_at)
+
+export const noRunnerNeed = (): Need => ({
+  key: 'no-runner',
+  is: 'bad',
+  title: 'No runner is online',
+  meta: 'Builds wait until one checks in',
+  verb: 'Runners',
+  href: links.runners(),
+})
 
 /**
  * An instance-wide pause is one cause with one fix, so it is one item; any
@@ -79,33 +96,27 @@ export function noRunnerNeed(): Need {
  */
 export function blockedNeeds(
   blocked: ReadonlyArray<Build>,
-  nowSeconds: number,
+  now: number,
 ): Array<Need> {
   const found: Array<Need> = []
   const paused = blocked.filter(
-    (build) => build.runner_policy_block_reason === 'instance_paused',
+    (b) => b.runner_policy_block_reason === 'instance_paused',
   )
-  const firstPaused = paused[0]
-  if (firstPaused) {
+  if (paused[0]) {
     found.push({
       key: 'instance-paused',
       is: 'bad',
       title: 'Mac builds are paused',
-      meta: `${waiting(paused.length)} · ${span(nowSeconds - firstPaused.queued_at)}`,
+      meta: `${waiting(paused.length)} · ${span(now - paused[0].queued_at)}`,
       verb: 'Resume',
       href: links.runners(),
     })
   }
-
-  const byProject = new Map<string, Array<Build>>()
-  for (const build of blocked) {
-    if (build.runner_policy_block_reason === 'instance_paused') continue
-    byProject.set(build.project_id, [
-      ...(byProject.get(build.project_id) ?? []),
-      build,
-    ])
-  }
-  for (const builds of byProject.values()) {
+  for (const builds of groupBy(blocked, (b) =>
+    b.runner_policy_block_reason === 'instance_paused'
+      ? undefined
+      : b.project_id,
+  ).values()) {
     const oldest = builds[0]
     if (!oldest) continue
     const reason = oldest.runner_policy_block_reason
@@ -114,7 +125,7 @@ export function blockedNeeds(
       is: 'bad',
       title: `${oldest.context?.project_name ?? oldest.project_id} builds are blocked`,
       here: 'Builds are blocked',
-      meta: `${reason ? BLOCK_REASON[reason] : 'Waiting'} · ${waiting(builds.length)} · ${span(nowSeconds - oldest.queued_at)}`,
+      meta: `${reason ? BLOCK_REASON[reason] : 'Waiting'} · ${waiting(builds.length)} · ${span(now - oldest.queued_at)}`,
       verb: 'Open',
       href: links.build(oldest.id),
       projectId: oldest.project_id,
@@ -123,32 +134,25 @@ export function blockedNeeds(
   return found
 }
 
-function streak(pipeline: FailingPipelineInsights): string {
-  return pipeline.current_streak > 1
-    ? `failed ${pipeline.current_streak} in a row`
-    : 'last build failed'
-}
-
 /** One item per app whose newest verdict, in some pipeline, is a failure. */
 export function failingNeeds(
   pipelines: ReadonlyArray<FailingPipelineInsights>,
-  nowSeconds: number,
+  now: number,
 ): Array<Need> {
-  const byProject = new Map<string, Array<FailingPipelineInsights>>()
-  for (const pipeline of pipelines) {
-    if (pipeline.current_streak === 0) continue
-    byProject.set(pipeline.project_id, [
-      ...(byProject.get(pipeline.project_id) ?? []),
-      pipeline,
-    ])
-  }
-  return [...byProject.values()].flatMap((failing) => {
-    // The daemon ranks the longest streak first.
+  return [
+    ...groupBy(pipelines, (p) =>
+      p.current_streak === 0 ? undefined : p.project_id,
+    ).values(),
+  ].flatMap((failing) => {
     const worst = failing[0]
     if (!worst) return []
+    const streak =
+      worst.current_streak > 1
+        ? `failed ${worst.current_streak} in a row`
+        : 'last build failed'
     const where =
       failing.length === 1
-        ? `${worst.pipeline_name} ${streak(worst)}`
+        ? `${worst.pipeline_name} ${streak}`
         : `${failing.length} pipelines failing`
     return [
       {
@@ -156,7 +160,7 @@ export function failingNeeds(
         is: 'bad',
         title: `${worst.project_name} builds are failing`,
         here: 'Builds are failing',
-        meta: `${where} · #${worst.last_failed_build_number} · ${span(nowSeconds - worst.last_failed_at)}`,
+        meta: `${where} · #${worst.last_failed_build_number} · ${span(now - worst.last_failed_at)}`,
         verb: 'Open',
         href: links.build(worst.last_failed_build_id),
         projectId: worst.project_id,
@@ -165,38 +169,14 @@ export function failingNeeds(
   })
 }
 
-function incidentTitle(incident: OperatorIncident): string {
-  switch (incident.reason) {
-    case 'expired':
-      return `${incident.resource_name} credential expired`
-    case 'expiring':
-      return `${incident.resource_name} credential expires soon`
-    case 'refresh_failed':
-      return `${incident.resource_name} credential could not be refreshed`
-    case 'rejected':
-      return `${incident.resource_name} rejected its credential`
-    case 'low_disk':
-      return `${incident.resource_name} is low on disk space`
-    default:
-      return `${incident.resource_name} needs attention`
-  }
-}
-
-export function incidentNeed(incident: OperatorIncident): Need {
-  return {
-    key: `incident-${incident.id}`,
-    is: incident.severity === 'critical' ? 'bad' : 'need',
-    title: incidentTitle(incident),
-    meta: incident.repair_action,
-    verb: 'Fix',
-    href: links.repair(incident.repair_url),
-  }
-}
-
-function inDays(expiresAt: number, nowSeconds: number): string {
-  const days = Math.max(1, Math.round((expiresAt - nowSeconds) / DAY))
-  return days === 1 ? 'expires tomorrow' : `expires in ${days} days`
-}
+export const incidentNeed = (incident: OperatorIncident): Need => ({
+  key: `incident-${incident.id}`,
+  is: incident.severity === 'critical' ? 'bad' : 'need',
+  title: `${incident.resource_name} ${INCIDENT_SUFFIX.get(incident.reason) ?? 'needs attention'}`,
+  meta: incident.repair_action,
+  verb: 'Fix',
+  href: links.repair(incident.repair_url),
+})
 
 /**
  * Signing that stops working soon: 30 and 7 days ahead, and once expired.
@@ -206,37 +186,38 @@ function inDays(expiresAt: number, nowSeconds: number): string {
 export function signingNeeds(
   expiring: ReadonlyArray<SigningExpiry>,
   projectNames: ReadonlyMap<string, string>,
-  nowSeconds: number,
+  now: number,
 ): Array<Need> {
-  const byIdentity = new Map<string, Array<SigningExpiry>>()
-  for (const item of expiring) {
-    const key = `${item.projectId}:${item.identityName}:${item.band}`
-    byIdentity.set(key, [...(byIdentity.get(key) ?? []), item])
-  }
-  return [...byIdentity.entries()].flatMap(([key, items]) => {
-    // Soonest first, as `signingExpiries` lists them.
+  return [
+    ...groupBy(
+      expiring,
+      (i) => `${i.projectId}:${i.identityName}:${i.band}`,
+    ).entries(),
+  ].flatMap(([key, items]) => {
     const first = items[0]
     if (!first) return []
     const app = projectNames.get(first.projectId) ?? 'An app'
     const when =
-      first.band === 'expired' ? 'expired' : inDays(first.expiresAt, nowSeconds)
-    const profiles = items.filter((item) => item.what.startsWith('Profile'))
+      first.band === 'expired' ? 'expired' : inDays(first.expiresAt, now)
+    const profiles = items.filter((i) => i.what.startsWith('Profile')).length
     const alone = items.length === 1
     const what = alone
-      ? `${first.what.charAt(0).toLowerCase()}${first.what.slice(1)}`
+      ? `${first.what[0].toLowerCase()}${first.what.slice(1)}`
       : `${first.identityName} signing`
-    const parts = [
-      profiles.length < items.length ? 'certificate' : '',
-      profiles.length === 1 ? '1 profile' : '',
-      profiles.length > 1 ? `${profiles.length} profiles` : '',
-    ].filter(Boolean)
+    const phrase = `${what} ${when}`
     return [
       {
         key: `signing-${alone ? first.key : key}`,
         is: first.band === 'month' ? 'need' : 'bad',
-        title: `${app}: ${what} ${when}`,
-        here: sentence(`${what} ${when}`),
-        meta: alone ? first.identityName : parts.join(' · '),
+        title: `${app}: ${phrase}`,
+        here: `${phrase[0].toUpperCase()}${phrase.slice(1)}`,
+        meta: alone
+          ? first.identityName
+          : joinMeta(
+              profiles < items.length && 'certificate',
+              profiles === 1 && '1 profile',
+              profiles > 1 && `${profiles} profiles`,
+            ),
         verb: 'Replace',
         href: links.appSigning(first.projectId),
         projectId: first.projectId,
@@ -248,27 +229,22 @@ export function signingNeeds(
 /** TestFlight builds testers are about to lose, or just lost. */
 export function testflightNeeds(
   expiring: ReadonlyArray<TestflightExpiry>,
-  nowSeconds: number,
+  now: number,
 ): Array<Need> {
-  return expiring.map(({ release, expiresAt, band }) => {
-    const when =
-      band === 'expired' ? 'has expired' : inDays(expiresAt, nowSeconds)
-    const code =
-      release.version_code === null || release.version_code === undefined
-        ? ''
-        : ` (${release.version_code})`
-    const version = release.version_name
-      ? `${release.version_name}${code}`
+  return expiring.map(({ release: r, expiresAt, band }) => {
+    const when = band === 'expired' ? 'has expired' : inDays(expiresAt, now)
+    const version = r.version_name
+      ? `${r.version_name}${r.version_code == null ? '' : ` (${r.version_code})`}`
       : 'build'
     return {
-      key: `testflight-${release.project_id}-${release.track}`,
+      key: `testflight-${r.project_id}-${r.track}`,
       is: band === 'fortnight' ? 'need' : 'bad',
-      title: `${release.project_name ?? 'An app'}: TestFlight ${version} ${when}`,
+      title: `${r.project_name ?? 'An app'}: TestFlight ${version} ${when}`,
       here: `TestFlight ${version} ${when}`,
-      meta: release.track,
+      meta: r.track,
       verb: 'Open',
-      href: links.release(release.id),
-      projectId: release.project_id,
+      href: links.release(r.id),
+      projectId: r.project_id,
     }
   })
 }
@@ -276,84 +252,73 @@ export function testflightNeeds(
 /** One item per build testers wrote about in the last two days. */
 export function feedbackNeeds(
   recent: ReadonlyArray<RecentFeedback>,
-  nowSeconds: number,
+  now: number,
 ): Array<Need> {
-  const byBuild = new Map<string, Array<RecentFeedback>>()
-  for (const item of recent) {
-    const id = item.feedback.build_id
-    byBuild.set(id, [...(byBuild.get(id) ?? []), item])
-  }
-  return [...byBuild.entries()].map(([buildId, notes]) => {
-    const newest = notes.reduce((a, b) =>
-      b.feedback.created_at > a.feedback.created_at ? b : a,
-    )
-    const count =
-      notes.length === 1 ? 'a tester wrote' : `${notes.length} tester notes`
-    const message = newest.feedback.message.trim()
-    const excerpt =
-      message.length > EXCERPT ? `${message.slice(0, EXCERPT - 1)}…` : message
-    return {
-      key: `feedback-${buildId}`,
-      is: 'need',
-      title: `${newest.project_name} #${newest.build_number}: ${count}`,
-      here: `#${newest.build_number}: ${count}`,
-      meta: `${excerpt} · ${span(nowSeconds - newest.feedback.created_at)}`,
-      verb: 'Read',
-      href: links.build(buildId),
-      projectId: newest.project_id,
-    }
-  })
+  return [...groupBy(recent, (i) => i.feedback.build_id).entries()].map(
+    ([buildId, notes]) => {
+      const newest = notes.reduce((a, b) =>
+        b.feedback.created_at > a.feedback.created_at ? b : a,
+      )
+      const count =
+        notes.length === 1 ? 'a tester wrote' : `${notes.length} tester notes`
+      const msg = newest.feedback.message.trim()
+      const excerpt =
+        msg.length > EXCERPT ? `${msg.slice(0, EXCERPT - 1)}…` : msg
+      return {
+        key: `feedback-${buildId}`,
+        is: 'need',
+        title: `${newest.project_name} #${newest.build_number}: ${count}`,
+        here: `#${newest.build_number}: ${count}`,
+        meta: `${excerpt} · ${span(now - newest.feedback.created_at)}`,
+        verb: 'Read',
+        href: links.build(buildId),
+        projectId: newest.project_id,
+      }
+    },
+  )
 }
 
 /** Builds and releases that wait for this person's approval. */
-export function approvalNeeds(
+export const approvalNeeds = (
   inbox: ReadonlyArray<InboxItem>,
-  nowSeconds: number,
-): Array<Need> {
-  return inbox
-    .filter((item) => item.kind === 'approval')
-    .map((item) => ({
-      key: `approval-${item.id}`,
+  now: number,
+): Array<Need> =>
+  inbox
+    .filter((i) => i.kind === 'approval')
+    .map((i) => ({
+      key: `approval-${i.id}`,
       is: 'need',
-      title: `${item.project_name}: ${item.title}`,
-      here: item.title,
-      meta: [item.detail, span(nowSeconds - item.at)]
-        .filter(Boolean)
-        .join(' · '),
+      title: `${i.project_name}: ${i.title}`,
+      here: i.title,
+      meta: joinMeta(i.detail, span(now - i.at)),
       verb: 'Review',
-      href: item.release_id
-        ? links.release(item.release_id)
-        : item.build_id
-          ? links.build(item.build_id)
+      href: i.release_id
+        ? links.release(i.release_id)
+        : i.build_id
+          ? links.build(i.build_id)
           : undefined,
-      projectId: item.project_id,
+      projectId: i.project_id,
     }))
-}
 
 /** Calls from agents that this person may approve or deny. */
-export function agentNeeds(
+export const agentNeeds = (
   requests: ReadonlyArray<ApprovalRequest>,
-  nowSeconds: number,
-): Array<Need> {
-  return requests
-    .filter((request) => request.status === 'pending' && request.can_decide)
-    .map((request) => ({
-      key: `agent-${request.id}`,
+  now: number,
+): Array<Need> =>
+  requests
+    .filter((r) => r.status === 'pending' && r.can_decide)
+    .map((r) => ({
+      key: `agent-${r.id}`,
       is: 'need',
-      title: `${request.token_name} asks: ${request.summary}`,
-      meta: [request.project_name, span(nowSeconds - request.created_at)]
-        .filter(Boolean)
-        .join(' · '),
+      title: `${r.token_name} asks: ${r.summary}`,
+      meta: joinMeta(r.project_name, span(now - r.created_at)),
       verb: 'Review',
-      href: links.approval(request.id),
-      projectId: request.project_id ?? undefined,
+      href: links.approval(r.id),
+      projectId: r.project_id ?? undefined,
     }))
-}
 
 /** Broken things first, then what waits; each group keeps its order. */
-export function ranked(found: ReadonlyArray<Need>): Array<Need> {
-  return [
-    ...found.filter((item) => item.is === 'bad'),
-    ...found.filter((item) => item.is === 'need'),
-  ]
-}
+export const ranked = (found: ReadonlyArray<Need>): Array<Need> => [
+  ...found.filter((i) => i.is === 'bad'),
+  ...found.filter((i) => i.is === 'need'),
+]

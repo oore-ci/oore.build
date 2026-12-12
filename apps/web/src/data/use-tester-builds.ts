@@ -1,6 +1,6 @@
 // What a tester's Home lists: each app's newest good build with the files
 // that install, then the earlier ones.
-import type { Build } from '@oore/client/models'
+import type { Artifact, Build } from '@oore/client/models'
 import { listBuildArtifacts } from '@oore/client/operations'
 import { listBuildsOptions } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
@@ -36,23 +36,32 @@ export function useBuildFiles(builds: () => ReadonlyArray<Build>) {
     const { instance, token } = session()
     return {
       queryKey: [instance.id, 'build-files', ids],
-      enabled: !!token,
-      queryFn: async () => {
+      enabled: !!token && ids !== '',
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
         try {
           const answer = await listBuildArtifacts({
             client: client(),
             body: { build_ids: ids.split(' ').filter(Boolean) },
+            signal,
           })
           return answer.artifacts
         } catch {
+          if (signal.aborted) throw signal.reason
           // Without the files a build still opens; it just offers no install.
           return []
         }
       },
     }
   })
-  return (buildId: string) =>
-    (files.isSuccess ? files.data : []).filter(
-      (file) => file.build_id === buildId,
-    )
+  const byBuild = createMemo(() => {
+    const grouped = new Map<string, Array<Artifact>>()
+    if (!files.isSuccess) return grouped
+    for (const file of files.data) {
+      const list = grouped.get(file.build_id)
+      if (list) list.push(file)
+      else grouped.set(file.build_id, [file])
+    }
+    return grouped
+  })
+  return (buildId: string) => byBuild().get(buildId) ?? []
 }

@@ -6,8 +6,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
-use oore_contract::{ApiError, BuildFailureHint, BuildFailureHintResponse, StepResult};
+use oore_contract::{BuildFailureHint, BuildFailureHintResponse, StepResult};
 use sqlx::{Row, SqlitePool};
 
 use crate::AppState;
@@ -15,7 +14,7 @@ use crate::extractors::AuthUser;
 use crate::logs::require_build_log_read;
 use crate::util::map_store_error;
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 /// Log rows read from the end of a build; the failure is near the end.
 const MAX_LOG_ROWS: i64 = 20_000;

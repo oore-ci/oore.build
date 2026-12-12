@@ -8,7 +8,6 @@
     "@tanstack/solid-query",
     "@ui-sdk/core",
     "@ui-sdk/solid",
-    "shiki",
     "solid-js",
     "uqr",
     "valibot"

@@ -10,15 +10,16 @@
 //! rollouts start without a schedule (`auto_rollout` off); attaching one
 //! hands their steps to Oore.
 
+use crate::util::ApiResult;
+use crate::util::forbidden;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, AppStoreDestination, AppStorePublishConfig, ReleaseOrigin, ReleasePolicy,
-    ReleaseState, ReleaseStore, StoreSyncRequest, StoreSyncResponse,
+    AppStoreDestination, AppStorePublishConfig, ReleaseOrigin, ReleasePolicy, ReleaseState,
+    ReleaseStore, StoreSyncRequest, StoreSyncResponse,
 };
 use oore_google_play::{PlayEdits, ReleaseStatus, TrackState};
 use sqlx::{FromRow, SqlitePool};
@@ -33,7 +34,7 @@ use crate::project_rbac::{
 };
 use crate::release_store::play_service_account;
 use crate::releases::{self, NewRelease, ReleaseActor, ReleaseDeps};
-use crate::util::{api_err, map_store_error, now_unix};
+use crate::util::{map_store_error, now_unix};
 
 /// How often the background sync reads the stores.
 const SYNC_INTERVAL: Duration = Duration::from_secs(15 * 60);
@@ -416,7 +417,7 @@ pub async fn sync_store_releases(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Json(request): Json<StoreSyncRequest>,
-) -> Result<Json<StoreSyncResponse>, (StatusCode, Json<ApiError>)> {
+) -> ApiResult<StoreSyncResponse> {
     let project_ids: Vec<String> = match &request.project_id {
         Some(project_id) => vec![project_id.clone()],
         None => sqlx::query_scalar("SELECT id FROM projects")
@@ -440,8 +441,7 @@ pub async fn sync_store_releases(
         }
     }
     if allowed.is_empty() {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "forbidden",
             "You can't manage releases in that project",
         ));

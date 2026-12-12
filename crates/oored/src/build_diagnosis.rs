@@ -2,22 +2,20 @@
 //! it, the end of that step's log and the failed tests. Built for agents and
 //! the CLI, which would otherwise need four calls and the whole log.
 
+use crate::util::{bad_request, not_found};
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
-use oore_contract::{ApiError, BuildDiagnosis, BuildDiagnosisStep, BuildDiagnosisTest, StepResult};
+use oore_contract::{BuildDiagnosis, BuildDiagnosisStep, BuildDiagnosisTest, StepResult};
 use serde::Deserialize;
 use sqlx::{Row, SqlitePool};
-use tracing::error;
 
 use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::logs::{load_step_log_rows, require_build_log_read};
-use crate::util::api_err;
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 const DEFAULT_TAIL: usize = 40;
 const MAX_TAIL: i64 = 200;
@@ -101,8 +99,7 @@ pub async fn get_build_diagnosis(
 ) -> ApiResult<BuildDiagnosis> {
     let tail = match params.tail {
         Some(tail) if !(1..=MAX_TAIL).contains(&tail) => {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_input",
                 "tail must be between 1 and 200",
             ));
@@ -113,16 +110,9 @@ pub async fn get_build_diagnosis(
     require_build_log_read(&state.db, &auth.0, &build_id).await?;
     load_diagnosis(&state.db, &build_id, tail)
         .await
-        .map_err(|e| {
-            error!(error = %e, build_id = %build_id, "failed to diagnose the build");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to diagnose the build",
-            )
-        })?
+        .map_err(crate::util::map_store_error("Failed to diagnose the build"))?
         .map(Json)
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))
+        .ok_or_else(|| not_found("not_found", "Build not found"))
 }
 
 pub(crate) async fn load_diagnosis(

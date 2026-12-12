@@ -3,15 +3,14 @@ import {
   updateArtifactStorageSettings,
   updateRetentionPolicy,
 } from '@oore/client/operations'
-import { useMutation } from '@tanstack/solid-query'
 import { client } from './client'
-import { refresh } from './refresh'
+import { mutateActionSettled } from './refresh'
 import { cleanupBody, locationBody, unsaved, type StorageEdit } from './storage'
 
 /** Sends only the answers that changed. */
 export function useSaveStorage() {
-  return useMutation(() => ({
-    mutationFn: async (sent: { before: StorageEdit; now: StorageEdit }) => {
+  return mutateActionSettled(
+    async (sent: { before: StorageEdit; now: StorageEdit }) => {
       const changed = unsaved(sent.before, sent.now)
       if (changed.location > 0) {
         await updateArtifactStorageSettings({
@@ -26,6 +25,7 @@ export function useSaveStorage() {
         })
       }
     },
-    onSettled: () => refresh('Instance Settings', 'Retention Policy'),
-  }))
+    'Instance Settings',
+    'Retention Policy',
+  )
 }

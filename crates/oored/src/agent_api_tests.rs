@@ -7,11 +7,16 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 struct Daemon {
-    base: String,
+    inner: crate::store::test_db::TestDaemon,
     owner: String,
     member: String,
-    pool: sqlx::SqlitePool,
-    _dir: tempfile::TempDir,
+}
+
+impl std::ops::Deref for Daemon {
+    type Target = crate::store::test_db::TestDaemon;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
 }
 
 fn marker(name: &str) -> String {
@@ -22,30 +27,26 @@ fn marker(name: &str) -> String {
 }
 
 async fn daemon() -> Daemon {
-    let dir = tempfile::tempdir().unwrap();
-    let store = crate::store::SetupStore::connect(dir.path().join("data/oore.db"))
-        .await
-        .unwrap();
-    store.init_if_missing().await.unwrap();
-    let pool = store.pool().clone();
-    for statement in [
-        "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
-         VALUES ('owner', 'owner@example.com', 'owner', 'owner', 0, 0), \
-                ('dev', 'dev@example.com', 'dev', 'developer', 0, 0)",
-        "INSERT INTO projects (id, name, created_by, created_at, updated_at) \
-         VALUES ('p1', 'Kite', 'owner', 0, 0), ('p2', 'Coin', 'owner', 0, 0)",
-        "INSERT INTO project_members (id, project_id, user_id, role, created_by, created_at, updated_at) \
-         VALUES ('m1', 'p1', 'dev', 'viewer', 'owner', 0, 0)",
-        "INSERT INTO pipelines (id, project_id, name, created_at, updated_at) \
-         VALUES ('pl1', 'p1', 'Release', 0, 0), ('pl2', 'p2', 'Release', 0, 0), \
-                ('pl3', 'p2', 'Nightly', 0, 0)",
-        "INSERT INTO builds (id, project_id, pipeline_id, build_number, status, trigger_type, \
-           commit_sha, queued_at, created_at, updated_at) \
-         VALUES ('b1', 'p1', 'pl1', 3, 'failed', 'manual', 'abc1234def', 0, 0, 100), \
-                ('b2', 'p1', 'pl1', 4, 'running', 'manual', 'fff0000aaa', 0, 0, 100)",
-    ] {
-        sqlx::query(statement).execute(&pool).await.unwrap();
-    }
+    let inner = crate::store::test_db::TestDaemon::start_with_setup(
+        &[
+            "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
+             VALUES ('owner', 'owner@example.com', 'owner', 'owner', 0, 0), \
+                    ('dev', 'dev@example.com', 'dev', 'developer', 0, 0)",
+            "INSERT INTO projects (id, name, created_by, created_at, updated_at) \
+             VALUES ('p1', 'Kite', 'owner', 0, 0), ('p2', 'Coin', 'owner', 0, 0)",
+            "INSERT INTO project_members (id, project_id, user_id, role, created_by, created_at, updated_at) \
+             VALUES ('m1', 'p1', 'dev', 'viewer', 'owner', 0, 0)",
+            "INSERT INTO pipelines (id, project_id, name, created_at, updated_at) \
+             VALUES ('pl1', 'p1', 'Release', 0, 0), ('pl2', 'p2', 'Release', 0, 0), \
+                    ('pl3', 'p2', 'Nightly', 0, 0)",
+            "INSERT INTO builds (id, project_id, pipeline_id, build_number, status, trigger_type, \
+               commit_sha, queued_at, created_at, updated_at) \
+             VALUES ('b1', 'p1', 'pl1', 3, 'failed', 'manual', 'abc1234def', 0, 0, 100), \
+                    ('b2', 'p1', 'pl1', 4, 'running', 'manual', 'fff0000aaa', 0, 0, 100)",
+        ],
+        Some(None),
+    )
+    .await;
     let log = [
         marker("checkout"),
         "Cloning into kite".to_string(),
@@ -63,32 +64,21 @@ async fn daemon() -> Daemon {
         .bind(format!("l{sequence}"))
         .bind(sequence as i64)
         .bind(line)
-        .execute(&pool)
+        .execute(&inner.pool)
         .await
         .unwrap();
     }
-    let sessions = crate::session::SessionStore::new(pool.clone());
-    let owner = sessions.create_session("owner", 3600).await.unwrap();
-    let member = sessions.create_session("dev", 3600).await.unwrap();
-
-    let base = crate::store::test_db::spawn_router(store, vec![7u8; 32]).await;
+    let owner = inner.session("owner").await;
+    let member = inner.session("dev").await;
     Daemon {
-        base,
+        inner,
         owner,
         member,
-        pool,
-        _dir: dir,
     }
 }
 
 async fn get(daemon: &Daemon, token: Option<&str>, path: &str) -> (u16, Value) {
-    let mut request = reqwest::Client::new().get(format!("{}{path}", daemon.base));
-    if let Some(token) = token {
-        request = request.bearer_auth(token);
-    }
-    let response = request.send().await.unwrap();
-    let status = response.status().as_u16();
-    (status, response.json().await.unwrap_or(Value::Null))
+    daemon.inner.request("GET", token, path, None).await
 }
 
 #[tokio::test]

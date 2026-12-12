@@ -6,13 +6,15 @@
 //! and reports per store. Oore adds what it reads from the store itself
 //! (store readiness) and keeps the result on the build.
 
+use crate::util::ApiFailure;
+use crate::util::{conflict, forbidden, internal_err, not_found};
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use oore_contract::{
-    ApiError, BuildRehearsalResponse, PublishStore, ReadinessLevel, RehearsalCheck, ReleaseStore,
+    BuildRehearsalResponse, PublishStore, ReadinessLevel, RehearsalCheck, ReleaseStore,
     RunnerRehearsalReport, RunnerRehearsalReportResponse, StoreReadinessItem,
 };
 use sqlx::{Row, SqlitePool};
@@ -20,14 +22,11 @@ use tracing::{error, info};
 
 use crate::AppState;
 use crate::extractors::AuthUser;
-use crate::project_rbac::{
-    ProjectPermission, require_project_permission, resolve_effective_project_role,
-};
+use crate::project_rbac::ProjectPermission;
 use crate::runners::{RunnerAuth, require_active_job_signing_grant};
-use crate::util::{api_err, now_unix};
+use crate::util::now_unix;
 
-type ApiFailure = (StatusCode, Json<ApiError>);
-type ApiResult<T> = Result<Json<T>, ApiFailure>;
+use crate::util::ApiResult;
 
 const MAX_CHECKS: usize = 50;
 const MAX_TITLE_CHARS: usize = 200;
@@ -35,11 +34,7 @@ const MAX_DETAIL_CHARS: usize = 4_000;
 
 fn store_failure(error: sqlx::Error) -> ApiFailure {
     error!(%error, "rehearsal store error");
-    api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "store_error",
-        "Failed to record the rehearsal",
-    )
+    internal_err("store_error", "Failed to record the rehearsal")
 }
 
 fn store_name(store: ReleaseStore) -> &'static str {
@@ -262,8 +257,7 @@ pub async fn report_job_rehearsal(
     Json(report): Json<RunnerRehearsalReport>,
 ) -> ApiResult<RunnerRehearsalReportResponse> {
     if runner_auth.runner_id != runner_id {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "runner_mismatch",
             "Runner token does not match the requested runner ID",
         ));
@@ -280,8 +274,7 @@ pub async fn report_job_rehearsal(
         .and_then(|snapshot| serde_json::from_str::<serde_json::Value>(&snapshot).ok())
         .is_some_and(|snapshot| crate::builds::snapshot_rehearsal(&snapshot));
     if !is_rehearsal {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "not_a_rehearsal",
             "This build is not a release rehearsal",
         ));
@@ -323,16 +316,14 @@ pub async fn get_build_rehearsal(
         .fetch_optional(&state.db)
         .await
         .map_err(store_failure)?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
-    let effective = resolve_effective_project_role(
+        .ok_or_else(|| not_found("not_found", "Build not found"))?;
+    crate::project_rbac::require_project_access(
         &state.db,
-        &auth.0.user_id,
-        &auth.0.role,
+        &auth.0,
         &project_id,
-        &auth.0.auth_source,
+        ProjectPermission::Read,
     )
     .await?;
-    require_project_permission(&effective, ProjectPermission::Read)?;
     let (checks, stores) = load_checks(&state.db, &build_id)
         .await
         .map_err(store_failure)?;

@@ -4,7 +4,7 @@
 // src/pages/[...slug].md.ts) to a request that sends `Accept: text/markdown`,
 // and passes everything else to the static assets. A worker takes over every
 // request, so it also applies the redirects and headers that `_redirects` and
-// `_headers` describe. tools/markdown-worker.test.js keeps them in step.
+// `_headers` describe. tools/markdown.test.ts keeps them in step.
 
 // Keep in step with public/_redirects.
 const REDIRECTS = {

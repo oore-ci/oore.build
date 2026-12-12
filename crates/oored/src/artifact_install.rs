@@ -1,12 +1,15 @@
 //! Device installation links for Android APK and signed iOS ad-hoc artifacts.
 
+use crate::util::ApiFailure;
+use crate::util::log_internal_err;
+use crate::util::{not_found, unauthorized};
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use oore_contract::{ApiError, ArtifactInstallLinkResponse, ArtifactInstallPlatform};
+use oore_contract::{ArtifactInstallLinkResponse, ArtifactInstallPlatform};
 use serde_json::Value;
 use sqlx::{Row, SqlitePool};
 use tracing::info;
@@ -21,10 +24,9 @@ use crate::instance_settings::{
 use crate::project_rbac::{
     ProjectPermission, require_project_permission, resolve_effective_project_role,
 };
-use crate::store::write_audit_log;
-use crate::util::{api_err, log_api_err, map_store_error, now_unix};
+use crate::util::{api_err, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 const INSTALL_TOKEN_TTL_SECS: i64 = 60 * 60;
 
@@ -47,7 +49,7 @@ struct IosManifestMetadata {
 async fn load_install_artifact(
     pool: &SqlitePool,
     artifact_id: &str,
-) -> Result<InstallArtifact, (StatusCode, Json<ApiError>)> {
+) -> Result<InstallArtifact, ApiFailure> {
     let row = sqlx::query(
         "SELECT a.id, a.artifact_type, a.metadata, a.expires_at, b.project_id \
          FROM artifacts a \
@@ -58,7 +60,7 @@ async fn load_install_artifact(
     .fetch_optional(pool)
     .await
     .map_err(map_store_error("Failed to load artifact"))?
-    .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Artifact not found"))?;
+    .ok_or_else(|| not_found("not_found", "Artifact not found"))?;
 
     let metadata_raw: String = row.get("metadata");
     Ok(InstallArtifact {
@@ -74,7 +76,7 @@ async fn require_artifact_read(
     pool: &SqlitePool,
     auth: &AuthUser,
     project_id: &str,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+) -> Result<(), ApiFailure> {
     let effective = resolve_effective_project_role(
         pool,
         &auth.0.user_id,
@@ -197,7 +199,7 @@ fn ios_manifest(metadata: &IosManifestMetadata, download_url: &str) -> String {
 fn public_base_url(
     public_url: Option<&str>,
     require_https: bool,
-) -> Result<Option<Url>, (StatusCode, Json<ApiError>)> {
+) -> Result<Option<Url>, ApiFailure> {
     if public_url.is_none() && !require_https {
         return Ok(None);
     }
@@ -228,7 +230,7 @@ fn public_base_url(
 async fn artifact_delivery_base_url(
     pool: &SqlitePool,
     require_https: bool,
-) -> Result<Option<Url>, (StatusCode, Json<ApiError>)> {
+) -> Result<Option<Url>, ApiFailure> {
     let settings = load_effective_external_access_network_settings(pool)
         .await
         .map_err(map_store_error("Failed to load artifact delivery settings"))?;
@@ -278,7 +280,7 @@ fn local_apk_links_work_without_weakening_ios_delivery_requirements() {
 fn install_platform(
     artifact_type: &str,
     metadata: &Value,
-) -> Result<ArtifactInstallPlatform, (StatusCode, Json<ApiError>)> {
+) -> Result<ArtifactInstallPlatform, ApiFailure> {
     match artifact_type {
         "apk" => Ok(ArtifactInstallPlatform::Android),
         "ipa" => {
@@ -321,7 +323,7 @@ async fn mint_install_link(
     artifact: &InstallArtifact,
     user_id: &str,
     purpose: &str,
-) -> Result<(ArtifactInstallLinkResponse, String, String), (StatusCode, Json<ApiError>)> {
+) -> Result<(ArtifactInstallLinkResponse, String, String), ApiFailure> {
     let pool = state.db.clone();
     let now = now_unix();
     if artifact
@@ -342,8 +344,7 @@ async fn mint_install_link(
     let warpgate_ticket = if matches!(platform, ArtifactInstallPlatform::Ios) {
         load_warpgate_install_ticket(&pool, &state.encryption_key)
             .await
-            .map_err(log_api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
+            .map_err(log_internal_err(
                 "warpgate_ticket_error",
                 "Failed to load Warpgate install configuration",
             ))?
@@ -357,8 +358,7 @@ async fn mint_install_link(
     let (token_id, token, prefix, expires_at) =
         create_download_token_for(&pool, &artifact.id, user_id, ttl_secs, false, purpose)
             .await
-            .map_err(log_api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
+            .map_err(log_internal_err(
                 "db_error",
                 "Failed to create install link",
             ))?;
@@ -406,7 +406,7 @@ pub(crate) async fn install_link_for_artifact(
     artifact_id: &str,
     created_by: &str,
     purpose: &str,
-) -> Result<ArtifactInstallLinkResponse, (StatusCode, Json<ApiError>)> {
+) -> Result<ArtifactInstallLinkResponse, ApiFailure> {
     let artifact = load_install_artifact(&state.db, artifact_id).await?;
     mint_install_link(state, &artifact, created_by, purpose)
         .await
@@ -436,7 +436,7 @@ pub async fn create_install_link(
         "expires_at": expires_at,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(&auth.0.user_id),
         "artifact_install_link_generated",
@@ -459,18 +459,16 @@ pub async fn create_install_link(
 pub async fn ios_install_manifest(
     State(state): State<Arc<AppState>>,
     Path(token): Path<String>,
-) -> Result<Response, (StatusCode, Json<ApiError>)> {
+) -> Result<Response, ApiFailure> {
     let pool = state.db.clone();
     let validated = validate_download_token(&pool, &token)
         .await
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        .map_err(log_internal_err(
             "db_error",
             "Failed to validate install token",
         ))?
         .ok_or_else(|| {
-            api_err(
-                StatusCode::UNAUTHORIZED,
+            unauthorized(
                 "invalid_token",
                 "Install token is invalid, expired, or already used",
             )
@@ -504,8 +502,7 @@ pub async fn ios_install_manifest(
     let base = artifact_delivery_base_url(&pool, true).await?;
     let warpgate_ticket = load_warpgate_install_ticket(&pool, &state.encryption_key)
         .await
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        .map_err(log_internal_err(
             "warpgate_ticket_error",
             "Failed to load Warpgate install configuration",
         ))?;

@@ -23,6 +23,7 @@ pub mod oauth;
 mod shape;
 mod tools;
 
+use crate::util::{forbidden, not_found};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -173,11 +174,10 @@ fn unauthorized(
 
 async fn entry(State(state): State<McpState>, request: Request) -> Response {
     if !mcp_enabled(&state.app.db).await {
-        return api_err(StatusCode::NOT_FOUND, "not_found", "Not found").into_response();
+        return not_found("not_found", "Not found").into_response();
     }
     if !origin_allowed(request.headers()) {
-        return api_err(
-            StatusCode::FORBIDDEN,
+        return forbidden(
             "origin_not_allowed",
             "MCP requests from a browser must come from this Oore instance's own address.",
         )

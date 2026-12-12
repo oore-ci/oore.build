@@ -1,7 +1,7 @@
 // What a pipeline with no file builds, a row in its setup. People who can
 // edit the pipeline change the command and the files it keeps from here.
 import type { Pipeline } from '@oore/client/models'
-import { createSignal, For, Show, untrack } from 'solid-js'
+import { For, Show } from 'solid-js'
 import { usePipelineActions } from '../data/pipeline-actions'
 import {
   type BuildEdit,
@@ -9,8 +9,8 @@ import {
   buildEditOf,
 } from '../data/pipeline-build'
 import { platformName } from '../data/pipelines'
-import { refusal } from '../data/refusal'
 import { Button, Field, Row, Sheet, useOverlays } from '../kit'
+import { useSheetDraft } from './screen-helpers'
 
 export function PipelineBuilds(props: {
   pipeline: Pipeline
@@ -20,29 +20,24 @@ export function PipelineBuilds(props: {
 }) {
   const overlays = useOverlays()
   const actions = usePipelineActions(() => props.pipeline.id)
-  const [edit, setEdit] = createSignal<BuildEdit>()
-  const open = () => setEdit(untrack(() => buildEditOf(props.pipeline)))
-  const typed = (platform: string, command: string) =>
-    setEdit((now) =>
-      now
-        ? {
-            ...now,
-            commands: now.commands.map((each) =>
-              each.platform === platform ? { ...each, command } : each,
-            ),
-          }
-        : now,
-    )
-  const save = async () => {
-    const now = edit()
+  const sheet = useSheetDraft<BuildEdit>(actions.update)
+  const open = () => sheet.open(buildEditOf(props.pipeline))
+  const typed = (platform: string, command: string) => {
+    const now = sheet.draft()
     if (!now) return
-    try {
-      await actions.update.mutate(buildChanges(props.pipeline, now))
-      setEdit(undefined)
-      overlays.notify('Saved')
-    } catch {
-      // The sheet stays open and says so.
-    }
+    sheet.patch({
+      commands: now.commands.map((each) =>
+        each.platform === platform ? { ...each, command } : each,
+      ),
+    })
+  }
+  const save = async () => {
+    const now = sheet.draft()
+    if (!now) return
+    await sheet.submit(
+      () => actions.update.mutate(buildChanges(props.pipeline, now)),
+      () => overlays.notify('Saved'),
+    )
   }
 
   return (
@@ -53,19 +48,15 @@ export function PipelineBuilds(props: {
         </Show>
       </Row>
       <Sheet
-        open={edit() !== undefined}
+        open={sheet.isOpen()}
         title="Builds"
         verb="Save"
         pending={actions.update.isPending}
-        error={
-          actions.update.isError
-            ? refusal(actions.update.error, 'Could not save')
-            : undefined
-        }
-        onClose={() => setEdit(undefined)}
+        error={sheet.error(actions.update)}
+        onClose={sheet.close}
         onDone={() => void save()}
       >
-        <For each={edit()?.commands} keyed={(each) => each.platform}>
+        <For each={sheet.draft()?.commands} keyed={(each) => each.platform}>
           {(each) => (
             <Field
               kind="code"
@@ -78,10 +69,8 @@ export function PipelineBuilds(props: {
         <Field
           kind="code"
           label="Files"
-          value={edit()?.files ?? ''}
-          onChange={(files) =>
-            setEdit((now) => (now ? { ...now, files } : now))
-          }
+          value={sheet.draft()?.files ?? ''}
+          onChange={sheet.field('files')}
         />
       </Sheet>
     </>

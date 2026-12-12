@@ -111,22 +111,31 @@ export function Steps(props: {
       TICK_SIZES[TICK_SIZES.length - 1] ??
       MINUTE,
   )
-  const ticks = createMemo(() =>
-    Array.from(
-      { length: Math.floor(total() / tick()) + 1 },
-      (_, index) => index * tick(),
-    ).filter((time) => time < total() * 0.97),
+  const ticks = createMemo(
+    () =>
+      Array.from(
+        { length: Math.floor(total() / tick()) + 1 },
+        (_, index) => index * tick(),
+      ).filter((time) => time < total() * 0.97),
+    {
+      equals: (a, b) =>
+        a.length === b.length && a.every((value, i) => value === b[i]),
+    },
   )
 
   return (
     <Show when={props.steps.length}>
       <Section title="Steps" aside={took(total())}>
-        <div style={{ '--tick': `${(tick() / total()) * 100}%` }}>
+        <div
+          style={{
+            '--tick': `${total() > 0 ? (tick() / total()) * 100 : 100}%`,
+          }}
+        >
           <Waterfall
             aria-label="Build steps"
             items={items()}
             value={picked()}
-            onValueChange={(next) => setChosen(next)}
+            onValueChange={setChosen}
             expanded={expanded()}
             onExpandedChange={setExpanded}
             format={(ms: number) => took(ms)}

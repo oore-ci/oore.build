@@ -7,24 +7,16 @@ import type {
 import { getMcpOauthRequestOptions } from '@oore/client/solid-query'
 import { useSearchParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
-import { createSignal, onSettled, Show, untrack } from 'solid-js'
-import { scoped, spared } from '../data/cache'
+import { createSignal, onSettled, Show } from 'solid-js'
+import { optional } from '../data/cache'
 import { client } from '../data/client'
 import { useAppDecision } from '../data/grant-actions'
-import {
-  askedFor,
-  grantBody,
-  newGrant,
-  outcome,
-  safeReturn,
-  type GrantEdit,
-} from '../data/grants'
+import { askedFor, outcome, safeReturn } from '../data/grants'
 import { can } from '../data/permissions'
-import { refusal } from '../data/refusal'
 import { session } from '../data/session'
-import { nowSeconds, since } from '../data/time'
-import { Empty, Mono, Page, Row, Section, type StateName } from '../kit'
-import { GrantFields } from './grant-fields'
+import { since } from '../data/time'
+import { Empty, Mono, Page, Row, type StateName } from '../kit'
+import { GrantReview, grantSaid } from './grant-screen'
 
 const TITLE = 'Connect an app'
 // The demo has no app to go back to.
@@ -58,13 +50,11 @@ export default function Connect() {
 
 function Asked(props: { request: string }) {
   const asked = useQuery(() =>
-    spared(
-      scoped(
-        getMcpOauthRequestOptions({
-          client: client(),
-          path: { request: props.request },
-        }),
-      ),
+    optional(
+      getMcpOauthRequestOptions({
+        client: client(),
+        path: { request: props.request },
+      }),
     ),
   )
   const [decision, setDecision] = createSignal<{
@@ -72,8 +62,7 @@ function Asked(props: { request: string }) {
     app: string
   }>()
   // Nothing while the daemon is asked; no request when the link is unknown.
-  const said = () =>
-    asked.data === undefined ? undefined : { request: asked.data ?? undefined }
+  const said = () => grantSaid(asked.data)
   return (
     <Show
       when={decision()}
@@ -99,7 +88,7 @@ function Asked(props: { request: string }) {
                     onDecided={(made) =>
                       setDecision({
                         decision: made,
-                        app: untrack(() => found().client_name),
+                        app: found().client_name,
                       })
                     }
                   />
@@ -123,82 +112,47 @@ function Review(props: {
   onDecided: (decision: McpOAuthDecision) => void
 }) {
   const decide = useAppDecision(() => props.id)
-  const [edit, setEdit] = createSignal<GrantEdit>(
-    untrack(() =>
-      newGrant(
-        props.request.available_abilities,
-        props.request.requested_abilities,
-      ),
-    ),
-  )
-  const bad: StateName = 'bad'
-  const need: StateName = 'need'
-  const send = async (approve: boolean) => {
-    try {
-      props.onDecided(
-        await decide.mutate(
-          approve
-            ? {
-                body: grantBody(
-                  edit(),
-                  props.request.available_abilities,
-                  nowSeconds(),
-                ),
-              }
-            : { deny: true },
-        ),
-      )
-    } catch {
-      // The refusal shows in the page's state line.
-    }
+  const send = (ask: Parameters<typeof decide.mutate>[0]) => {
+    void decide
+      .mutate(ask)
+      .then((made) => props.onDecided(made))
+      .catch(() => undefined)
   }
   return (
-    <Page
-      title={props.request.client_name}
+    <GrantReview
       crumbs={CRUMBS}
+      clientName={props.request.client_name}
       meta="Wants to use Oore as you"
-      state={
-        decide.isError
-          ? { is: bad, text: refusal(decide.error, 'Could not answer that') }
-          : {
-              is: need,
-              text: props.request.redirect_is_local
-                ? 'Any program on this computer could ask this'
-                : 'Approve only an app you just connected',
-            }
+      warning={
+        props.request.redirect_is_local
+          ? 'Any program on this computer could ask this'
+          : 'Approve only an app you just connected'
       }
-      action={{
-        verb: 'Approve',
-        pending: decide.isPending,
-        onAct: () => void send(true),
-      }}
-      menu={[{ title: 'Deny', onAct: () => send(false) }]}
-    >
-      <Section title="Request">
-        <Row title="App">
-          <Mono>{props.request.client_id}</Mono>
-        </Row>
-        <Row title="Sends you back to">
-          <Mono>{props.request.redirect_host}</Mono>
-        </Row>
-        <Show when={props.request.requested_abilities.length > 0}>
-          <Row title="Asks for">
-            {askedFor(props.request.requested_abilities)}
+      available={props.request.available_abilities}
+      requested={props.request.requested_abilities}
+      decide={decide}
+      rows={
+        <>
+          <Row title="App">
+            <Mono>{props.request.client_id}</Mono>
           </Row>
-        </Show>
-        <Row title="Asked from">
-          {props.request.requester_ip ?? 'Unknown address'}
-        </Row>
-        <Row title="Asked">{since(props.request.created_at)} ago</Row>
-      </Section>
-      <Section title="Its token">
-        <GrantFields
-          edit={edit()}
-          available={props.request.available_abilities}
-          onChange={(next) => setEdit((now) => ({ ...now, ...next }))}
-        />
-      </Section>
-    </Page>
+          <Row title="Sends you back to">
+            <Mono>{props.request.redirect_host}</Mono>
+          </Row>
+          <Show when={props.request.requested_abilities.length > 0}>
+            <Row title="Asks for">
+              {askedFor(props.request.requested_abilities)}
+            </Row>
+          </Show>
+          <Row title="Asked from">
+            {props.request.requester_ip ?? 'Unknown address'}
+          </Row>
+          <Row title="Asked">{since(props.request.created_at)} ago</Row>
+        </>
+      }
+      onApprove={(body) => send({ body })}
+      onDeny={() => send({ deny: true })}
+    />
   )
 }
 

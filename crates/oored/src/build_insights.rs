@@ -1,14 +1,14 @@
 //! Build health for the Home dashboard: outcomes, run time, queue wait and
 //! trends over a window of days.
 
+use crate::util::bad_request;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, BuildInsightsDay, BuildInsightsResponse, BuildOutcomeTotals, BuildQueueSnapshot,
+    BuildInsightsDay, BuildInsightsResponse, BuildOutcomeTotals, BuildQueueSnapshot,
     DurationPercentiles, FailingPipelineInsights, ProjectBuildInsights,
 };
 use serde::Deserialize;
@@ -16,9 +16,9 @@ use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 
 use crate::AppState;
 use crate::extractors::AuthUser;
-use crate::util::{api_err, map_store_error, now_unix};
+use crate::util::{map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 const DAY: i64 = 86_400;
 const WINDOWS: [i64; 4] = [7, 14, 30, 90];
@@ -98,16 +98,11 @@ pub async fn get_build_insights(
 ) -> ApiResult<BuildInsightsResponse> {
     let days = params.days.unwrap_or(7);
     if !WINDOWS.contains(&days) {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "days must be 7, 14, 30 or 90",
-        ));
+        return Err(bad_request("invalid_input", "days must be 7, 14, 30 or 90"));
     }
     let offset_minutes = params.utc_offset_minutes.unwrap_or(0);
     if !(-720..=840).contains(&offset_minutes) {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "utc_offset_minutes must be between -720 and 840",
         ));

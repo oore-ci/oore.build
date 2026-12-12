@@ -2,12 +2,14 @@
 //! users, and promotions for one app or the whole instance, with a reason
 //! everyone sees.
 
+use crate::util::ApiFailure;
+use crate::util::{bad_request, conflict, forbidden, not_found};
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use oore_contract::{ApiError, ListReleaseFreezesResponse, ReleaseFreeze, SetReleaseFreezeRequest};
+use oore_contract::{ListReleaseFreezesResponse, ReleaseFreeze, SetReleaseFreezeRequest};
 use sqlx::{Row, SqlitePool};
 use uuid::Uuid;
 
@@ -15,11 +17,9 @@ use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::project_rbac::{ProjectPermission, require_project_permission};
 use crate::releases::project_role;
-use crate::store::write_audit_log;
-use crate::util::{api_err, map_store_error as store_err, now_unix};
+use crate::util::{map_store_error as store_err, now_unix};
 
-type ApiFailure = (StatusCode, Json<ApiError>);
-type ApiResult<T> = Result<Json<T>, ApiFailure>;
+use crate::util::ApiResult;
 
 const MAX_REASON_CHARS: usize = 500;
 
@@ -62,8 +62,7 @@ pub fn frozen_error(freeze: &ReleaseFreeze) -> ApiFailure {
         Some(name) => format!("{name} is frozen"),
         None => "Releases are frozen".to_string(),
     };
-    api_err(
-        StatusCode::CONFLICT,
+    conflict(
         "release_frozen",
         format!("{scope}: {}. Lift the freeze to continue", freeze.reason),
     )
@@ -129,8 +128,7 @@ pub async fn set_release_freeze(
 ) -> ApiResult<ReleaseFreeze> {
     let reason = request.reason.trim();
     if reason.is_empty() || reason.chars().count() > MAX_REASON_CHARS {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "reason must be 1 to 500 characters",
         ));
@@ -141,8 +139,7 @@ pub async fn set_release_freeze(
             require_project_permission(&role, ProjectPermission::ManageReleases)?;
         }
         None if !is_instance_admin(&auth) => {
-            return Err(api_err(
-                StatusCode::FORBIDDEN,
+            return Err(forbidden(
                 "forbidden",
                 "Only an instance owner or admin can freeze every app",
             ));
@@ -175,7 +172,7 @@ pub async fn set_release_freeze(
         .await
         .map_err(store_err("Failed to load the release freeze"))?;
     let freeze = freeze_from_row(&row);
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&auth.0.user_id),
         "release_freeze_set",
@@ -204,22 +201,17 @@ pub async fn delete_release_freeze(
             .await
             .map_err(store_err("Failed to load the release freeze"))?;
     let Some(project_id) = project_id else {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Freeze not found",
-        ));
+        return Err(not_found("not_found", "Freeze not found"));
     };
     match &project_id {
         Some(project_id) => {
             let role = project_role(&state, &auth, project_id).await?;
             require_project_permission(&role, ProjectPermission::Read)
-                .map_err(|_| api_err(StatusCode::NOT_FOUND, "not_found", "Freeze not found"))?;
+                .map_err(|_| not_found("not_found", "Freeze not found"))?;
             require_project_permission(&role, ProjectPermission::ManageReleases)?;
         }
         None if !is_instance_admin(&auth) => {
-            return Err(api_err(
-                StatusCode::FORBIDDEN,
+            return Err(forbidden(
                 "forbidden",
                 "Only an instance owner or admin can lift a freeze of every app",
             ));
@@ -231,7 +223,7 @@ pub async fn delete_release_freeze(
         .execute(&state.db)
         .await
         .map_err(store_err("Failed to lift the release freeze"))?;
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&auth.0.user_id),
         "release_freeze_lifted",

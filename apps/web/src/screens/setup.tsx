@@ -2,6 +2,7 @@
 import type { SetupStatus } from '@oore/client/models'
 import {
   createEffect,
+  createMemo,
   createSignal,
   For,
   Match,
@@ -126,12 +127,9 @@ function SetupPage(props: { status: SetupStatus | undefined }) {
     },
   }
 
-  createEffect(
-    () => setupSession()?.expiresAt,
-    (expiresAt) =>
-      expiresAt
-        ? endSetupSessionAt(expiresAt, () => setRefused(SESSION_OVER))
-        : undefined,
+  const expiresAt = createMemo(() => setupSession()?.expiresAt)
+  createEffect(expiresAt, (at) =>
+    at ? endSetupSessionAt(at, () => setRefused(SESSION_OVER)) : undefined,
   )
 
   const start = (typed: string) => {

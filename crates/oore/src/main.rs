@@ -1,8 +1,8 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -57,11 +57,21 @@ mod release_commands;
 mod secret_commands;
 mod setup_journey;
 mod signing_commands;
+mod sys_util;
 mod tester_commands;
 mod token_commands;
 mod uninstaller;
 mod update_supervisor;
 mod update_transaction;
+
+pub(crate) use publish_runner_release_marker as restore_runner_release_marker;
+pub(crate) use sys_util::path_exists as install_path_exists;
+pub(crate) use sys_util::xml_escape as launchd_xml_escape;
+pub(crate) use sys_util::{
+    create_private_file, current_effective_uid, read_trimmed_file, secure_private_directory,
+    set_private_permissions, sync_directory, sync_file_contents, sync_parent_directories,
+    write_private_contents,
+};
 
 const FAVICON_DATA_URI: &str = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyMTQgMjE0IiByb2xlPSJpbWciIGFyaWEtbGFiZWxsZWRieT0idGl0bGUgZGVzY3JpcHRpb24iPgogIDx0aXRsZSBpZD0idGl0bGUiPk9vcmU8L3RpdGxlPgogIDxkZXNjIGlkPSJkZXNjcmlwdGlvbiI+VHdvIGNpcmNsZXM6IGFuIG9wZW4gcmluZyBmb3IgdGhlIHNvdXJjZSBhbmQgYSBzb2xpZCBkaXNjIGZvciB0aGUgYnVpbGQuPC9kZXNjPgogIDxzdHlsZT5jaXJjbGV7Y29sb3I6IzE3MTcxN31AbWVkaWEgKHByZWZlcnMtY29sb3Itc2NoZW1lOmRhcmspe2NpcmNsZXtjb2xvcjojZjJmMmYyfX08L3N0eWxlPgogIDxjaXJjbGUgY3g9IjUwIiBjeT0iMTA3IiByPSIzOCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJjdXJyZW50Q29sb3IiIHN0cm9rZS13aWR0aD0iMjQiIC8+PGNpcmNsZSBjeD0iMTY0IiBjeT0iMTA3IiByPSI1MCIgZmlsbD0iY3VycmVudENvbG9yIiAvPgo8L3N2Zz4K";
 const DEFAULT_DAEMON_URL: &str = "http://127.0.0.1:8787";
@@ -379,28 +389,21 @@ fn manifest_profile(profile: InstallProfile) -> install_manifest::InstallProfile
     }
 }
 
-fn path_entry_exists(path: &Path) -> anyhow::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => {
-            Err(error).with_context(|| format!("failed to inspect legacy path {}", path.display()))
-        }
-    }
-}
+const LEGACY_COMPONENTS: [(install_manifest::InstallComponent, &str); 3] = [
+    (
+        install_manifest::InstallComponent::ControlPlane,
+        "control plane",
+    ),
+    (install_manifest::InstallComponent::Runner, "runner"),
+    (install_manifest::InstallComponent::Web, "web"),
+];
 
 fn legacy_service_artifact_exists(label: &str) -> anyhow::Result<bool> {
     let system = PathBuf::from("/Library/LaunchDaemons").join(format!("{label}.plist"));
-    if path_entry_exists(&system)? {
+    if sys_util::path_exists(&system)? || sys_util::path_exists(&launch_agent_plist(label)?)? {
         return Ok(true);
     }
-    if path_entry_exists(&launch_agent_plist(label)?)? {
-        return Ok(true);
-    }
-    if cfg!(target_os = "macos") {
-        return managed_services::launchd_job_exists(label);
-    }
-    Ok(false)
+    Ok(cfg!(target_os = "macos") && managed_services::launchd_job_exists(label)?)
 }
 
 fn legacy_component_artifact_exists(
@@ -415,6 +418,16 @@ fn legacy_live_component_artifact_exists(
     component: install_manifest::InstallComponent,
 ) -> anyhow::Result<bool> {
     legacy_component_artifact_exists_inner(install_root, component, false)
+}
+
+fn live_legacy_component_labels(install_root: &Path) -> anyhow::Result<Vec<&'static str>> {
+    let mut live = Vec::new();
+    for (component, label) in LEGACY_COMPONENTS {
+        if legacy_live_component_artifact_exists(install_root, component)? {
+            live.push(label);
+        }
+    }
+    Ok(live)
 }
 
 fn legacy_component_artifact_exists_inner(
@@ -454,7 +467,7 @@ fn legacy_component_artifact_exists_inner(
     };
 
     for path in paths {
-        if path_entry_exists(&path)? {
+        if sys_util::path_exists(&path)? {
             return Ok(true);
         }
     }
@@ -472,12 +485,10 @@ fn validate_install_profile_transition(
     requested: install_manifest::InstallProfile,
 ) -> anyhow::Result<Option<install_manifest::InstallManifest>> {
     let path = install_root.join("install-manifest.json");
-    let existing = match fs::symlink_metadata(&path) {
-        Ok(_) => Some(install_manifest::InstallManifest::load(&path)?),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => {
-            return Err(error).with_context(|| format!("failed to inspect {}", path.display()));
-        }
+    let existing = if sys_util::path_exists(&path)? {
+        Some(install_manifest::InstallManifest::load(&path)?)
+    } else {
+        None
     };
     if let Some(existing) = existing.as_ref() {
         anyhow::ensure!(
@@ -494,19 +505,7 @@ fn validate_install_profile_transition(
             "changing this device to that role would remove an installed component; back up required data, run `oore uninstall --purge`, rerun the CLI bootstrap, then choose the new role"
         );
     } else {
-        let mut live_components = Vec::new();
-        for (component, label) in [
-            (
-                install_manifest::InstallComponent::ControlPlane,
-                "control plane",
-            ),
-            (install_manifest::InstallComponent::Runner, "runner"),
-            (install_manifest::InstallComponent::Web, "web"),
-        ] {
-            if legacy_live_component_artifact_exists(install_root, component)? {
-                live_components.push(label);
-            }
-        }
+        let live_components = live_legacy_component_labels(install_root)?;
         anyhow::ensure!(
             live_components.is_empty(),
             "a pre-manifest Oore installation still has live {} components or services. v0.1.42 cannot replace them safely. Run the verified v0.1.42 bootstrap and accept `oore uninstall --legacy-v0-1-41` when offered. This preserves Oore data. Then rerun the bootstrap and install the same role",
@@ -514,14 +513,7 @@ fn validate_install_profile_transition(
         );
 
         let mut conflicts = Vec::new();
-        for (component, label) in [
-            (
-                install_manifest::InstallComponent::ControlPlane,
-                "control plane",
-            ),
-            (install_manifest::InstallComponent::Runner, "runner"),
-            (install_manifest::InstallComponent::Web, "web"),
-        ] {
+        for (component, label) in LEGACY_COMPONENTS {
             if !requested.components().contains(&component)
                 && legacy_component_artifact_exists(install_root, component)?
             {
@@ -566,15 +558,9 @@ fn release_boundary_error(
     manifest: &install_manifest::InstallManifest,
     detail: &str,
 ) -> anyhow::Error {
-    let profile = match manifest.profile {
-        install_manifest::InstallProfile::Complete => "complete",
-        install_manifest::InstallProfile::ControlPlane => "control-plane",
-        install_manifest::InstallProfile::Runner => "runner",
-        install_manifest::InstallProfile::WebNode => "web-node",
-        install_manifest::InstallProfile::CliOnly => "cli-only",
-    };
     anyhow::anyhow!(
-        "{detail}.\nv0.1.42 cannot replace live profile components across releases.\nRun `oore uninstall` without `--purge`. This preserves Oore data.\nThen rerun the CLI bootstrap and run `oore install --profile {profile}`."
+        "{detail}.\nv0.1.42 cannot replace live profile components across releases.\nRun `oore uninstall` without `--purge`. This preserves Oore data.\nThen rerun the CLI bootstrap and run `oore install --profile {}`.",
+        installed_profile_name(manifest.profile)
     )
 }
 
@@ -582,17 +568,13 @@ fn missing_install_payload(
     requested: install_manifest::InstallProfile,
     previous: Option<&install_manifest::InstallManifest>,
 ) -> installer::PayloadSelection {
-    let has_component =
-        |component| previous.is_some_and(|manifest| manifest.components.contains(&component));
+    let needs = |component| {
+        requested.components().contains(&component)
+            && !previous.is_some_and(|manifest| manifest.components.contains(&component))
+    };
     installer::PayloadSelection::new(
-        requested
-            .components()
-            .contains(&install_manifest::InstallComponent::ControlPlane)
-            && !has_component(install_manifest::InstallComponent::ControlPlane),
-        requested
-            .components()
-            .contains(&install_manifest::InstallComponent::Web)
-            && !has_component(install_manifest::InstallComponent::Web),
+        needs(install_manifest::InstallComponent::ControlPlane),
+        needs(install_manifest::InstallComponent::Web),
     )
 }
 
@@ -618,12 +600,13 @@ fn verify_existing_profile(
     version: &str,
     terminal: Terminal,
 ) -> anyhow::Result<()> {
-    let operation = terminal.operation("Checking components");
-    if let Err(error) = installer::verify_profile(install_root, profile) {
-        operation.failed("Installation needs repair");
-        return Err(error);
-    }
-    operation.done("Existing component files verified");
+    sys_util::run_operation(
+        &terminal,
+        "Checking components",
+        "Existing component files verified",
+        "Installation needs repair",
+        || installer::verify_profile(install_root, profile),
+    )?;
     terminal.note("Verified", format_install_outcome(plan, version))?;
     Ok(())
 }
@@ -1104,7 +1087,7 @@ fn handle_pipeline_plan(args: PipelinePlanArgs) -> anyhow::Result<()> {
         plans.push(plan);
     }
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&plans)?);
+        cli_contract::print_json(&plans)?;
     } else {
         println!("{} (version {})", args.path.display(), config.version());
         for plan in &plans {
@@ -1776,11 +1759,6 @@ fn recovery_socket_path(override_path: Option<&str>) -> anyhow::Result<PathBuf> 
     })
 }
 
-fn current_effective_uid() -> u32 {
-    // SAFETY: `geteuid` has no arguments, pointer requirements, or failure state.
-    unsafe { libc::geteuid() }
-}
-
 fn validate_recovery_socket(path: &Path) -> anyhow::Result<()> {
     let expected_uid = current_effective_uid();
     let parent = path
@@ -1792,29 +1770,24 @@ fn validate_recovery_socket(path: &Path) -> anyhow::Result<()> {
             parent.display()
         )
     })?;
-    if parent_metadata.file_type().is_symlink()
-        || !parent_metadata.is_dir()
-        || parent_metadata.uid() != expected_uid
-        || parent_metadata.mode() & 0o7777 != 0o700
-    {
-        anyhow::bail!(
-            "management socket directory {} must be owned by the current user with mode 0700",
-            parent.display()
-        );
-    }
-
+    anyhow::ensure!(
+        !parent_metadata.file_type().is_symlink()
+            && parent_metadata.is_dir()
+            && parent_metadata.uid() == expected_uid
+            && parent_metadata.mode() & 0o7777 == 0o700,
+        "management socket directory {} must be owned by the current user with mode 0700",
+        parent.display()
+    );
     let metadata = fs::symlink_metadata(path)
         .with_context(|| format!("failed to inspect management socket {}", path.display()))?;
-    if metadata.file_type().is_symlink()
-        || !metadata.file_type().is_socket()
-        || metadata.uid() != expected_uid
-        || metadata.mode() & 0o7777 != 0o600
-    {
-        anyhow::bail!(
-            "management socket {} must be owned by the current user with mode 0600",
-            path.display()
-        );
-    }
+    anyhow::ensure!(
+        !metadata.file_type().is_symlink()
+            && metadata.file_type().is_socket()
+            && metadata.uid() == expected_uid
+            && metadata.mode() & 0o7777 == 0o600,
+        "management socket {} must be owned by the current user with mode 0600",
+        path.display()
+    );
     Ok(())
 }
 
@@ -1841,14 +1814,9 @@ async fn call_operator(
     let host = daemon
         .host_str()
         .context("daemon URL must include a host")?;
-    let loopback = host.eq_ignore_ascii_case("localhost")
-        || host
-            .trim_matches(['[', ']'])
-            .parse::<IpAddr>()
-            .is_ok_and(|address| address.is_loopback());
     anyhow::ensure!(
         daemon.scheme() == "http"
-            && loopback
+            && sys_util::is_loopback_host(host)
             && daemon.username().is_empty()
             && daemon.password().is_none()
             && daemon.query().is_none()
@@ -1910,15 +1878,15 @@ async fn call_operator(
     Ok(response)
 }
 
+fn non_empty_trimmed(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 fn read_env_trimmed(key: &str) -> Option<String> {
-    std::env::var(key).ok().and_then(|v| {
-        let trimmed = v.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        }
-    })
+    non_empty_trimmed(std::env::var(key).ok().as_deref())
 }
 
 fn resolve_cli_config_path() -> anyhow::Result<PathBuf> {
@@ -1933,58 +1901,22 @@ fn load_cli_config() -> anyhow::Result<CliConfigFile> {
     if !path.exists() {
         return Ok(CliConfigFile::default());
     }
-
     let raw = fs::read_to_string(&path)
         .with_context(|| format!("failed to read CLI config {}", path.display()))?;
-    let cfg = serde_json::from_str::<CliConfigFile>(&raw)
-        .with_context(|| format!("failed to parse CLI config {}", path.display()))?;
-    Ok(cfg)
+    serde_json::from_str::<CliConfigFile>(&raw)
+        .with_context(|| format!("failed to parse CLI config {}", path.display()))
 }
 
 fn save_cli_config(cfg: &CliConfigFile) -> anyhow::Result<PathBuf> {
     let path = resolve_cli_config_path()?;
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)
-        .with_context(|| format!("failed to create CLI config directory {}", parent.display()))?;
-
     let mut data = serde_json::to_vec_pretty(cfg).context("failed to serialize CLI config")?;
     data.push(b'\n');
-    let mut staged = tempfile::Builder::new()
-        .prefix(".oore-config-")
-        .tempfile_in(parent)
-        .with_context(|| format!("failed to stage CLI config in {}", parent.display()))?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let perms = fs::Permissions::from_mode(0o600);
-        staged
-            .as_file()
-            .set_permissions(perms)
-            .context("failed to set CLI config permissions")?;
-    }
-
-    staged
-        .write_all(&data)
-        .with_context(|| format!("failed to write staged CLI config for {}", path.display()))?;
-    staged
-        .as_file_mut()
-        .sync_all()
-        .with_context(|| format!("failed to sync staged CLI config for {}", path.display()))?;
-    let published = staged
-        .persist(&path)
-        .map_err(|error| error.error)
-        .with_context(|| format!("failed to publish CLI config {}", path.display()))?;
-    published
-        .sync_all()
-        .with_context(|| format!("failed to sync CLI config {}", path.display()))?;
-    fs::File::open(parent)
-        .with_context(|| format!("failed to open CLI config directory {}", parent.display()))?
-        .sync_all()
-        .with_context(|| format!("failed to sync CLI config directory {}", parent.display()))?;
+    sys_util::write_atomic_file(&path, &data, 0o600, ".oore-config-", "CLI config")?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    sync_directory(parent)?;
     Ok(path)
 }
 
@@ -2003,66 +1935,29 @@ fn save_cli_daemon_url(daemon_url: &str) -> anyhow::Result<PathBuf> {
 }
 
 fn resolve_daemon_url(cli_value: Option<&str>) -> anyhow::Result<String> {
-    if let Some(v) = cli_value.and_then(|v| {
-        let trimmed = v.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        }
-    }) {
+    if let Some(v) = non_empty_trimmed(cli_value)
+        .or_else(|| read_env_trimmed("OORE_URL"))
+        .or_else(|| read_env_trimmed("OORE_DAEMON_URL"))
+    {
         return Ok(v);
     }
-
-    if let Some(v) = read_env_trimmed("OORE_URL").or_else(|| read_env_trimmed("OORE_DAEMON_URL")) {
-        return Ok(v);
-    }
-
     let cfg = load_cli_config()?;
-    if let Some(v) = cfg.daemon_url.and_then(|v| {
-        let trimmed = v.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        }
-    }) {
-        return Ok(v);
-    }
-
-    Ok(DEFAULT_DAEMON_URL.to_string())
+    Ok(non_empty_trimmed(cfg.daemon_url.as_deref())
+        .unwrap_or_else(|| DEFAULT_DAEMON_URL.to_string()))
 }
 
 fn resolve_session_token(
     cli_value: Option<&str>,
     resolved_daemon_url: &str,
 ) -> anyhow::Result<Option<String>> {
-    if let Some(v) = cli_value.and_then(|v| {
-        let trimmed = v.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        }
-    }) {
-        return Ok(Some(v));
-    }
-
-    if let Some(v) =
-        read_env_trimmed("OORE_TOKEN").or_else(|| read_env_trimmed("OORE_SESSION_TOKEN"))
+    if let Some(v) = non_empty_trimmed(cli_value)
+        .or_else(|| read_env_trimmed("OORE_TOKEN"))
+        .or_else(|| read_env_trimmed("OORE_SESSION_TOKEN"))
     {
         return Ok(Some(v));
     }
-
     let cfg = load_cli_config()?;
-    let token = cfg.session_token.and_then(|v| {
-        let trimmed = v.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        }
-    });
+    let token = non_empty_trimmed(cfg.session_token.as_deref());
     let belongs_to_daemon = cfg
         .daemon_url
         .as_deref()
@@ -2720,6 +2615,106 @@ fn ensure_offline_setup_init_allowed(state: SetupState, force: bool) -> anyhow::
     ensure_setup_init_allowed(state, force)
 }
 
+fn parse_trusted_proxy_init_args(
+    user_email_header: &str,
+    trusted_proxy_cidrs: Vec<String>,
+    shared_secret: Option<&str>,
+    shared_secret_file: Option<&str>,
+    missing_secret_msg: &str,
+) -> anyhow::Result<(String, Vec<String>, String)> {
+    let header = normalize_header_name(user_email_header)?;
+    let cidrs = normalize_trusted_proxy_cidrs(trusted_proxy_cidrs)?;
+    let secret = resolve_secret_value(
+        shared_secret,
+        shared_secret_file,
+        "trusted proxy shared secret",
+    )?
+    .context(missing_secret_msg.to_string())?;
+    Ok((header, cidrs, secret))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn print_setup_init_result(
+    json: bool,
+    quiet: bool,
+    mode: SetupInitMode,
+    owner_email: &str,
+    db_path: &Path,
+    daemon_url: Option<&str>,
+    instance_id: &str,
+    user_email_header: Option<&str>,
+    trusted_proxy_cidrs: &[String],
+    has_shared_secret: bool,
+) -> anyhow::Result<()> {
+    if json {
+        return cli_contract::print_json(&serde_json::json!({
+            "ok": true,
+            "state": "ready",
+            "mode": match mode {
+                SetupInitMode::Local => "local",
+                SetupInitMode::TrustedProxy => "trusted_proxy",
+            },
+            "owner_email": owner_email,
+            "database": db_path.display().to_string(),
+            "instance_id": instance_id,
+            "trusted_proxy": {
+                "user_email_header": user_email_header,
+                "trusted_proxy_cidrs": trusted_proxy_cidrs,
+                "has_shared_secret": has_shared_secret,
+                "shared_secret_header": TRUSTED_PROXY_SHARED_SECRET_HEADER,
+            },
+        }));
+    }
+    if quiet {
+        return Ok(());
+    }
+
+    println!("Setup initialized.\n");
+    println!("State:    ready");
+    println!("Instance: {instance_id}");
+    println!("Owner:    {owner_email}");
+    if let Some(url) = daemon_url {
+        println!("Daemon:   {url}");
+    } else {
+        println!("DB:       {}", db_path.display());
+    }
+    match mode {
+        SetupInitMode::Local => {
+            println!("Mode:     local");
+            if daemon_url.is_none() {
+                println!("\nLocal login is available only from loopback.");
+            }
+        }
+        SetupInitMode::TrustedProxy => {
+            println!("Mode:     remote trusted-proxy");
+            println!(
+                "Header:   {}",
+                user_email_header.unwrap_or("x-oore-user-email")
+            );
+            println!(
+                "Peers:    {}",
+                if trusted_proxy_cidrs.is_empty() {
+                    "loopback only".to_string()
+                } else {
+                    trusted_proxy_cidrs.join(", ")
+                }
+            );
+            println!(
+                "Secret:   {}",
+                if has_shared_secret {
+                    "configured"
+                } else {
+                    "not configured"
+                }
+            );
+            if has_shared_secret {
+                println!("Proxy must forward: {TRUSTED_PROXY_SHARED_SECRET_HEADER}");
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn handle_setup_init(args: SetupInitArgs, quiet: bool) -> anyhow::Result<()> {
     let db_path = resolve_db_path(args.state_file.as_deref())?;
     let pool = connect_db(&db_path).await?;
@@ -2744,27 +2739,22 @@ async fn handle_setup_init(args: SetupInitArgs, quiet: bool) -> anyhow::Result<(
         ),
     };
 
-    let mut trusted_proxy_cidrs = Vec::new();
-    let mut user_email_header = None;
-    let mut has_shared_secret = false;
-    let mut encrypted_shared_secret = None;
-    if args.mode == SetupInitMode::TrustedProxy {
-        let header = normalize_header_name(&args.user_email_header)?;
-        let cidrs = normalize_trusted_proxy_cidrs(args.trusted_proxy_cidrs)?;
-        let shared_secret = resolve_secret_value(
+    let (user_email_header, trusted_proxy_cidrs, encrypted_shared_secret) = if args.mode
+        == SetupInitMode::TrustedProxy
+    {
+        let (header, cidrs, secret) = parse_trusted_proxy_init_args(
+            &args.user_email_header,
+            args.trusted_proxy_cidrs,
             args.shared_secret.as_deref(),
             args.shared_secret_file.as_deref(),
-            "trusted proxy shared secret",
-        )?
-        .context(
             "trusted-proxy setup init requires a shared secret; pass --shared-secret-file or set OORE_TRUSTED_PROXY_SHARED_SECRET_FILE",
         )?;
         let key = load_or_generate_encryption_key(&pool).await?;
-        encrypted_shared_secret = Some(encrypt_secret(&shared_secret, &key)?);
-        has_shared_secret = encrypted_shared_secret.is_some();
-        trusted_proxy_cidrs = cidrs;
-        user_email_header = Some(header);
-    }
+        (Some(header), cidrs, Some(encrypt_secret(&secret, &key)?))
+    } else {
+        (None, Vec::new(), None)
+    };
+    let has_shared_secret = encrypted_shared_secret.is_some();
 
     let mut transaction = pool
         .begin_with("BEGIN IMMEDIATE")
@@ -2809,70 +2799,18 @@ async fn handle_setup_init(args: SetupInitArgs, quiet: bool) -> anyhow::Result<(
         .await
         .context("failed to commit setup initialization")?;
 
-    if args.json {
-        let output = serde_json::json!({
-            "ok": true,
-            "state": "ready",
-            "mode": match args.mode {
-                SetupInitMode::Local => "local",
-                SetupInitMode::TrustedProxy => "trusted_proxy",
-            },
-            "owner_email": owner_email,
-            "database": db_path.display().to_string(),
-            "instance_id": state.instance_id,
-            "trusted_proxy": {
-                "user_email_header": user_email_header,
-                "trusted_proxy_cidrs": trusted_proxy_cidrs,
-                "has_shared_secret": has_shared_secret,
-                "shared_secret_header": TRUSTED_PROXY_SHARED_SECRET_HEADER,
-            },
-        });
-        println!("{}", serde_json::to_string_pretty(&output)?);
-        return Ok(());
-    }
-
-    if quiet {
-        return Ok(());
-    }
-
-    println!("Setup initialized.");
-    println!();
-    println!("State:    ready");
-    println!("Instance: {}", state.instance_id);
-    println!("Owner:    {}", owner_email);
-    println!("DB:       {}", db_path.display());
-    match args.mode {
-        SetupInitMode::Local => {
-            println!("Mode:     local");
-            println!();
-            println!("Local login is available only from loopback.");
-        }
-        SetupInitMode::TrustedProxy => {
-            println!("Mode:     remote trusted-proxy");
-            println!(
-                "Header:   {}",
-                user_email_header.as_deref().unwrap_or("x-oore-user-email")
-            );
-            if trusted_proxy_cidrs.is_empty() {
-                println!("Peers:    loopback only");
-            } else {
-                println!("Peers:    {}", trusted_proxy_cidrs.join(", "));
-            }
-            println!(
-                "Secret:   {}",
-                if has_shared_secret {
-                    "configured"
-                } else {
-                    "not configured"
-                }
-            );
-            if has_shared_secret {
-                println!("Proxy must forward: {}", TRUSTED_PROXY_SHARED_SECRET_HEADER);
-            }
-        }
-    }
-
-    Ok(())
+    print_setup_init_result(
+        args.json,
+        quiet,
+        args.mode,
+        &owner_email,
+        &db_path,
+        None,
+        &state.instance_id,
+        user_email_header.as_deref(),
+        &trusted_proxy_cidrs,
+        has_shared_secret,
+    )
 }
 
 async fn require_setup_response(
@@ -2942,8 +2880,8 @@ async fn complete_setup_via_daemon(
         .send()
         .await
         .context("failed to reach the daemon while completing setup")?;
-    let response = require_setup_response(response, "setup completion").await?;
-    let completed: SetupCompleteResponse = response
+    let completed: SetupCompleteResponse = require_setup_response(response, "setup completion")
+        .await?
         .json()
         .await
         .context("failed to parse setup completion response")?;
@@ -2979,19 +2917,15 @@ async fn handle_setup_init_via_daemon(
             resume_setup_completion_via_daemon(&client, daemon_url, args.state_file.as_deref())
                 .await?;
         if args.json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "ok": true,
-                    "state": "ready",
-                    "resumed": true,
-                    "mode": setup_status_access_value(&status),
-                    "instance_id": completed.instance_id,
-                }))?
-            );
+            cli_contract::print_json(&serde_json::json!({
+                "ok": true,
+                "state": "ready",
+                "resumed": true,
+                "mode": setup_status_access_value(&status),
+                "instance_id": completed.instance_id,
+            }))?;
         } else if !quiet {
-            println!("Setup resumed.");
-            println!();
+            println!("Setup resumed.\n");
             println!("State:    ready");
             println!("Instance: {}", completed.instance_id);
             println!("Daemon:   {daemon_url}");
@@ -3016,16 +2950,11 @@ async fn handle_setup_init_via_daemon(
     )
     .await?;
 
-    let mut trusted_proxy_cidrs = Vec::new();
-    let mut user_email_header = None;
-    let mut has_shared_secret = false;
-    match args.mode {
+    let base = daemon_url.trim_end_matches('/');
+    let (user_email_header, trusted_proxy_cidrs, has_shared_secret) = match args.mode {
         SetupInitMode::Local => {
             let response = client
-                .post(format!(
-                    "{}/v1/setup/local-owner/create",
-                    daemon_url.trim_end_matches('/')
-                ))
+                .post(format!("{base}/v1/setup/local-owner/create"))
                 .bearer_auth(&session)
                 .json(&SetupLocalOwnerCreateRequest {
                     email: owner_email.clone(),
@@ -3034,23 +2963,18 @@ async fn handle_setup_init_via_daemon(
                 .await
                 .context("failed to reach the daemon while creating the local owner")?;
             require_setup_response(response, "local owner creation").await?;
+            (None, Vec::new(), false)
         }
         SetupInitMode::TrustedProxy => {
-            let header = normalize_header_name(&args.user_email_header)?;
-            let cidrs = normalize_trusted_proxy_cidrs(args.trusted_proxy_cidrs)?;
-            let shared_secret = resolve_secret_value(
+            let (header, cidrs, shared_secret) = parse_trusted_proxy_init_args(
+                &args.user_email_header,
+                args.trusted_proxy_cidrs,
                 args.shared_secret.as_deref(),
                 args.shared_secret_file.as_deref(),
-                "trusted proxy shared secret",
-            )?
-            .context(
                 "trusted-proxy setup requires a shared secret; pass --shared-secret-file or set OORE_TRUSTED_PROXY_SHARED_SECRET_FILE",
             )?;
             let response = client
-                .post(format!(
-                    "{}/v1/setup/trusted-proxy/configure",
-                    daemon_url.trim_end_matches('/')
-                ))
+                .post(format!("{base}/v1/setup/trusted-proxy/configure"))
                 .bearer_auth(&session)
                 .json(&SetupTrustedProxyConfigureRequest {
                     user_email_header: Some(header.clone()),
@@ -3068,10 +2992,7 @@ async fn handle_setup_init_via_daemon(
             let identity = reqwest::header::HeaderValue::from_str(&owner_email)
                 .context("owner email cannot be sent as an identity header")?;
             let response = client
-                .post(format!(
-                    "{}/v1/setup/owner/claim-trusted-proxy",
-                    daemon_url.trim_end_matches('/')
-                ))
+                .post(format!("{base}/v1/setup/owner/claim-trusted-proxy"))
                 .bearer_auth(&session)
                 .header(TRUSTED_PROXY_SHARED_SECRET_HEADER, &shared_secret)
                 .header(identity_header, identity)
@@ -3079,91 +3000,46 @@ async fn handle_setup_init_via_daemon(
                 .await
                 .context("failed to reach the daemon while claiming the trusted access owner")?;
             require_setup_response(response, "trusted access owner claim").await?;
-            trusted_proxy_cidrs = cidrs;
-            user_email_header = Some(header);
-            has_shared_secret = true;
+            (Some(header), cidrs, true)
         }
-    }
+    };
 
     let completed = complete_setup_via_daemon(&client, daemon_url, &session).await?;
-
-    if args.json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "ok": true,
-                "state": "ready",
-                "mode": match args.mode {
-                    SetupInitMode::Local => "local",
-                    SetupInitMode::TrustedProxy => "trusted_proxy",
-                },
-                "owner_email": owner_email,
-                "database": resolve_db_path(args.state_file.as_deref())?.display().to_string(),
-                "instance_id": completed.instance_id,
-                "trusted_proxy": {
-                    "user_email_header": user_email_header,
-                    "trusted_proxy_cidrs": trusted_proxy_cidrs,
-                    "has_shared_secret": has_shared_secret,
-                    "shared_secret_header": TRUSTED_PROXY_SHARED_SECRET_HEADER,
-                },
-            }))?
-        );
-    } else if !quiet {
-        println!("Setup initialized.");
-        println!();
-        println!("State:    ready");
-        println!("Instance: {}", completed.instance_id);
-        println!("Owner:    {owner_email}");
-        println!("Daemon:   {daemon_url}");
-        match args.mode {
-            SetupInitMode::Local => println!("Mode:     local"),
-            SetupInitMode::TrustedProxy => {
-                println!("Mode:     remote trusted-proxy");
-                println!(
-                    "Header:   {}",
-                    user_email_header.as_deref().unwrap_or("x-oore-user-email")
-                );
-                println!(
-                    "Peers:    {}",
-                    if trusted_proxy_cidrs.is_empty() {
-                        "loopback only".to_string()
-                    } else {
-                        trusted_proxy_cidrs.join(", ")
-                    }
-                );
-                println!("Secret:   configured");
-                println!("Proxy must forward: {TRUSTED_PROXY_SHARED_SECRET_HEADER}");
-            }
-        }
-    }
-    Ok(())
+    let db_path = resolve_db_path(args.state_file.as_deref())?;
+    print_setup_init_result(
+        args.json,
+        quiet,
+        args.mode,
+        &owner_email,
+        &db_path,
+        Some(daemon_url),
+        &completed.instance_id,
+        user_email_header.as_deref(),
+        &trusted_proxy_cidrs,
+        has_shared_secret,
+    )
 }
 
 async fn handle_setup_init_direct(args: SetupInitArgs) -> anyhow::Result<()> {
     let install_root = resolve_install_root()?;
     let _lifecycle_lock = install_lock::InstallLock::acquire(&install_root)?;
     let manifest_path = install_root.join("install-manifest.json");
-    let profile_managed = match fs::symlink_metadata(&manifest_path) {
-        Ok(_) => {
-            let manifest = install_manifest::InstallManifest::load(&manifest_path)?;
-            anyhow::ensure!(
-                matches!(
-                    manifest.profile,
-                    install_manifest::InstallProfile::Complete
-                        | install_manifest::InstallProfile::ControlPlane
-                ),
-                "`oore setup init` is not available for this device role; run `oore setup` to complete the selected profile"
-            );
-            true
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => {
-            return Err(error)
-                .with_context(|| format!("failed to inspect {}", manifest_path.display()));
-        }
+    let profile_managed = if sys_util::path_exists(&manifest_path)? {
+        let manifest = install_manifest::InstallManifest::load(&manifest_path)?;
+        anyhow::ensure!(
+            matches!(
+                manifest.profile,
+                install_manifest::InstallProfile::Complete
+                    | install_manifest::InstallProfile::ControlPlane
+            ),
+            "`oore setup init` is not available for this device role; run `oore setup` to complete the selected profile"
+        );
+        true
+    } else {
+        false
     };
-    let socket_path = recovery_socket_path(args.state_file.as_deref())?;
-    let daemon_running = fs::symlink_metadata(&socket_path).is_ok();
+    let daemon_running =
+        fs::symlink_metadata(recovery_socket_path(args.state_file.as_deref())?).is_ok();
     if profile_managed || daemon_running {
         let daemon_url = resolve_daemon_url(None)?;
         return handle_setup_init_via_daemon(args, &daemon_url, false).await;
@@ -3262,7 +3138,7 @@ async fn handle_setup_token(args: SetupTokenArgs, daemon_url: &str) -> anyhow::R
             "database": db_path.display().to_string(),
             "instance_id": instance_id,
         });
-        println!("{}", serde_json::to_string_pretty(&output)?);
+        cli_contract::print_json(&output)?;
     } else {
         let ttl_display = format_ttl_human(&ttl);
         println!("Bootstrap token generated.");
@@ -3302,13 +3178,7 @@ fn endpoint_http_client_builder(endpoint: &str) -> reqwest::ClientBuilder {
     let builder = reqwest::Client::builder().default_headers(cli_contract::extra_headers());
     let bypass_system_proxies = url::Url::parse(endpoint).ok().is_some_and(|url| {
         matches!(url.scheme(), "http" | "https")
-            && url.host_str().is_some_and(|host| {
-                host.eq_ignore_ascii_case("localhost")
-                    || host
-                        .trim_matches(['[', ']'])
-                        .parse::<IpAddr>()
-                        .is_ok_and(|address| address.is_loopback())
-            })
+            && url.host_str().is_some_and(sys_util::is_loopback_host)
     });
     if bypass_system_proxies {
         builder.no_proxy()
@@ -3353,6 +3223,16 @@ fn ssh_loopback_tunnel_command(port: u16) -> anyhow::Result<String> {
     ))
 }
 
+fn oidc_callback_response(title: &str, body_html: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n\
+         <!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <link rel=\"icon\" href=\"{FAVICON_DATA_URI}\"><link rel=\"apple-touch-icon\" href=\"{FAVICON_DATA_URI}\">\
+         <meta name=\"theme-color\" content=\"#2457c5\"><title>{title}</title></head>\
+         <body><h2>{title}</h2>{body_html}</body></html>"
+    )
+}
+
 /// Accept a single HTTP request on the listener, extract OIDC callback params.
 /// Returns `(code, state)` on success.
 async fn wait_for_oidc_callback(listener: TcpListener) -> anyhow::Result<(String, String)> {
@@ -3369,32 +3249,28 @@ async fn wait_for_oidc_callback(listener: TcpListener) -> anyhow::Result<(String
     let request = String::from_utf8_lossy(&buf[..n]);
 
     // Parse the GET request line: "GET /path?query HTTP/1.1"
-    let first_line = request.lines().next().unwrap_or("");
-    let path = first_line.split_whitespace().nth(1).unwrap_or("/");
-
-    // Parse query params using url crate
-    let fake_base = format!("http://localhost{}", path);
-    let parsed = url::Url::parse(&fake_base).context("failed to parse callback URL")?;
+    let path = request
+        .lines()
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("/");
+    let parsed = url::Url::parse(&format!("http://localhost{path}"))
+        .context("failed to parse callback URL")?;
     let params: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
 
-    // Check for OIDC error
     if let Some(error) = params.get("error") {
         let desc = params
             .get("error_description")
-            .map_or_default(|d| format!(": {}", d));
-        let error_page = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n\
-            <!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-            <link rel=\"icon\" href=\"{favicon}\"><link rel=\"apple-touch-icon\" href=\"{favicon}\">\
-            <meta name=\"theme-color\" content=\"#2457c5\"><title>Authentication failed</title></head>\
-            <body><h2>Authentication failed</h2><p>{error}{desc}</p><p>You can close this tab.</p></body></html>",
-            favicon = FAVICON_DATA_URI,
-            error = error,
-            desc = desc,
+            .map_or_default(|d| format!(": {d}"));
+        let page = oidc_callback_response(
+            "Authentication failed",
+            &format!("<p>{error}{desc}</p><p>You can close this tab.</p>"),
         );
-        stream.write_all(error_page.as_bytes()).await.ok();
+        stream.write_all(page.as_bytes()).await.ok();
         stream.shutdown().await.ok();
-        anyhow::bail!("OIDC authentication error: {}{}", error, desc);
+        anyhow::bail!("OIDC authentication error: {error}{desc}");
     }
 
     let code = params
@@ -3406,15 +3282,11 @@ async fn wait_for_oidc_callback(listener: TcpListener) -> anyhow::Result<(String
         .cloned()
         .context("OIDC callback missing 'state' parameter")?;
 
-    let returned_page = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n\
-        <!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-        <link rel=\"icon\" href=\"{favicon}\"><link rel=\"apple-touch-icon\" href=\"{favicon}\">\
-        <meta name=\"theme-color\" content=\"#2457c5\"><title>Sign-in returned to Oore</title></head>\
-        <body><h2>Sign-in returned to Oore</h2><p>Return to the terminal while Oore verifies this sign-in. You can close this tab.</p></body></html>",
-        favicon = FAVICON_DATA_URI,
+    let page = oidc_callback_response(
+        "Sign-in returned to Oore",
+        "<p>Return to the terminal while Oore verifies this sign-in. You can close this tab.</p>",
     );
-    stream.write_all(returned_page.as_bytes()).await.ok();
+    stream.write_all(page.as_bytes()).await.ok();
     stream.shutdown().await.ok();
 
     Ok((code, state))
@@ -3436,11 +3308,10 @@ async fn extract_error_message(resp: reqwest::Response) -> String {
         Ok(body) => {
             if let Ok(api_err) = serde_json::from_str::<ApiError>(&body) {
                 let mut msg = format!("{} [{}]", api_err.error, api_err.code);
-                if let Some(details) = api_err.details {
-                    let details = details.trim();
-                    if !details.is_empty() {
-                        msg = format!("{msg}: {details}");
-                    }
+                if let Some(details) = api_err.details.as_deref().map(str::trim)
+                    && !details.is_empty()
+                {
+                    msg = format!("{msg}: {details}");
                 }
                 msg
             } else if body.is_empty() {
@@ -3453,16 +3324,13 @@ async fn extract_error_message(resp: reqwest::Response) -> String {
     }
 }
 
-async fn fetch_setup_status(
-    client: &reqwest::Client,
+async fn send_daemon_json<T: serde::de::DeserializeOwned>(
+    request: reqwest::RequestBuilder,
     daemon_url: &str,
-) -> anyhow::Result<SetupStatus> {
-    let status_url = format!(
-        "{}/v1/public/setup-status",
-        daemon_url.trim_end_matches('/')
-    );
-    let response = client
-        .get(&status_url)
+    parse_ctx: &str,
+    fail_prefix: &str,
+) -> anyhow::Result<T> {
+    let response = request
         .send()
         .await
         .with_context(|| format!("failed to reach daemon at {daemon_url}"))?;
@@ -3471,16 +3339,28 @@ async fn fetch_setup_status(
         return response
             .json()
             .await
-            .context("failed to parse setup-status response");
+            .with_context(|| format!("failed to parse {parse_ctx}"));
     }
 
     let status = response.status();
     let msg = extract_error_message(response).await;
     anyhow::bail!(
-        "daemon status check failed at {daemon_url} (HTTP {}): {}",
-        status.as_u16(),
-        msg
+        "{fail_prefix} at {daemon_url} (HTTP {}): {msg}",
+        status.as_u16()
     )
+}
+
+async fn fetch_setup_status(
+    client: &reqwest::Client,
+    daemon_url: &str,
+) -> anyhow::Result<SetupStatus> {
+    send_daemon_json(
+        client.get(endpoint_url(daemon_url, "/v1/public/setup-status")),
+        daemon_url,
+        "setup-status response",
+        "daemon status check failed",
+    )
+    .await
 }
 
 async fn fetch_user_profile(
@@ -3488,28 +3368,15 @@ async fn fetch_user_profile(
     daemon_url: &str,
     token: &str,
 ) -> anyhow::Result<UserProfileResponse> {
-    let url = format!("{}/v1/users/me", daemon_url.trim_end_matches('/'));
-    let response = client
-        .get(&url)
-        .bearer_auth(token)
-        .send()
-        .await
-        .with_context(|| format!("failed to reach daemon at {daemon_url}"))?;
-
-    if response.status().is_success() {
-        return response
-            .json()
-            .await
-            .context("failed to parse /v1/users/me response");
-    }
-
-    let status = response.status();
-    let msg = extract_error_message(response).await;
-    anyhow::bail!(
-        "token validation failed at {daemon_url} (HTTP {}): {}",
-        status.as_u16(),
-        msg
+    send_daemon_json(
+        client
+            .get(endpoint_url(daemon_url, "/v1/users/me"))
+            .bearer_auth(token),
+        daemon_url,
+        "/v1/users/me response",
+        "token validation failed",
     )
+    .await
 }
 
 async fn fetch_build_list(
@@ -3519,7 +3386,6 @@ async fn fetch_build_list(
     status_filter: Option<&str>,
     limit: Option<i64>,
 ) -> anyhow::Result<ListBuildsResponse> {
-    let url = format!("{}/v1/builds", daemon_url.trim_end_matches('/'));
     let mut query: Vec<(&str, String)> = Vec::new();
     if let Some(status) = status_filter {
         query.push(("status", status.to_string()));
@@ -3527,29 +3393,16 @@ async fn fetch_build_list(
     if let Some(limit) = limit {
         query.push(("limit", limit.to_string()));
     }
-
-    let response = client
-        .get(&url)
-        .bearer_auth(token)
-        .query(&query)
-        .send()
-        .await
-        .with_context(|| format!("failed to reach daemon at {daemon_url}"))?;
-
-    if response.status().is_success() {
-        return response
-            .json()
-            .await
-            .context("failed to parse /v1/builds response");
-    }
-
-    let status = response.status();
-    let msg = extract_error_message(response).await;
-    anyhow::bail!(
-        "failed to fetch builds at {daemon_url} (HTTP {}): {}",
-        status.as_u16(),
-        msg
+    send_daemon_json(
+        client
+            .get(endpoint_url(daemon_url, "/v1/builds"))
+            .bearer_auth(token)
+            .query(&query),
+        daemon_url,
+        "/v1/builds response",
+        "failed to fetch builds",
     )
+    .await
 }
 
 async fn fetch_runner_list(
@@ -3557,28 +3410,15 @@ async fn fetch_runner_list(
     daemon_url: &str,
     token: &str,
 ) -> anyhow::Result<ListRunnersResponse> {
-    let url = format!("{}/v1/runners", daemon_url.trim_end_matches('/'));
-    let response = client
-        .get(&url)
-        .bearer_auth(token)
-        .send()
-        .await
-        .with_context(|| format!("failed to reach daemon at {daemon_url}"))?;
-
-    if response.status().is_success() {
-        return response
-            .json()
-            .await
-            .context("failed to parse /v1/runners response");
-    }
-
-    let status = response.status();
-    let msg = extract_error_message(response).await;
-    anyhow::bail!(
-        "failed to fetch runners at {daemon_url} (HTTP {}): {}",
-        status.as_u16(),
-        msg
+    send_daemon_json(
+        client
+            .get(endpoint_url(daemon_url, "/v1/runners"))
+            .bearer_auth(token),
+        daemon_url,
+        "/v1/runners response",
+        "failed to fetch runners",
     )
+    .await
 }
 
 /// Acquire a session token by generating a bootstrap token and verifying it with the daemon.
@@ -3599,9 +3439,8 @@ async fn acquire_session(
         _ => anyhow::bail!("oored returned an unexpected bootstrap token response"),
     };
 
-    let verify_url = format!("{}/v1/setup/bootstrap-token/verify", daemon_url);
     let verify_resp = client
-        .post(&verify_url)
+        .post(endpoint_url(daemon_url, "/v1/setup/bootstrap-token/verify"))
         .json(&BootstrapTokenVerifyRequest {
             token: plaintext_token,
         })
@@ -3614,21 +3453,21 @@ async fn acquire_session(
             .json()
             .await
             .context("failed to parse bootstrap verify response")?;
-        Ok(body.session_token)
-    } else {
-        let sc = verify_resp.status();
-        let msg = extract_error_message(verify_resp).await;
-        if sc == reqwest::StatusCode::CONFLICT {
-            anyhow::bail!("Setup is already complete. Instance is in ready state.");
-        } else if sc == reqwest::StatusCode::UNAUTHORIZED {
-            anyhow::bail!("Bootstrap token is invalid. Please regenerate with: oore setup token");
-        } else {
-            anyhow::bail!(
-                "Bootstrap verification failed (HTTP {}): {}",
-                sc.as_u16(),
-                msg
-            );
+        return Ok(body.session_token);
+    }
+    let sc = verify_resp.status();
+    let msg = extract_error_message(verify_resp).await;
+    match sc {
+        reqwest::StatusCode::CONFLICT => {
+            anyhow::bail!("Setup is already complete. Instance is in ready state.")
         }
+        reqwest::StatusCode::UNAUTHORIZED => {
+            anyhow::bail!("Bootstrap token is invalid. Please regenerate with: oore setup token")
+        }
+        _ => anyhow::bail!(
+            "Bootstrap verification failed (HTTP {}): {msg}",
+            sc.as_u16()
+        ),
     }
 }
 
@@ -3640,10 +3479,7 @@ async fn save_setup_preferences(
     remote_auth_mode: Option<RemoteAuthMode>,
 ) -> anyhow::Result<()> {
     let response = client
-        .post(format!(
-            "{}/v1/setup/preferences",
-            daemon_url.trim_end_matches('/')
-        ))
+        .post(endpoint_url(daemon_url, "/v1/setup/preferences"))
         .bearer_auth(token)
         .json(&SetupPreferencesRequest {
             runtime_mode,
@@ -3658,9 +3494,8 @@ async fn save_setup_preferences(
     let status = response.status();
     let message = extract_error_message(response).await;
     anyhow::bail!(
-        "access settings were not saved (HTTP {}): {}",
-        status.as_u16(),
-        message
+        "access settings were not saved (HTTP {}): {message}",
+        status.as_u16()
     )
 }
 
@@ -3670,19 +3505,85 @@ async fn fetch_setup_summary(
     token: &str,
 ) -> anyhow::Result<SetupSummaryResponse> {
     let response = client
-        .get(format!(
-            "{}/v1/setup/summary",
-            daemon_url.trim_end_matches('/')
-        ))
+        .get(endpoint_url(daemon_url, "/v1/setup/summary"))
         .bearer_auth(token)
         .send()
         .await
         .context("failed to reach the daemon while loading saved setup settings")?;
-    let response = require_setup_response(response, "setup summary").await?;
-    response
+    require_setup_response(response, "setup summary")
+        .await?
         .json()
         .await
         .context("failed to parse the saved setup settings")
+}
+
+async fn ensure_setup_session<'a>(
+    session_token: &'a mut Option<String>,
+    client: &reqwest::Client,
+    daemon_url: &str,
+    state_file: Option<&str>,
+    terminal: &Terminal,
+) -> anyhow::Result<&'a str> {
+    if session_token.is_none() {
+        let token = sys_util::run_operation_async(
+            terminal,
+            "Restoring the setup session",
+            "Setup session restored",
+            "Setup session could not be restored",
+            acquire_session(client, daemon_url, state_file),
+        )
+        .await?;
+        *session_token = Some(token);
+    }
+    session_token.as_deref().context("setup session is missing")
+}
+
+enum SetupStepOutcome<T> {
+    Ok(T),
+    Conflict,
+    Rejected(reqwest::StatusCode, String),
+}
+
+async fn post_setup_step<T: serde::de::DeserializeOwned>(
+    request: reqwest::RequestBuilder,
+    reach_ctx: &str,
+    parse_ctx: &str,
+) -> anyhow::Result<SetupStepOutcome<T>> {
+    let response = request
+        .send()
+        .await
+        .with_context(|| format!("failed to reach daemon for {reach_ctx}"))?;
+    if response.status().is_success() {
+        return Ok(SetupStepOutcome::Ok(
+            response
+                .json()
+                .await
+                .with_context(|| format!("failed to parse {parse_ctx}"))?,
+        ));
+    }
+    let status = response.status();
+    let msg = extract_error_message(response).await;
+    match status {
+        reqwest::StatusCode::CONFLICT => Ok(SetupStepOutcome::Conflict),
+        reqwest::StatusCode::UNAUTHORIZED => {
+            anyhow::bail!("Session expired or invalid. Please restart setup.")
+        }
+        _ => Ok(SetupStepOutcome::Rejected(status, msg)),
+    }
+}
+
+fn terminal_confirmed(
+    terminal: &Terminal,
+    prompt: &str,
+    default: bool,
+    ctx: &str,
+) -> anyhow::Result<bool> {
+    Ok(matches!(
+        terminal
+            .confirm(prompt, default)
+            .with_context(|| ctx.to_string())?,
+        PromptResult::Submitted(true)
+    ))
 }
 
 async fn handle_setup_oidc_interactive(
@@ -3695,19 +3596,14 @@ async fn handle_setup_oidc_interactive(
         .build()
         .context("failed to build HTTP client")?;
 
-    let operation = terminal.operation("Connecting to the control plane");
-    let status: SetupStatus = match fetch_setup_status(&client, daemon_url).await {
-        Ok(status) => {
-            operation.done("Control plane connected");
-            status
-        }
-        Err(error) => {
-            operation.failed(format!(
-                "Cannot reach oored at {daemon_url}. Start it with `oored run`."
-            ));
-            return Err(error);
-        }
-    };
+    let status = sys_util::run_operation_async(
+        &terminal,
+        "Connecting to the control plane",
+        "Control plane connected",
+        &format!("Cannot reach oored at {daemon_url}. Start it with `oored run`."),
+        fetch_setup_status(&client, daemon_url),
+    )
+    .await?;
 
     terminal.note(
         "Control plane",
@@ -3717,6 +3613,7 @@ async fn handle_setup_oidc_interactive(
         ),
     )?;
 
+    const NETWORK_NOTE: &str = "OIDC protects sign-in. It does not publish this Mac. Connect an HTTPS proxy or tunnel before other people use Oore.";
     if status.state == SetupState::Ready {
         anyhow::ensure!(
             status.runtime_mode == RuntimeMode::Remote
@@ -3724,10 +3621,7 @@ async fn handle_setup_oidc_interactive(
             "setup is complete with a different access method; change access from Oore settings"
         );
         terminal.note("Identity provider", "OIDC access is already configured.")?;
-        terminal.note(
-            "Network access",
-            "OIDC protects sign-in. It does not publish this Mac. Connect an HTTPS proxy or tunnel before other people use Oore.",
-        )?;
+        terminal.note("Network access", NETWORK_NOTE)?;
         return Ok(true);
     }
 
@@ -3741,7 +3635,10 @@ async fn handle_setup_oidc_interactive(
     let mut current_state = status.state;
     let mut session_token: Option<String> = None;
 
-    if current_state == SetupState::BootstrapPending || current_state == SetupState::Uninitialized {
+    if matches!(
+        current_state,
+        SetupState::BootstrapPending | SetupState::Uninitialized
+    ) {
         let db_path = resolve_db_path(state_file)?;
         terminal.note(
             "Secure setup session",
@@ -3750,17 +3647,16 @@ async fn handle_setup_oidc_interactive(
                 db_path.display()
             ),
         )?;
-        let operation = terminal.operation("Verifying one-time setup access");
-        session_token = match acquire_session(&client, daemon_url, state_file).await {
-            Ok(token) => {
-                operation.done("Setup access verified");
-                Some(token)
-            }
-            Err(error) => {
-                operation.failed("Setup access verification failed");
-                return Err(error);
-            }
-        };
+        session_token = Some(
+            sys_util::run_operation_async(
+                &terminal,
+                "Verifying one-time setup access",
+                "Setup access verified",
+                "Setup access verification failed",
+                acquire_session(&client, daemon_url, state_file),
+            )
+            .await?,
+        );
         current_state = SetupState::BootstrapPending;
     }
 
@@ -3768,38 +3664,28 @@ async fn handle_setup_oidc_interactive(
         current_state,
         SetupState::BootstrapPending | SetupState::IdpConfigured
     ) {
-        if session_token.is_none() {
-            let operation = terminal.operation("Restoring the setup session");
-            session_token = match acquire_session(&client, daemon_url, state_file).await {
-                Ok(token) => {
-                    operation.done("Setup session restored");
-                    Some(token)
-                }
-                Err(error) => {
-                    operation.failed("Setup session could not be restored");
-                    return Err(error);
-                }
-            };
-        }
-        let token = session_token
-            .as_deref()
-            .context("setup session is missing")?;
-        let operation = terminal.operation("Saving the access method");
-        let result = save_setup_preferences(
+        let token = ensure_setup_session(
+            &mut session_token,
             &client,
             daemon_url,
-            token,
-            RuntimeMode::Remote,
-            Some(RemoteAuthMode::Oidc),
+            state_file,
+            &terminal,
         )
-        .await;
-        match result {
-            Ok(()) => operation.done("Identity provider access selected"),
-            Err(error) => {
-                operation.failed("Access method could not be saved");
-                return Err(error);
-            }
-        }
+        .await?;
+        sys_util::run_operation_async(
+            &terminal,
+            "Saving the access method",
+            "Identity provider access selected",
+            "Access method could not be saved",
+            save_setup_preferences(
+                &client,
+                daemon_url,
+                token,
+                RuntimeMode::Remote,
+                Some(RemoteAuthMode::Oidc),
+            ),
+        )
+        .await?;
     }
 
     let has_saved_oidc_config = if current_state == SetupState::IdpConfigured {
@@ -3810,11 +3696,11 @@ async fn handle_setup_oidc_interactive(
         summary
             .issuer_url
             .as_deref()
-            .is_some_and(|value| !value.trim().is_empty())
+            .is_some_and(|v| !v.trim().is_empty())
             && summary
                 .client_id
                 .as_deref()
-                .is_some_and(|value| !value.trim().is_empty())
+                .is_some_and(|v| !v.trim().is_empty())
     } else {
         false
     };
@@ -3849,7 +3735,7 @@ async fn handle_setup_oidc_interactive(
     // ── Step 2: OIDC Configuration ──────────────────────────────
 
     let settings_action = if current_state == SetupState::IdpConfigured && has_saved_oidc_config {
-        let action = match terminal
+        let PromptResult::Submitted(action) = terminal
             .select(
                 "How do you want to continue with the saved identity provider?",
                 [
@@ -3867,9 +3753,8 @@ async fn handle_setup_oidc_interactive(
                 OidcSettingsAction::Reuse,
             )
             .context("failed to read the identity provider settings choice")?
-        {
-            PromptResult::Submitted(action) => action,
-            PromptResult::Cancelled => return Ok(false),
+        else {
+            return Ok(false);
         };
         Some(action)
     } else if matches!(
@@ -3886,113 +3771,82 @@ async fn handle_setup_oidc_interactive(
             "Identity provider",
             "Enter the issuer and client details from your provider. Leave the secret empty for a public client.\n\nProvider guides: https://docs.oore.build/team/access/oidc",
         )?;
-
-        if session_token.is_none() {
-            let operation = terminal.operation("Restoring the setup session");
-            session_token = match acquire_session(&client, daemon_url, state_file).await {
-                Ok(token) => {
-                    operation.done("Setup session restored");
-                    Some(token)
-                }
-                Err(error) => {
-                    operation.failed("Setup session could not be restored");
-                    return Err(error);
-                }
-            };
-        }
-        let token = session_token.as_ref().context("setup session is missing")?;
+        let token = ensure_setup_session(
+            &mut session_token,
+            &client,
+            daemon_url,
+            state_file,
+            &terminal,
+        )
+        .await?
+        .to_string();
 
         loop {
-            let issuer_url = match terminal
+            let PromptResult::Submitted(issuer_url) = terminal
                 .input("OIDC issuer URL", None, true)
                 .context("failed to read the OIDC issuer URL")?
-            {
-                PromptResult::Submitted(value) => value,
-                PromptResult::Cancelled => return Ok(false),
+            else {
+                return Ok(false);
             };
-
-            let client_id = match terminal
-                .input("OIDC client ID", None, true)
-                .context("failed to read the OIDC client ID")?
-            {
-                PromptResult::Submitted(value) => value,
-                PromptResult::Cancelled => return Ok(false),
+            let PromptResult::Submitted(client_id) =
+                terminal
+                    .input("OIDC client ID", None, true)
+                    .context("failed to read the OIDC client ID")?
+            else {
+                return Ok(false);
             };
-
-            let client_secret = match terminal
+            let PromptResult::Submitted(client_secret) = terminal
                 .password("OIDC client secret (optional)", true)
                 .context("failed to read the OIDC client secret")?
-            {
-                PromptResult::Submitted(value) => value,
-                PromptResult::Cancelled => return Ok(false),
-            };
-
-            let client_secret_opt = if client_secret.is_empty() {
-                None
-            } else {
-                Some(client_secret)
+            else {
+                return Ok(false);
             };
 
             let operation = terminal.operation("Checking identity provider settings");
-            let oidc_url = format!("{}/v1/setup/oidc/configure", daemon_url);
-            let oidc_resp = match client
-                .post(&oidc_url)
-                .bearer_auth(token)
-                .json(&OidcConfigureRequest {
-                    issuer_url,
-                    client_id,
-                    client_secret: client_secret_opt,
-                    clear_client_secret: false,
-                })
-                .send()
-                .await
-                .context("failed to reach daemon for OIDC configuration")
+            let outcome: SetupStepOutcome<OidcConfigureResponse> = match post_setup_step(
+                client
+                    .post(endpoint_url(daemon_url, "/v1/setup/oidc/configure"))
+                    .bearer_auth(&token)
+                    .json(&OidcConfigureRequest {
+                        issuer_url,
+                        client_id,
+                        client_secret: (!client_secret.is_empty()).then_some(client_secret),
+                        clear_client_secret: false,
+                    }),
+                "OIDC configuration",
+                "OIDC configure response",
+            )
+            .await
             {
-                Ok(response) => response,
-                Err(error) => {
+                Ok(v) => v,
+                Err(err) => {
                     operation.failed("Identity provider settings could not be checked");
-                    return Err(error);
+                    return Err(err);
                 }
             };
-
-            if oidc_resp.status().is_success() {
-                let body: OidcConfigureResponse = match oidc_resp
-                    .json()
-                    .await
-                    .context("failed to parse OIDC configure response")
-                {
-                    Ok(body) => body,
-                    Err(error) => {
-                        operation.failed("Identity provider response was invalid");
-                        return Err(error);
-                    }
-                };
-                current_state = SetupState::IdpConfigured;
-                operation.done(format!(
-                    "Identity provider connected: {}",
-                    body.discovered_issuer
-                ));
-                break;
-            } else {
-                let status_code = oidc_resp.status();
-                let msg = extract_error_message(oidc_resp).await;
-                if status_code == reqwest::StatusCode::CONFLICT {
+            match outcome {
+                SetupStepOutcome::Ok(body) => {
+                    current_state = SetupState::IdpConfigured;
+                    operation.done(format!(
+                        "Identity provider connected: {}",
+                        body.discovered_issuer
+                    ));
+                    break;
+                }
+                SetupStepOutcome::Conflict => {
                     operation.done("Identity provider is already configured");
                     current_state = SetupState::IdpConfigured;
                     break;
-                } else if status_code == reqwest::StatusCode::UNAUTHORIZED {
-                    operation.failed("Setup session expired");
-                    anyhow::bail!("Session expired or invalid. Please restart setup.");
-                } else {
+                }
+                SetupStepOutcome::Rejected(_, msg) => {
                     operation.failed("Identity provider rejected the settings");
                     terminal.note("Provider response", &msg)?;
-                    let retry = matches!(
-                        terminal
-                            .confirm("Try the identity provider settings again?", true)
-                            .context("failed to read the retry choice")?,
-                        PromptResult::Submitted(true)
-                    );
-                    if !retry {
+                    if !terminal_confirmed(
+                        &terminal,
+                        "Try the identity provider settings again?",
+                        true,
+                        "failed to read the retry choice",
+                    )? {
                         anyhow::bail!("OIDC configuration aborted by user.");
                     }
                 }
@@ -4008,21 +3862,15 @@ async fn handle_setup_oidc_interactive(
     // ── Step 3: Owner OIDC authentication ─────────────────────
 
     if current_state == SetupState::IdpConfigured {
-        if session_token.is_none() {
-            let operation = terminal.operation("Restoring the setup session");
-            session_token = match acquire_session(&client, daemon_url, state_file).await {
-                Ok(token) => {
-                    operation.done("Setup session restored");
-                    Some(token)
-                }
-                Err(error) => {
-                    operation.failed("Setup session could not be restored");
-                    return Err(error);
-                }
-            };
-        }
-        let token = session_token.as_ref().context("setup session is missing")?;
-
+        let token = ensure_setup_session(
+            &mut session_token,
+            &client,
+            daemon_url,
+            state_file,
+            &terminal,
+        )
+        .await?
+        .to_string();
         let listener = callback_listener
             .take()
             .context("OIDC callback listener is unavailable")?;
@@ -4035,13 +3883,12 @@ async fn handle_setup_oidc_interactive(
                     "Run this command on your computer in a second terminal:\n\n  {tunnel}\n\nKeep that terminal open during sign-in."
                 ),
             )?;
-            let tunnel_ready = matches!(
-                terminal
-                    .confirm("Is the SSH tunnel ready?", false)
-                    .context("failed to read the SSH tunnel choice")?,
-                PromptResult::Submitted(true)
-            );
-            if !tunnel_ready {
+            if !terminal_confirmed(
+                &terminal,
+                "Is the SSH tunnel ready?",
+                false,
+                "failed to read the SSH tunnel choice",
+            )? {
                 terminal.note(
                     "Setup paused",
                     "Run `oore setup` when the SSH tunnel is ready.",
@@ -4050,153 +3897,117 @@ async fn handle_setup_oidc_interactive(
             }
         }
 
-        let confirm = matches!(
-            terminal
-                .confirm("Continue to identity verification?", true)
-                .context("failed to read the identity verification choice")?,
-            PromptResult::Submitted(true)
-        );
-
-        if !confirm {
+        if !terminal_confirmed(
+            &terminal,
+            "Continue to identity verification?",
+            true,
+            "failed to read the identity verification choice",
+        )? {
             terminal.note("Setup paused", "Resume later with `oore setup`.")?;
             return Ok(false);
         }
 
         let operation = terminal.operation("Starting identity verification");
-        let start_url = format!("{}/v1/setup/owner/start-oidc", daemon_url);
-        let start_resp = match client
-            .post(&start_url)
-            .bearer_auth(token)
-            .json(&SetupOidcStartRequest {
-                redirect_uri: TERMINAL_OIDC_REDIRECT_URI.to_string(),
-            })
-            .send()
-            .await
-            .context("failed to reach daemon for OIDC start")
+        let start_outcome: SetupStepOutcome<SetupOidcStartResponse> = match post_setup_step(
+            client
+                .post(endpoint_url(daemon_url, "/v1/setup/owner/start-oidc"))
+                .bearer_auth(&token)
+                .json(&SetupOidcStartRequest {
+                    redirect_uri: TERMINAL_OIDC_REDIRECT_URI.to_string(),
+                }),
+            "OIDC start",
+            "OIDC start response",
+        )
+        .await
         {
-            Ok(response) => response,
-            Err(error) => {
+            Ok(v) => v,
+            Err(err) => {
                 operation.failed("Identity verification could not start");
-                return Err(error);
+                return Err(err);
             }
         };
 
-        if start_resp.status().is_success() {
-            let start_body: SetupOidcStartResponse = match start_resp
-                .json()
-                .await
-                .context("failed to parse OIDC start response")
-            {
-                Ok(body) => body,
-                Err(error) => {
-                    operation.failed("Identity provider response was invalid");
-                    return Err(error);
+        match start_outcome {
+            SetupStepOutcome::Ok(start_body) => {
+                operation.done("Identity provider sign-in is ready");
+                if terminal.is_remote_session() {
+                    terminal.note("Open identity provider", &start_body.authorization_url)?;
+                } else if !open_browser(&start_body.authorization_url) {
+                    terminal.note(
+                        "Open identity provider",
+                        format!(
+                            "Oore could not open the browser. Open this URL:\n\n  {}",
+                            start_body.authorization_url
+                        ),
+                    )?;
                 }
-            };
-            operation.done("Identity provider sign-in is ready");
 
-            if terminal.is_remote_session() {
-                terminal.note("Open identity provider", &start_body.authorization_url)?;
-            } else if !open_browser(&start_body.authorization_url) {
-                terminal.note(
-                    "Open identity provider",
-                    format!(
-                        "Oore could not open the browser. Open this URL:\n\n  {}",
-                        start_body.authorization_url
-                    ),
-                )?;
-            }
+                let (code, callback_state) = sys_util::run_operation_async(
+                    &terminal,
+                    "Waiting for identity provider sign-in",
+                    "Identity provider returned to Oore",
+                    "Identity provider sign-in did not finish",
+                    async {
+                        tokio::time::timeout(
+                            Duration::from_secs(10 * 60),
+                            wait_for_oidc_callback(listener),
+                        )
+                        .await
+                        .context("identity verification timed out after 10 minutes")?
+                    },
+                )
+                .await?;
 
-            let operation = terminal.operation("Waiting for identity provider sign-in");
-            let callback_result = tokio::time::timeout(
-                Duration::from_secs(10 * 60),
-                wait_for_oidc_callback(listener),
-            )
-            .await
-            .context("identity verification timed out after 10 minutes")
-            .and_then(|result| result);
-            let (code, callback_state) = match callback_result {
-                Ok(callback) => {
-                    operation.done("Identity provider returned to Oore");
-                    callback
-                }
-                Err(error) => {
-                    operation.failed("Identity provider sign-in did not finish");
-                    return Err(error);
-                }
-            };
-
-            let operation = terminal.operation("Verifying the owner identity");
-            let verify_url = format!("{}/v1/setup/owner/verify-oidc", daemon_url);
-            let verify_resp = match client
-                .post(&verify_url)
-                .bearer_auth(token)
-                .json(&SetupOidcVerifyRequest {
-                    code,
-                    state: callback_state,
-                })
-                .send()
-                .await
-                .context("failed to reach daemon for OIDC verification")
-            {
-                Ok(response) => response,
-                Err(error) => {
-                    operation.failed("Owner identity could not be verified");
-                    return Err(error);
-                }
-            };
-
-            if verify_resp.status().is_success() {
-                let body: SetupOidcVerifyResponse = match verify_resp
-                    .json()
+                let operation = terminal.operation("Verifying the owner identity");
+                let verify_outcome: SetupStepOutcome<SetupOidcVerifyResponse> =
+                    match post_setup_step(
+                        client
+                            .post(endpoint_url(daemon_url, "/v1/setup/owner/verify-oidc"))
+                            .bearer_auth(&token)
+                            .json(&SetupOidcVerifyRequest {
+                                code,
+                                state: callback_state,
+                            }),
+                        "OIDC verification",
+                        "OIDC verify response",
+                    )
                     .await
-                    .context("failed to parse OIDC verify response")
-                {
-                    Ok(body) => body,
-                    Err(error) => {
-                        operation.failed("Owner identity response was invalid");
-                        return Err(error);
+                    {
+                        Ok(v) => v,
+                        Err(err) => {
+                            operation.failed("Owner identity could not be verified");
+                            return Err(err);
+                        }
+                    };
+                match verify_outcome {
+                    SetupStepOutcome::Ok(body) => {
+                        current_state = SetupState::OwnerCreated;
+                        operation.done("Owner identity verified");
+                        terminal.note(
+                            "Owner account",
+                            format!(
+                                "Email: {}\nOIDC subject: {}",
+                                body.owner_email, body.oidc_subject
+                            ),
+                        )?;
                     }
-                };
-                current_state = SetupState::OwnerCreated;
-                operation.done("Owner identity verified");
-                terminal.note(
-                    "Owner account",
-                    format!(
-                        "Email: {}\nOIDC subject: {}",
-                        body.owner_email, body.oidc_subject
-                    ),
-                )?;
-            } else {
-                let status_code = verify_resp.status();
-                let msg = extract_error_message(verify_resp).await;
-                if status_code == reqwest::StatusCode::CONFLICT {
-                    operation.done("Owner account is already configured");
-                    current_state = SetupState::OwnerCreated;
-                } else if status_code == reqwest::StatusCode::UNAUTHORIZED {
-                    operation.failed("Setup session expired");
-                    anyhow::bail!("Session expired or invalid. Please restart setup.");
-                } else {
-                    operation.failed("Owner identity verification failed");
-                    anyhow::bail!(
-                        "OIDC verification failed (HTTP {}): {}",
-                        status_code.as_u16(),
-                        msg
-                    );
+                    SetupStepOutcome::Conflict => {
+                        operation.done("Owner account is already configured");
+                        current_state = SetupState::OwnerCreated;
+                    }
+                    SetupStepOutcome::Rejected(sc, msg) => {
+                        operation.failed("Owner identity verification failed");
+                        anyhow::bail!("OIDC verification failed (HTTP {}): {msg}", sc.as_u16());
+                    }
                 }
             }
-        } else {
-            let status_code = start_resp.status();
-            let msg = extract_error_message(start_resp).await;
-            if status_code == reqwest::StatusCode::CONFLICT {
+            SetupStepOutcome::Conflict => {
                 operation.done("Owner account is already configured");
                 current_state = SetupState::OwnerCreated;
-            } else if status_code == reqwest::StatusCode::UNAUTHORIZED {
-                operation.failed("Setup session expired");
-                anyhow::bail!("Session expired or invalid. Please restart setup.");
-            } else {
+            }
+            SetupStepOutcome::Rejected(sc, msg) => {
                 operation.failed("Identity verification could not start");
-                anyhow::bail!("OIDC start failed (HTTP {}): {}", status_code.as_u16(), msg);
+                anyhow::bail!("OIDC start failed (HTTP {}): {msg}", sc.as_u16());
             }
         }
     } else if current_state == SetupState::OwnerCreated {
@@ -4209,90 +4020,63 @@ async fn handle_setup_oidc_interactive(
     // ── Step 4: Complete setup ──────────────────────────────────
 
     if current_state == SetupState::OwnerCreated {
-        if session_token.is_none() {
-            let operation = terminal.operation("Restoring the setup session");
-            session_token = match acquire_session(&client, daemon_url, state_file).await {
-                Ok(token) => {
-                    operation.done("Setup session restored");
-                    Some(token)
-                }
-                Err(error) => {
-                    operation.failed("Setup session could not be restored");
-                    return Err(error);
-                }
-            };
-        }
-        let token = session_token.as_ref().unwrap();
-
-        let confirm = matches!(
-            terminal
-                .confirm("Finish setup and close the one-time setup flow?", true)
-                .context("failed to read the setup completion choice")?,
-            PromptResult::Submitted(true)
-        );
-
-        if !confirm {
+        let token = ensure_setup_session(
+            &mut session_token,
+            &client,
+            daemon_url,
+            state_file,
+            &terminal,
+        )
+        .await?
+        .to_string();
+        if !terminal_confirmed(
+            &terminal,
+            "Finish setup and close the one-time setup flow?",
+            true,
+            "failed to read the setup completion choice",
+        )? {
             terminal.note("Setup paused", "Resume later with `oore setup`.")?;
             return Ok(false);
         }
 
         let operation = terminal.operation("Closing the one-time setup flow");
-        let complete_url = format!("{}/v1/setup/complete", daemon_url);
-        let complete_resp = match client
-            .post(&complete_url)
-            .bearer_auth(token)
-            .send()
-            .await
-            .context("failed to reach daemon for setup completion")
+        let complete_outcome: SetupStepOutcome<SetupCompleteResponse> = match post_setup_step(
+            client
+                .post(endpoint_url(daemon_url, "/v1/setup/complete"))
+                .bearer_auth(&token),
+            "setup completion",
+            "setup complete response",
+        )
+        .await
         {
-            Ok(response) => response,
-            Err(error) => {
+            Ok(v) => v,
+            Err(err) => {
                 operation.failed("Setup could not be finalized");
-                return Err(error);
+                return Err(err);
             }
         };
-
-        if complete_resp.status().is_success() {
-            let body: SetupCompleteResponse = match complete_resp
-                .json()
-                .await
-                .context("failed to parse setup complete response")
-            {
-                Ok(body) => body,
-                Err(error) => {
-                    operation.failed("Setup completion response was invalid");
-                    return Err(error);
-                }
-            };
-            operation.done(format!(
+        match complete_outcome {
+            SetupStepOutcome::Ok(body) => operation.done(format!(
                 "Access setup is complete for instance {}",
                 body.instance_id
-            ));
-        } else {
-            let status_code = complete_resp.status();
-            let msg = extract_error_message(complete_resp).await;
-            if status_code == reqwest::StatusCode::CONFLICT {
-                operation.done("Access setup is already complete");
-            } else if status_code == reqwest::StatusCode::UNAUTHORIZED {
-                operation.failed("Setup session expired");
-                anyhow::bail!("Session expired or invalid. Please restart setup.");
-            } else {
+            )),
+            SetupStepOutcome::Conflict => operation.done("Access setup is already complete"),
+            SetupStepOutcome::Rejected(sc, msg) => {
                 operation.failed("Setup could not be finalized");
-                anyhow::bail!(
-                    "Setup completion failed (HTTP {}): {}",
-                    status_code.as_u16(),
-                    msg
-                );
+                anyhow::bail!("Setup completion failed (HTTP {}): {msg}", sc.as_u16());
             }
         }
     }
 
-    terminal.note(
-        "Network access",
-        "OIDC protects sign-in. It does not publish this Mac. Connect an HTTPS proxy or tunnel before other people use Oore.",
-    )?;
-
+    terminal.note("Network access", NETWORK_NOTE)?;
     Ok(true)
+}
+
+fn save_cli_session(daemon_url: &str, token: &str) -> anyhow::Result<PathBuf> {
+    let mut cfg = load_cli_config()?;
+    cfg.daemon_url = Some(daemon_url.to_string());
+    cfg.session_token = Some(token.to_string());
+    save_cli_config(&cfg)
 }
 
 async fn handle_login(args: LoginArgs, quiet: bool) -> anyhow::Result<()> {
@@ -4302,36 +4086,29 @@ async fn handle_login(args: LoginArgs, quiet: bool) -> anyhow::Result<()> {
         .context("failed to build the login client")?;
 
     if let Some(token) = args.token.as_deref() {
-        let profile = fetch_user_profile(&client, &daemon_url, token).await.map_err(|e| {
-            anyhow::anyhow!(
-                "{e}\nToken was rejected. Re-authenticate in web UI or run `oore login` without --token in local mode."
-            )
-        })?;
-        let mut cfg = load_cli_config()?;
-        cfg.daemon_url = Some(daemon_url.clone());
-        cfg.session_token = Some(token.to_string());
-        let config_path = save_cli_config(&cfg)?;
-
+        let profile = fetch_user_profile(&client, &daemon_url, token)
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "{e}\nToken was rejected. Re-authenticate in web UI or run `oore login` without --token in local mode."
+                )
+            })?;
+        let config_path = save_cli_session(&daemon_url, token)?;
         if args.json {
-            let output = serde_json::json!({
+            return cli_contract::print_json(&serde_json::json!({
                 "ok": true,
                 "auth_mode": "token_import",
                 "daemon_url": daemon_url,
                 "config_path": config_path,
                 "user": profile.user,
-            });
-            println!("{}", serde_json::to_string_pretty(&output)?);
-            return Ok(());
+            }));
         }
-
-        if quiet {
-            return Ok(());
+        if !quiet {
+            println!("Token validated and stored.");
+            println!("Daemon: {daemon_url}");
+            println!("User:   {}", profile.user.email);
+            println!("Config: {}", config_path.display());
         }
-
-        println!("Token validated and stored.");
-        println!("Daemon: {}", daemon_url);
-        println!("User:   {}", profile.user.email);
-        println!("Config: {}", config_path.display());
         return Ok(());
     }
 
@@ -4339,9 +4116,8 @@ async fn handle_login(args: LoginArgs, quiet: bool) -> anyhow::Result<()> {
         return device_login::login(&client, &daemon_url, args.json).await;
     }
 
-    let login_url = format!("{}/v1/auth/local/login", daemon_url.trim_end_matches('/'));
     let response = client
-        .post(&login_url)
+        .post(endpoint_url(&daemon_url, "/v1/auth/local/login"))
         .json(&LocalLoginRequest {
             email: args.email,
             recovery_capability: None,
@@ -4362,9 +4138,8 @@ async fn handle_login(args: LoginArgs, quiet: bool) -> anyhow::Result<()> {
             return device_login::login(&client, &daemon_url, args.json).await;
         }
         anyhow::bail!(
-            "local login failed at {daemon_url} (HTTP {}): {}",
-            status.as_u16(),
-            msg
+            "local login failed at {daemon_url} (HTTP {}): {msg}",
+            status.as_u16()
         );
     }
 
@@ -4372,46 +4147,34 @@ async fn handle_login(args: LoginArgs, quiet: bool) -> anyhow::Result<()> {
         .json()
         .await
         .context("failed to parse local login response")?;
-    let mut cfg = load_cli_config()?;
-    cfg.daemon_url = Some(daemon_url.clone());
-    cfg.session_token = Some(login_body.session_token.clone());
-    let config_path = save_cli_config(&cfg)?;
+    let config_path = save_cli_session(&daemon_url, &login_body.session_token)?;
 
     if args.json {
-        let output = serde_json::json!({
+        return cli_contract::print_json(&serde_json::json!({
             "ok": true,
             "auth_mode": "local_login",
             "daemon_url": daemon_url,
             "config_path": config_path,
             "expires_at": login_body.expires_at,
             "user": login_body.user,
-        });
-        println!("{}", serde_json::to_string_pretty(&output)?);
-        return Ok(());
+        }));
     }
-
-    if quiet {
-        return Ok(());
+    if !quiet {
+        println!("Login succeeded (local mode).");
+        println!("Daemon:  {daemon_url}");
+        println!("User:    {}", login_body.user.email);
+        println!("Expires: {}", format_epoch_local(login_body.expires_at));
+        println!("Config:  {}", config_path.display());
     }
-
-    println!("Login succeeded (local mode).");
-    println!("Daemon:  {}", daemon_url);
-    println!("User:    {}", login_body.user.email);
-    println!("Expires: {}", format_epoch_local(login_body.expires_at));
-    println!("Config:  {}", config_path.display());
     Ok(())
 }
 
 async fn handle_recovery(args: RecoveryArgs) -> anyhow::Result<()> {
-    let ttl = parse_ttl(&args.ttl)?;
-    let ttl_seconds = ttl.as_secs();
-    if !(LOCAL_RECOVERY_MIN_TTL_SECS..=LOCAL_RECOVERY_MAX_TTL_SECS).contains(&ttl_seconds) {
-        anyhow::bail!(
-            "recovery TTL must be between {}s and {}s",
-            LOCAL_RECOVERY_MIN_TTL_SECS,
-            LOCAL_RECOVERY_MAX_TTL_SECS
-        );
-    }
+    let ttl_seconds = parse_ttl(&args.ttl)?.as_secs();
+    anyhow::ensure!(
+        (LOCAL_RECOVERY_MIN_TTL_SECS..=LOCAL_RECOVERY_MAX_TTL_SECS).contains(&ttl_seconds),
+        "recovery TTL must be between {LOCAL_RECOVERY_MIN_TTL_SECS}s and {LOCAL_RECOVERY_MAX_TTL_SECS}s"
+    );
 
     let socket_path = recovery_socket_path(args.state_file.as_deref())?;
     validate_recovery_socket(&socket_path)?;
@@ -4421,11 +4184,11 @@ async fn handle_recovery(args: RecoveryArgs) -> anyhow::Result<()> {
             socket_path.display()
         )
     })?;
-    let request = LocalRecoveryMintRequest {
+    let mut encoded = serde_json::to_vec(&LocalRecoveryMintRequest {
         email: args.email,
         ttl_seconds,
-    };
-    let mut encoded = serde_json::to_vec(&request).context("failed to encode recovery request")?;
+    })
+    .context("failed to encode recovery request")?;
     encoded.push(b'\n');
     stream
         .write_all(&encoded)
@@ -4442,46 +4205,44 @@ async fn handle_recovery(args: RecoveryArgs) -> anyhow::Result<()> {
         .read_to_end(&mut response_bytes)
         .await
         .context("failed to read recovery response")?;
-    if response_bytes.len() > 4096 {
-        anyhow::bail!("local recovery response exceeded 4096 bytes");
-    }
-    let response: LocalRecoveryMintResponse =
-        serde_json::from_slice(&response_bytes).context("invalid local recovery response")?;
-    let (capability, expires_at, user_email) = match response {
-        LocalRecoveryMintResponse::Success {
-            capability,
-            expires_at,
-            user_email,
-        } => (capability, expires_at, user_email),
-        LocalRecoveryMintResponse::Error { error } => {
-            anyhow::bail!("local recovery failed ({}): {}", error.code, error.error)
-        }
-    };
+    anyhow::ensure!(
+        response_bytes.len() <= 4096,
+        "local recovery response exceeded 4096 bytes"
+    );
+    let (capability, expires_at, user_email) =
+        match serde_json::from_slice::<LocalRecoveryMintResponse>(&response_bytes)
+            .context("invalid local recovery response")?
+        {
+            LocalRecoveryMintResponse::Success {
+                capability,
+                expires_at,
+                user_email,
+            } => (capability, expires_at, user_email),
+            LocalRecoveryMintResponse::Error { error } => {
+                anyhow::bail!("local recovery failed ({}): {}", error.code, error.error)
+            }
+        };
 
     let mut recovery_url =
         url::Url::parse(&args.web_url).context("web URL must be an absolute URL")?;
-    if !matches!(recovery_url.scheme(), "http" | "https")
-        || !recovery_url.username().is_empty()
-        || recovery_url.password().is_some()
-        || recovery_url.host_str().is_none()
-    {
-        anyhow::bail!("web URL must be an HTTP(S) URL without embedded credentials");
-    }
+    anyhow::ensure!(
+        matches!(recovery_url.scheme(), "http" | "https")
+            && recovery_url.username().is_empty()
+            && recovery_url.password().is_none()
+            && recovery_url.host_str().is_some(),
+        "web URL must be an HTTP(S) URL without embedded credentials"
+    );
     recovery_url.set_path("/login");
     recovery_url.set_query(None);
     recovery_url.set_fragment(Some(&format!("recovery={capability}")));
 
     if args.json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
-                "ok": true,
-                "recovery_url": recovery_url.as_str(),
-                "expires_at": expires_at,
-                "user_email": user_email,
-            }))?
-        );
-        return Ok(());
+        return cli_contract::print_json(&serde_json::json!({
+            "ok": true,
+            "recovery_url": recovery_url.as_str(),
+            "expires_at": expires_at,
+            "user_email": user_email,
+        }));
     }
 
     println!("Recovery link created for {user_email}.");
@@ -4520,8 +4281,7 @@ async fn handle_status(args: StatusArgs) -> anyhow::Result<()> {
         runners: None,
     };
 
-    let session_token = resolve_session_token(args.token.as_deref(), &daemon_url)?;
-    if let Some(token) = session_token.as_deref() {
+    if let Some(token) = resolve_session_token(args.token.as_deref(), &daemon_url)?.as_deref() {
         match fetch_user_profile(&client, &daemon_url, token).await {
             Ok(_) => {
                 summary.authenticated = true;
@@ -4536,22 +4296,17 @@ async fn handle_status(args: StatusArgs) -> anyhow::Result<()> {
                 summary.recent_builds = Some(recent.builds);
                 summary.runners = Some(runners.runners);
             }
-            Err(err) => {
-                if args.token.is_some() {
-                    return Err(err);
-                }
-                eprintln!("Warning: stored token is invalid or expired ({err})");
-            }
+            Err(err) if args.token.is_some() => return Err(err),
+            Err(err) => eprintln!("Warning: stored token is invalid or expired ({err})"),
         }
     }
 
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&summary)?);
-        return Ok(());
+        return cli_contract::print_json(&summary);
     }
 
-    println!("oore status");
-    println!();
+    let setup_in_progress = summary.setup_status.setup_mode || installation_setup_in_progress;
+    println!("oore status\n");
     println!("Daemon:   {}", summary.daemon_url);
     if let Some(web_url) = summary.web_url.as_deref() {
         println!("Web UI:   {web_url}");
@@ -4569,36 +4324,32 @@ async fn handle_status(args: StatusArgs) -> anyhow::Result<()> {
     println!("Access:   {access}");
     println!(
         "Setup:    {}",
-        if summary.setup_status.setup_mode || installation_setup_in_progress {
+        if setup_in_progress {
             "in_progress"
         } else {
             "complete"
         }
     );
-    let setup_in_progress = summary.setup_status.setup_mode || installation_setup_in_progress;
     if setup_in_progress {
-        println!();
-        println!("Next: run `oore setup` to continue setup.");
+        println!("\nNext: run `oore setup` to continue setup.");
     }
 
     if summary.authenticated {
-        println!();
-        println!("CLI session:   signed in");
+        println!("\nCLI session:   signed in");
         if let Some(queue_depth) = summary.queue_depth {
-            println!("Queue depth:   {}", queue_depth);
+            println!("Queue depth:   {queue_depth}");
         }
         if let Some(active_builds) = summary.active_builds {
-            println!("Active builds: {}", active_builds);
+            println!("Active builds: {active_builds}");
         }
         if let Some(runners) = &summary.runners {
             let online = runners
                 .iter()
-                .filter(|runner| runner.status == "online" || runner.status == "busy")
+                .filter(|r| r.status == "online" || r.status == "busy")
                 .count();
             println!(
-                "Runners:       {} total ({} online/busy)",
-                runners.len(),
-                online
+                "Runners:       {} total ({online} online/busy)",
+                runners.len()
             );
         }
         if let Some(recent) = &summary.recent_builds {
@@ -4615,8 +4366,7 @@ async fn handle_status(args: StatusArgs) -> anyhow::Result<()> {
             }
         }
     } else {
-        println!();
-        println!("CLI session:   not signed in");
+        println!("\nCLI session:   not signed in");
         if !setup_in_progress && summary.setup_status.runtime_mode == RuntimeMode::Local {
             println!(
                 "Tip: run `oore login` for queue, build, and runner details in this terminal."
@@ -4651,15 +4401,8 @@ fn ready_complete_web_url(daemon_url: &str) -> Option<String> {
     {
         return None;
     }
-    let mut address: SocketAddr = manifest.lifecycle.web_listen.as_deref()?.parse().ok()?;
-    if address.ip().is_unspecified() {
-        address.set_ip(if address.is_ipv6() {
-            IpAddr::V6(Ipv6Addr::LOCALHOST)
-        } else {
-            IpAddr::V4(Ipv4Addr::LOCALHOST)
-        });
-    }
-    Some(format!("http://{address}"))
+    let address: SocketAddr = manifest.lifecycle.web_listen.as_deref()?.parse().ok()?;
+    Some(sys_util::url_from_socket_address(address))
 }
 
 fn matching_install_manifest(daemon_url: &str) -> Option<install_manifest::InstallManifest> {
@@ -4796,31 +4539,18 @@ impl RunnerRegistrationConfigSnapshot {
     }
 
     fn restore(&self, path: &Path) -> anyhow::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-
         match self.contents.as_deref() {
             Some(contents) => {
-                let parent = path
-                    .parent()
-                    .context("runner config has no parent directory")?;
-                let mut staged = tempfile::Builder::new()
-                    .prefix(".runner-config-rollback-")
-                    .tempfile_in(parent)?;
                 let mode = self.mode.context("runner config snapshot has no mode")?;
-                staged
-                    .as_file()
-                    .set_permissions(fs::Permissions::from_mode(mode))?;
-                staged.as_file_mut().write_all(contents)?;
-                staged.as_file_mut().sync_all()?;
-                staged.persist(path).map_err(|error| error.error)?;
-                fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-                Ok(())
+                sys_util::write_atomic_file(
+                    path,
+                    contents,
+                    mode,
+                    ".runner-config-rollback-",
+                    "runner config",
+                )
             }
-            None => match fs::remove_file(path) {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(error.into()),
-            },
+            None => sys_util::remove_file_if_present(path, "runner config"),
         }
     }
 }
@@ -5058,35 +4788,10 @@ fn read_runner_config(path: &Path) -> anyhow::Result<Option<RunnerConfig>> {
 }
 
 fn write_runner_config(path: &Path, config: &RunnerConfig) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).with_context(|| {
-        format!(
-            "failed to create runner config directory {}",
-            parent.display()
-        )
-    })?;
-    let mut staged = tempfile::Builder::new()
-        .prefix(".runner-config-")
-        .tempfile_in(parent)
-        .with_context(|| format!("failed to stage runner config in {}", parent.display()))?;
-    staged
-        .as_file()
-        .set_permissions(fs::Permissions::from_mode(0o600))?;
-    serde_json::to_writer_pretty(staged.as_file_mut(), config)
-        .context("failed to serialize runner config")?;
-    staged.as_file_mut().write_all(b"\n")?;
-    staged.as_file_mut().sync_all()?;
-    staged
-        .persist(path)
-        .map_err(|error| error.error)
-        .with_context(|| format!("failed to replace runner config {}", path.display()))?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    Ok(())
+    let mut contents =
+        serde_json::to_vec_pretty(config).context("failed to serialize runner config")?;
+    contents.push(b'\n');
+    sys_util::write_atomic_file(path, &contents, 0o600, ".runner-config-", "runner config")
 }
 
 #[derive(Debug)]
@@ -5651,12 +5356,10 @@ fn config_key_supported(key: &str) -> bool {
 
 fn handle_config_set(args: ConfigSetArgs) -> anyhow::Result<()> {
     let mut cfg = load_cli_config()?;
+    let value = args.value.trim();
     match args.key.as_str() {
         CONFIG_KEY_DAEMON_URL => {
-            let value = args.value.trim();
-            if value.is_empty() {
-                anyhow::bail!("{CONFIG_KEY_DAEMON_URL} cannot be empty");
-            }
+            anyhow::ensure!(!value.is_empty(), "{CONFIG_KEY_DAEMON_URL} cannot be empty");
             let keeps_session = cfg
                 .daemon_url
                 .as_deref()
@@ -5668,10 +5371,10 @@ fn handle_config_set(args: ConfigSetArgs) -> anyhow::Result<()> {
             cfg.daemon_url = Some(value.to_string());
         }
         CONFIG_KEY_SESSION_TOKEN => {
-            let value = args.value.trim();
-            if value.is_empty() {
-                anyhow::bail!("{CONFIG_KEY_SESSION_TOKEN} cannot be empty");
-            }
+            anyhow::ensure!(
+                !value.is_empty(),
+                "{CONFIG_KEY_SESSION_TOKEN} cannot be empty"
+            );
             cfg.session_token = Some(value.to_string());
         }
         _ => anyhow::bail!("unsupported config key"),
@@ -5684,22 +5387,17 @@ fn handle_config_set(args: ConfigSetArgs) -> anyhow::Result<()> {
 
 fn handle_config_get(args: ConfigGetArgs) -> anyhow::Result<()> {
     let cfg = load_cli_config()?;
-    match args.key.as_str() {
-        CONFIG_KEY_DAEMON_URL => match cfg.daemon_url {
-            Some(value) if !value.trim().is_empty() => {
-                println!("{}", value);
-                Ok(())
-            }
-            _ => anyhow::bail!("{CONFIG_KEY_DAEMON_URL} is not set"),
-        },
-        CONFIG_KEY_SESSION_TOKEN => match cfg.session_token {
-            Some(value) if !value.trim().is_empty() => {
-                println!("{}", value);
-                Ok(())
-            }
-            _ => anyhow::bail!("{CONFIG_KEY_SESSION_TOKEN} is not set"),
-        },
+    let value = match args.key.as_str() {
+        CONFIG_KEY_DAEMON_URL => cfg.daemon_url,
+        CONFIG_KEY_SESSION_TOKEN => cfg.session_token,
         _ => anyhow::bail!("unsupported config key"),
+    };
+    match value {
+        Some(value) if !value.trim().is_empty() => {
+            println!("{value}");
+            Ok(())
+        }
+        _ => anyhow::bail!("{} is not set", args.key),
     }
 }
 
@@ -5709,17 +5407,14 @@ fn command_output(cmd: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Option<std
 
 fn command_version(cmd: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Option<String> {
     command_output(cmd, args)
+        .filter(|out| out.status.success())
         .and_then(|out| {
-            if out.status.success() {
-                let output = if out.stdout.is_empty() {
-                    out.stderr
-                } else {
-                    out.stdout
-                };
-                String::from_utf8(output).ok()
+            let bytes = if out.stdout.is_empty() {
+                out.stderr
             } else {
-                None
-            }
+                out.stdout
+            };
+            String::from_utf8(bytes).ok()
         })
         .and_then(|s| s.lines().next().map(|line| line.trim().to_string()))
 }
@@ -5753,38 +5448,25 @@ fn managed_runner_service_doctor_result(
     let repair_hint = Some(
         "run `oore runner install-service --managed-local` on the backend Mac, or `oore runner install-service` for a registered external runner",
     );
+    let warn =
+        |detail: String| doctor_check("runner_service", "warning", Some(detail), repair_hint);
 
     if system_plist_present && system_service_loaded {
         if !system_service_running {
-            return doctor_check(
-                "runner_service",
-                "warning",
-                Some(
-                    "boot-time system service is loaded but not running; it may be crash-looping (check ~/.oore/logs/oore-runner.log)"
-                        .to_string(),
-                ),
-                repair_hint,
+            return warn(
+                "boot-time system service is loaded but not running; it may be crash-looping (check ~/.oore/logs/oore-runner.log)"
+                    .to_string(),
             );
         }
         if let Some(error) = readiness_error {
-            return doctor_check(
-                "runner_service",
-                "warning",
-                Some(format!(
-                    "boot-time system service is running but has not authenticated with the backend recently: {error}"
-                )),
-                repair_hint,
-            );
+            return warn(format!(
+                "boot-time system service is running but has not authenticated with the backend recently: {error}"
+            ));
         }
         if legacy_plist_present || legacy_service_loaded {
-            return doctor_check(
-                "runner_service",
-                "warning",
-                Some(
-                    "boot-time service is loaded, but a legacy login-session service remains"
-                        .to_string(),
-                ),
-                repair_hint,
+            return warn(
+                "boot-time service is loaded, but a legacy login-session service remains"
+                    .to_string(),
             );
         }
         return doctor_check(
@@ -5794,14 +5476,8 @@ fn managed_runner_service_doctor_result(
             None,
         );
     }
-
     if system_plist_present {
-        return doctor_check(
-            "runner_service",
-            "warning",
-            Some("boot-time system service is installed but not loaded".to_string()),
-            repair_hint,
-        );
+        return warn("boot-time system service is installed but not loaded".to_string());
     }
     if system_service_loaded {
         let detail = if system_service_running {
@@ -5809,31 +5485,14 @@ fn managed_runner_service_doctor_result(
         } else {
             "system service is loaded but not running and has no installed plist"
         };
-        return doctor_check(
-            "runner_service",
-            "warning",
-            Some(detail.to_string()),
-            repair_hint,
-        );
+        return warn(detail.to_string());
     }
     if legacy_plist_present || legacy_service_loaded {
-        return doctor_check(
-            "runner_service",
-            "warning",
-            Some(
-                "legacy login-session runner detected; it cannot start before GUI login"
-                    .to_string(),
-            ),
-            repair_hint,
+        return warn(
+            "legacy login-session runner detected; it cannot start before GUI login".to_string(),
         );
     }
-
-    doctor_check(
-        "runner_service",
-        "warning",
-        Some("managed runner service is not installed".to_string()),
-        repair_hint,
-    )
+    warn("managed runner service is not installed".to_string())
 }
 
 fn add_managed_runner_service_check(checks: &mut Vec<DoctorCheckResult>) {
@@ -5932,7 +5591,6 @@ fn android_signing_java_home() -> Option<PathBuf> {
                 }
             }
         }
-
         if let Ok(output) = std::process::Command::new("/usr/libexec/java_home").output()
             && output.status.success()
         {
@@ -5950,37 +5608,36 @@ fn add_android_checks(checks: &mut Vec<DoctorCheckResult>) {
     let java = android_signing_java_home()
         .map(|home| home.join("bin/java"))
         .unwrap_or_else(|| PathBuf::from("java"));
-    if let Some(version) = command_version(&java, &["-version"]) {
-        let detail = if java.is_absolute() {
-            format!("{version} ({})", java.display())
-        } else {
-            version
-        };
-        checks.push(doctor_check("java", "ok", Some(detail), None));
-    } else {
-        checks.push(doctor_check(
+    checks.push(match command_version(&java, &["-version"]) {
+        Some(version) => {
+            let detail = if java.is_absolute() {
+                format!("{version} ({})", java.display())
+            } else {
+                version
+            };
+            doctor_check("java", "ok", Some(detail), None)
+        }
+        None => doctor_check(
             "java",
             "missing",
             None,
             Some("install Android Studio or a supported JDK and set JAVA_HOME"),
-        ));
-    }
-
-    if let Some(sdk_root) = android_sdk_root() {
-        checks.push(doctor_check(
+        ),
+    });
+    checks.push(match android_sdk_root() {
+        Some(sdk_root) => doctor_check(
             "android_sdk",
             "ok",
             Some(sdk_root.display().to_string()),
             None,
-        ));
-    } else {
-        checks.push(doctor_check(
+        ),
+        None => doctor_check(
             "android_sdk",
             "missing",
             None,
             Some("install Android Studio or set ANDROID_HOME to an SDK with Platform-Tools"),
-        ));
-    }
+        ),
+    });
 }
 
 fn add_xcode_checks(checks: &mut Vec<DoctorCheckResult>) {
@@ -5993,34 +5650,27 @@ fn add_xcode_checks(checks: &mut Vec<DoctorCheckResult>) {
         ));
         return;
     }
-
     let developer_dir =
         command_version("xcode-select", &["-p"]).filter(|path| Path::new(path).is_dir());
     let xcode_version = command_version("xcodebuild", &["-version"]);
-    if let (Some(developer_dir), Some(xcode_version)) = (developer_dir, xcode_version) {
-        checks.push(doctor_check(
-            "xcode",
-            "ok",
-            Some(format!("{} ({})", xcode_version, developer_dir)),
-            None,
-        ));
-    } else {
-        checks.push(doctor_check(
+    checks.push(match (developer_dir, xcode_version) {
+        (Some(dir), Some(ver)) => doctor_check("xcode", "ok", Some(format!("{ver} ({dir})")), None),
+        _ => doctor_check(
             "xcode",
             "missing",
             None,
             Some("install Xcode, then run: sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer"),
-        ));
-    }
+        ),
+    });
 }
 
 fn add_signing_warnings(checks: &mut Vec<DoctorCheckResult>) {
-    let missing_tools = ["/usr/bin/security", "/usr/bin/codesign"]
+    let missing_tools: Vec<_> = ["/usr/bin/security", "/usr/bin/codesign"]
         .into_iter()
         .filter(|tool| !Path::new(tool).is_file())
-        .collect::<Vec<_>>();
-    if missing_tools.is_empty() {
-        checks.push(doctor_check(
+        .collect();
+    checks.push(if missing_tools.is_empty() {
+        doctor_check(
             "apple_signing_tools",
             "ok",
             Some(
@@ -6028,26 +5678,26 @@ fn add_signing_warnings(checks: &mut Vec<DoctorCheckResult>) {
                     .to_string(),
             ),
             None,
-        ));
+        )
     } else {
-        checks.push(doctor_check(
+        doctor_check(
             "apple_signing_tools",
             "missing",
             Some(format!("missing {}", missing_tools.join(", "))),
             Some("install Xcode and its command-line tools before signing Apple builds"),
-        ));
-    }
-
-    if let Some(version) = command_version("xcrun", &["notarytool", "--version"]) {
-        checks.push(doctor_check("notarytool", "ok", Some(version), None));
-    } else {
-        checks.push(doctor_check(
-            "notarytool",
-            "warning",
-            None,
-            Some("install a current Xcode version before notarizing macOS apps"),
-        ));
-    }
+        )
+    });
+    checks.push(
+        match command_version("xcrun", &["notarytool", "--version"]) {
+            Some(version) => doctor_check("notarytool", "ok", Some(version), None),
+            None => doctor_check(
+                "notarytool",
+                "warning",
+                None,
+                Some("install a current Xcode version before notarizing macOS apps"),
+            ),
+        },
+    );
 }
 
 fn run_update_doctor(json: bool) -> anyhow::Result<()> {
@@ -6060,7 +5710,7 @@ fn run_update_doctor(json: bool) -> anyhow::Result<()> {
     }
     let preflight = oore_contract::runtime_update_preflight::run(&install_root);
     if json {
-        println!("{}", serde_json::to_string_pretty(&preflight)?);
+        cli_contract::print_json(&preflight)?;
     } else {
         println!(
             "oore doctor -- backend update preflight for {}",
@@ -6096,41 +5746,27 @@ fn run_doctor_checks(args: DoctorArgs) -> anyhow::Result<()> {
         return run_update_doctor(args.json);
     }
     let mut checks: Vec<DoctorCheckResult> = Vec::new();
-
-    let base_checks: [(&str, &[&str], &str); 1] = [(
-        "git",
-        &["--version"],
-        "install the Xcode Command Line Tools",
-    )];
-
-    for (name, command_args, install_hint) in base_checks {
-        if let Some(version) = command_version(name, command_args) {
-            checks.push(doctor_check(name, "ok", Some(version), None));
-        } else {
-            checks.push(doctor_check(name, "missing", None, Some(install_hint)));
-        }
-    }
-
-    if let Some(version) = command_version("flutter", &["--version"]) {
-        checks.push(doctor_check("flutter", "ok", Some(version), None));
-    } else {
-        checks.push(doctor_check(
+    checks.push(match command_version("git", &["--version"]) {
+        Some(version) => doctor_check("git", "ok", Some(version), None),
+        None => doctor_check(
+            "git",
+            "missing",
+            None,
+            Some("install the Xcode Command Line Tools"),
+        ),
+    });
+    for (name, fallback) in [
+        (
             "flutter",
-            "ok",
-            Some("not installed; host builds need it, VM builds use the image's".to_string()),
-            None,
-        ));
-    }
-
-    if let Some(version) = command_version("tart", &["--version"]) {
-        checks.push(doctor_check("tart", "ok", Some(version), None));
-    } else {
-        checks.push(doctor_check(
+            "not installed; host builds need it, VM builds use the image's",
+        ),
+        (
             "tart",
-            "ok",
-            Some("not installed; only pipelines with isolation: vm need it".to_string()),
-            None,
-        ));
+            "not installed; only pipelines with isolation: vm need it",
+        ),
+    ] {
+        let detail = command_version(name, &["--version"]).unwrap_or_else(|| fallback.to_string());
+        checks.push(doctor_check(name, "ok", Some(detail), None));
     }
 
     add_managed_runner_service_check(&mut checks);
@@ -6146,9 +5782,9 @@ fn run_doctor_checks(args: DoctorArgs) -> anyhow::Result<()> {
         ));
     }
 
-    let apple_selected = doctor_has_platform(&args, DoctorPlatform::Ios)
-        || doctor_has_platform(&args, DoctorPlatform::Macos);
-    if apple_selected {
+    if doctor_has_platform(&args, DoctorPlatform::Ios)
+        || doctor_has_platform(&args, DoctorPlatform::Macos)
+    {
         add_xcode_checks(&mut checks);
         add_signing_warnings(&mut checks);
     } else {
@@ -6163,14 +5799,8 @@ fn run_doctor_checks(args: DoctorArgs) -> anyhow::Result<()> {
         ));
     }
 
-    let missing_count = checks
-        .iter()
-        .filter(|check| check.status == "missing")
-        .count();
-    let warning_count = checks
-        .iter()
-        .filter(|check| check.status == "warning")
-        .count();
+    let missing_count = checks.iter().filter(|c| c.status == "missing").count();
+    let warning_count = checks.iter().filter(|c| c.status == "warning").count();
     let report = DoctorReport {
         checks,
         missing_count,
@@ -6178,7 +5808,7 @@ fn run_doctor_checks(args: DoctorArgs) -> anyhow::Result<()> {
     };
 
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        cli_contract::print_json(&report)?;
     } else {
         println!("oore doctor -- environment checks");
         for check in &report.checks {
@@ -6207,11 +5837,11 @@ fn run_doctor_checks(args: DoctorArgs) -> anyhow::Result<()> {
     if report.missing_count == 0 {
         Ok(())
     } else {
-        let missing_names: Vec<String> = report
+        let missing_names: Vec<&str> = report
             .checks
             .iter()
-            .filter(|check| check.status == "missing")
-            .map(|check| check.name.clone())
+            .filter(|c| c.status == "missing")
+            .map(|c| c.name.as_str())
             .collect();
         anyhow::bail!("missing required tools: {}", missing_names.join(", "))
     }
@@ -6263,15 +5893,6 @@ struct ReleaseManifest {
     version: String,
     tag: String,
     download_base_url: String,
-}
-
-fn read_trimmed_file(path: &Path) -> Option<String> {
-    let raw = fs::read_to_string(path).ok()?;
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    Some(trimmed.to_string())
 }
 
 fn parse_semver_loose(raw: &str) -> anyhow::Result<semver::Version> {
@@ -7136,59 +6757,19 @@ fn validate_private_staged_runner_config(path: &Path) -> anyhow::Result<RunnerCo
         .with_context(|| format!("backup is missing {BACKUP_MANAGED_RUNNER_FILE}"))
 }
 
-fn write_private_contents(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
-    let mut file = create_private_file(path)?;
-    file.write_all(contents)
-        .with_context(|| format!("failed to write private file {}", path.display()))?;
-    file.sync_all()
-        .with_context(|| format!("failed to sync private file {}", path.display()))?;
-    Ok(())
-}
-
-fn sync_file_contents(path: &Path) -> anyhow::Result<()> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .open(path)
-        .with_context(|| format!("failed to open {} for sync", path.display()))?;
-    file.sync_all()
-        .with_context(|| format!("failed to sync {}", path.display()))
-}
-
-fn sync_directory(path: &Path) -> anyhow::Result<()> {
-    let directory = fs::File::open(path)
-        .with_context(|| format!("failed to open directory {} for sync", path.display()))?;
-    directory
-        .sync_all()
-        .with_context(|| format!("failed to sync directory {}", path.display()))
-}
-
-fn sync_parent_directories(paths: &[&Path]) -> anyhow::Result<()> {
-    let parents = paths
-        .iter()
-        .filter_map(|path| path.parent().map(Path::to_path_buf))
-        .collect::<BTreeSet<_>>();
-    for parent in parents {
-        sync_directory(&parent)?;
-    }
-    Ok(())
-}
-
 fn copy_private_durable(source: &Path, destination: &Path) -> anyhow::Result<()> {
-    let source_path = source;
-    let mut source = fs::File::open(source_path)
-        .with_context(|| format!("failed to open private source {}", source_path.display()))?;
-    let mut destination_file = create_private_file(destination)?;
-    std::io::copy(&mut source, &mut destination_file).with_context(|| {
+    let mut src = fs::File::open(source)
+        .with_context(|| format!("failed to open private source {}", source.display()))?;
+    let mut dst = create_private_file(destination)?;
+    std::io::copy(&mut src, &mut dst).with_context(|| {
         format!(
             "failed to copy private file {} to {}",
-            source_path.display(),
+            source.display(),
             destination.display()
         )
     })?;
-    destination_file
-        .sync_all()
-        .with_context(|| format!("failed to sync private file {}", destination.display()))?;
-    Ok(())
+    dst.sync_all()
+        .with_context(|| format!("failed to sync private file {}", destination.display()))
 }
 
 fn backup_restore_journal_path(database: &Path) -> PathBuf {
@@ -7259,31 +6840,21 @@ fn write_restore_journal(path: &Path, journal: &BackupRestoreJournal) -> anyhow:
     let parent = path
         .parent()
         .context("backup restore journal has no parent directory")?;
-    fs::create_dir_all(parent).with_context(|| {
-        format!(
-            "failed to create backup restore journal directory {}",
-            parent.display()
-        )
-    })?;
-    let temporary = sqlite_sidecar_path(path, &format!(".{}.tmp", uuid::Uuid::new_v4()));
-    let result = (|| -> anyhow::Result<()> {
-        let mut contents = serde_json::to_vec_pretty(journal)
-            .context("failed to serialize backup restore journal")?;
-        contents.push(b'\n');
-        anyhow::ensure!(
-            contents.len() as u64 <= BACKUP_RESTORE_JOURNAL_MAX_BYTES,
-            "backup restore journal is too large"
-        );
-        write_private_contents(&temporary, &contents)?;
-        fs::rename(&temporary, path)
-            .with_context(|| format!("failed to publish restore journal {}", path.display()))?;
-        sync_directory(parent)?;
-        Ok(())
-    })();
-    if result.is_err() && temporary.exists() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
+    let mut contents =
+        serde_json::to_vec_pretty(journal).context("failed to serialize backup restore journal")?;
+    contents.push(b'\n');
+    anyhow::ensure!(
+        contents.len() as u64 <= BACKUP_RESTORE_JOURNAL_MAX_BYTES,
+        "backup restore journal is too large"
+    );
+    sys_util::write_atomic_file(
+        path,
+        &contents,
+        0o600,
+        ".restore-journal-",
+        "restore journal",
+    )?;
+    sync_directory(parent)
 }
 
 fn read_restore_journal(path: &Path) -> anyhow::Result<Option<BackupRestoreJournal>> {
@@ -7329,92 +6900,47 @@ fn resolve_key_path() -> anyhow::Result<PathBuf> {
     ))
 }
 
-fn set_private_permissions(path: &Path) -> anyhow::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).with_context(|| {
-            format!(
-                "failed to set restrictive permissions on {}",
-                path.display()
-            )
-        })?;
-    }
-    Ok(())
-}
-
-fn secure_private_directory(path: &Path) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let metadata = fs::symlink_metadata(path)
-        .with_context(|| format!("failed to inspect private directory {}", path.display()))?;
-    anyhow::ensure!(
-        metadata.file_type().is_dir()
-            && !metadata.file_type().is_symlink()
-            && metadata.uid() == current_effective_uid(),
-        "private directory has unsafe ownership or type: {}",
-        path.display()
-    );
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-        .with_context(|| format!("failed to secure private directory {}", path.display()))
-}
-
-fn create_private_file(path: &Path) -> anyhow::Result<fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .with_context(|| format!("failed to create private file {}", path.display()))
-}
-
-fn snapshot_sqlite_path(source: &Path, destination: &Path) -> anyhow::Result<()> {
+fn run_sqlite_task<F, Fut>(path: &Path, mode: &str, label: &str, work: F) -> anyhow::Result<()>
+where
+    F: FnOnce(SqlitePool) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<()>>,
+{
     use std::str::FromStr;
 
-    let source_url = format!("sqlite://{}?mode=rw", source.display());
-    let options = SqliteConnectOptions::from_str(&source_url)
-        .with_context(|| format!("failed to open SQLite database {}", source.display()))?;
-    let destination = destination.display().to_string().replace('\'', "''");
-    let runtime = tokio::runtime::Runtime::new().context("failed to create Tokio runtime")?;
-    runtime.block_on(async move {
+    let options =
+        SqliteConnectOptions::from_str(&format!("sqlite://{}?mode={mode}", path.display()))
+            .with_context(|| format!("failed to open {label} {}", path.display()))?;
+    block_on(async move {
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(options)
             .await
-            .context("failed to connect to SQLite database")?;
+            .with_context(|| format!("failed to connect to {label}"))?;
+        let result = work(pool.clone()).await;
+        pool.close().await;
+        result
+    })
+}
+
+fn snapshot_sqlite_path(source: &Path, destination: &Path) -> anyhow::Result<()> {
+    let destination = destination.display().to_string().replace('\'', "''");
+    run_sqlite_task(source, "rw", "SQLite database", |pool| async move {
         sqlx::query(sqlx::AssertSqlSafe(format!("VACUUM INTO '{destination}'")))
             .execute(&pool)
             .await
             .context("failed to create a consistent SQLite snapshot")?;
-        pool.close().await;
-        Ok::<(), anyhow::Error>(())
+        Ok(())
     })
 }
 
 fn sqlite_integrity_check(path: &Path) -> anyhow::Result<()> {
-    use std::str::FromStr;
-
-    let source_url = format!("sqlite://{}?mode=ro", path.display());
-    let options = SqliteConnectOptions::from_str(&source_url)
-        .with_context(|| format!("failed to open SQLite snapshot {}", path.display()))?;
-    let runtime = tokio::runtime::Runtime::new().context("failed to create Tokio runtime")?;
-    runtime.block_on(async move {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(options)
-            .await
-            .context("failed to connect to SQLite snapshot")?;
+    run_sqlite_task(path, "ro", "SQLite snapshot", |pool| async move {
         let result: String = sqlx::query_scalar("PRAGMA integrity_check")
             .fetch_one(&pool)
             .await
             .context("failed to run SQLite integrity check")?;
-        pool.close().await;
-        if result != "ok" {
-            anyhow::bail!("SQLite integrity check failed: {result}");
-        }
-        Ok::<(), anyhow::Error>(())
+        anyhow::ensure!(result == "ok", "SQLite integrity check failed: {result}");
+        Ok(())
     })
 }
 
@@ -7693,12 +7219,50 @@ fn backup_temporary_output(output: &Path) -> anyhow::Result<PathBuf> {
     )))
 }
 
+async fn run_bounded_backup_subcommand(
+    args: &[&OsStr],
+    label: &str,
+    cleanup_on_fail: &[&Path],
+) -> anyhow::Result<()> {
+    let executable = std::env::current_exe().context("failed to identify the current Oore CLI")?;
+    let mut child = tokio::process::Command::new(executable)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .with_context(|| format!("failed to start the bounded {label}"))?;
+
+    let status = match tokio::time::timeout(UPDATE_BACKUP_TIMEOUT, child.wait()).await {
+        Ok(status) => status.with_context(|| format!("failed to wait for the {label}"))?,
+        Err(_) => {
+            let kill_result = child.kill().await;
+            for path in cleanup_on_fail {
+                let _ = fs::remove_file(path);
+            }
+            kill_result
+                .with_context(|| format!("the {label} timed out and could not be stopped"))?;
+            anyhow::bail!(
+                "the {label} exceeded its {}-second safety limit",
+                UPDATE_BACKUP_TIMEOUT.as_secs()
+            );
+        }
+    };
+    if !status.success() {
+        for path in cleanup_on_fail {
+            let _ = fs::remove_file(path);
+        }
+        anyhow::bail!("the {label} process failed with {status}");
+    }
+    Ok(())
+}
+
 async fn create_bounded_update_backup(
     database: &Path,
     key: &Path,
     output: &Path,
 ) -> anyhow::Result<()> {
-    let executable = std::env::current_exe().context("failed to identify the current Oore CLI")?;
     let database = database
         .to_str()
         .context("managed state database path is not valid UTF-8")?;
@@ -7718,47 +7282,27 @@ async fn create_bounded_update_backup(
         .context("failed to create the bounded backup staging directory")?;
     secure_private_directory(stage.path())?;
     let temporary_output = backup_temporary_output(output)?;
-    if temporary_output.is_file() {
-        fs::remove_file(&temporary_output).with_context(|| {
-            format!(
-                "failed to remove stale backup file {}",
-                temporary_output.display()
-            )
-        })?;
-    }
+    sys_util::remove_file_if_present(&temporary_output, "stale backup file")?;
 
-    let mut child = tokio::process::Command::new(executable)
-        .args(["--color", "never", "backup", "create", "--output"])
-        .arg(output)
-        .args(["--state-file", database, "--key-file"])
-        .arg(key)
-        .arg("--stage-dir")
-        .arg(stage.path())
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::inherit())
-        .kill_on_drop(true)
-        .spawn()
-        .context("failed to start the bounded pre-update backup")?;
-
-    let status = match tokio::time::timeout(UPDATE_BACKUP_TIMEOUT, child.wait()).await {
-        Ok(status) => status.context("failed to wait for the pre-update backup")?,
-        Err(_) => {
-            let kill_result = child.kill().await;
-            let _ = fs::remove_file(&temporary_output);
-            let _ = fs::remove_file(output);
-            kill_result.context("the pre-update backup timed out and could not be stopped")?;
-            anyhow::bail!(
-                "the pre-update backup exceeded its {}-second safety limit",
-                UPDATE_BACKUP_TIMEOUT.as_secs()
-            );
-        }
-    };
-    if !status.success() {
-        let _ = fs::remove_file(&temporary_output);
-        let _ = fs::remove_file(output);
-        anyhow::bail!("the pre-update backup process failed with {status}");
-    }
+    run_bounded_backup_subcommand(
+        &[
+            OsStr::new("--color"),
+            OsStr::new("never"),
+            OsStr::new("backup"),
+            OsStr::new("create"),
+            OsStr::new("--output"),
+            output.as_os_str(),
+            OsStr::new("--state-file"),
+            OsStr::new(database),
+            OsStr::new("--key-file"),
+            key.as_os_str(),
+            OsStr::new("--stage-dir"),
+            stage.path().as_os_str(),
+        ],
+        "pre-update backup",
+        &[&temporary_output, output],
+    )
+    .await?;
     anyhow::ensure!(
         output.is_file(),
         "the pre-update backup process did not publish its archive"
@@ -7771,7 +7315,6 @@ async fn restore_bounded_update_backup(
     database: &Path,
     key: &Path,
 ) -> anyhow::Result<()> {
-    let executable = std::env::current_exe().context("failed to identify the current Oore CLI")?;
     let database_argument = database
         .to_str()
         .context("managed state database path is not valid UTF-8")?;
@@ -7789,38 +7332,26 @@ async fn restore_bounded_update_backup(
         .tempdir_in(database_parent)
         .context("failed to create the bounded restore staging directory")?;
     secure_private_directory(stage.path())?;
-    let mut child = tokio::process::Command::new(executable)
-        .args(["--color", "never", "backup", "restore", "--input"])
-        .arg(input)
-        .args(["--state-file", database_argument, "--key-file"])
-        .arg(key)
-        .arg("--stage-dir")
-        .arg(stage.path())
-        .arg("--prepare-only")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::inherit())
-        .kill_on_drop(true)
-        .spawn()
-        .context("failed to start the bounded backup restore")?;
-
-    let status = match tokio::time::timeout(UPDATE_BACKUP_TIMEOUT, child.wait()).await {
-        Ok(status) => status.context("failed to wait for the backup restore")?,
-        Err(_) => {
-            child
-                .kill()
-                .await
-                .context("the backup restore timed out and could not be stopped")?;
-            anyhow::bail!(
-                "the backup restore exceeded its {}-second safety limit",
-                UPDATE_BACKUP_TIMEOUT.as_secs()
-            );
-        }
-    };
-    anyhow::ensure!(
-        status.success(),
-        "the backup restore process failed with {status}"
-    );
+    run_bounded_backup_subcommand(
+        &[
+            OsStr::new("--color"),
+            OsStr::new("never"),
+            OsStr::new("backup"),
+            OsStr::new("restore"),
+            OsStr::new("--input"),
+            input.as_os_str(),
+            OsStr::new("--state-file"),
+            OsStr::new(database_argument),
+            OsStr::new("--key-file"),
+            key.as_os_str(),
+            OsStr::new("--stage-dir"),
+            stage.path().as_os_str(),
+            OsStr::new("--prepare-only"),
+        ],
+        "backup restore",
+        &[],
+    )
+    .await?;
     // The commit opens SQLite through its own Tokio runtime, which panics when
     // started on a runtime worker thread. Run it on a blocking thread instead.
     let stage_path = stage.path().to_path_buf();
@@ -7848,13 +7379,8 @@ fn backup_verify(args: BackupVerifyArgs) -> anyhow::Result<()> {
 }
 
 fn restore_path_is_open(path: &Path) -> anyhow::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => {
-            return Err(error)
-                .with_context(|| format!("failed to inspect restore path {}", path.display()));
-        }
+    if !sys_util::path_exists(path)? {
+        return Ok(false);
     }
     let output = std::process::Command::new("lsof")
         .args(["-t", "--", &path.display().to_string()])
@@ -7883,13 +7409,7 @@ fn sqlite_sidecar_path(database: &Path, suffix: &str) -> PathBuf {
 }
 
 fn remove_restore_path_if_present(path: &Path) -> anyhow::Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => {
-            Err(error).with_context(|| format!("failed to remove restore path {}", path.display()))
-        }
-    }
+    sys_util::remove_file_if_present(path, "restore path")
 }
 
 fn restore_previous_path(
@@ -7898,8 +7418,8 @@ fn restore_previous_path(
     current: &Path,
     old: &Path,
 ) -> anyhow::Result<()> {
-    let old_exists = path_entry_exists(old)?;
-    let current_exists = path_entry_exists(current)?;
+    let old_exists = sys_util::path_exists(old)?;
+    let current_exists = sys_util::path_exists(current)?;
     if old_exists {
         if current_exists {
             remove_restore_path_if_present(current)?;
@@ -7959,15 +7479,15 @@ fn sync_restore_transaction_directories(
         paths.shm_old.as_path(),
         paths.journal.as_path(),
     ];
-    if let Some(config) = journal.managed_config.as_deref() {
-        transaction_paths.push(config);
-    }
-    if let Some(path) = paths.runner_old.as_deref() {
-        transaction_paths.push(path);
-    }
-    if let Some(path) = paths.runner_new.as_deref() {
-        transaction_paths.push(path);
-    }
+    transaction_paths.extend(
+        [
+            journal.managed_config.as_deref(),
+            paths.runner_old.as_deref(),
+            paths.runner_new.as_deref(),
+        ]
+        .into_iter()
+        .flatten(),
+    );
     sync_parent_directories(&transaction_paths)
 }
 
@@ -7980,29 +7500,19 @@ fn remove_restore_journal(
 }
 
 fn cleanup_restore_stage(journal: &BackupRestoreJournal) -> anyhow::Result<()> {
-    match fs::symlink_metadata(&journal.stage) {
-        Ok(metadata) => {
-            use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt;
 
-            anyhow::ensure!(
-                metadata.file_type().is_dir()
-                    && !metadata.file_type().is_symlink()
-                    && metadata.uid() == current_effective_uid()
-                    && metadata.permissions().mode() & 0o077 == 0,
-                "backup restore staging directory has unsafe ownership, permissions, or type: {}",
-                journal.stage.display()
-            );
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(error).with_context(|| {
-                format!(
-                    "failed to inspect restore staging directory {}",
-                    journal.stage.display()
-                )
-            });
-        }
-    }
+    let Some(metadata) = sys_util::symlink_metadata_opt(&journal.stage)? else {
+        return Ok(());
+    };
+    anyhow::ensure!(
+        metadata.file_type().is_dir()
+            && !metadata.file_type().is_symlink()
+            && metadata.uid() == current_effective_uid()
+            && metadata.permissions().mode() & 0o077 == 0,
+        "backup restore staging directory has unsafe ownership, permissions, or type: {}",
+        journal.stage.display()
+    );
     for name in [
         BACKUP_DATABASE_FILE,
         BACKUP_KEY_FILE,
@@ -8034,30 +7544,34 @@ fn rollback_prepared_restore(
     journal: &BackupRestoreJournal,
     paths: &BackupRestoreTransactionPaths,
 ) -> anyhow::Result<BackupRestoreOutcome> {
-    restore_previous_path(
-        "database",
-        journal.database_had_current,
-        &journal.database,
-        &paths.database_old,
-    )?;
-    restore_previous_path(
-        "encryption key",
-        journal.key_had_current,
-        &journal.key,
-        &paths.key_old,
-    )?;
-    restore_previous_path(
-        "SQLite WAL",
-        journal.wal_had_current,
-        &paths.wal,
-        &paths.wal_old,
-    )?;
-    restore_previous_path(
-        "SQLite shared-memory file",
-        journal.shm_had_current,
-        &paths.shm,
-        &paths.shm_old,
-    )?;
+    for (label, had_current, current, old) in [
+        (
+            "database",
+            journal.database_had_current,
+            journal.database.as_path(),
+            paths.database_old.as_path(),
+        ),
+        (
+            "encryption key",
+            journal.key_had_current,
+            journal.key.as_path(),
+            paths.key_old.as_path(),
+        ),
+        (
+            "SQLite WAL",
+            journal.wal_had_current,
+            paths.wal.as_path(),
+            paths.wal_old.as_path(),
+        ),
+        (
+            "SQLite shared-memory file",
+            journal.shm_had_current,
+            paths.shm.as_path(),
+            paths.shm_old.as_path(),
+        ),
+    ] {
+        restore_previous_path(label, had_current, current, old)?;
+    }
     if let (Some(config), Some(old)) = (
         journal.managed_config.as_deref(),
         paths.runner_old.as_deref(),
@@ -8107,7 +7621,7 @@ fn finish_committed_restore(
         set_private_permissions(config)?;
     } else if let Some(config) = journal.managed_config.as_deref() {
         anyhow::ensure!(
-            !path_entry_exists(config)?,
+            !sys_util::path_exists(config)?,
             "committed legacy backup restore unexpectedly left a live managed runner config: {}",
             config.display()
         );
@@ -8124,12 +7638,11 @@ fn finish_committed_restore(
         paths.key_new.as_path(),
     ];
     if journal.archive_has_config {
-        if let Some(path) = paths.runner_old.as_deref() {
-            cleanup.push(path);
-        }
-        if let Some(path) = paths.runner_new.as_deref() {
-            cleanup.push(path);
-        }
+        cleanup.extend(
+            [paths.runner_old.as_deref(), paths.runner_new.as_deref()]
+                .into_iter()
+                .flatten(),
+        );
     }
     for path in cleanup {
         remove_restore_path_if_present(path)?;
@@ -8167,14 +7680,15 @@ fn recover_interrupted_backup_restore(
     );
 
     let mut context = managed_complete_backup_context(database)?;
-    let install_lock = if !parent_install_lock_held {
-        context
-            .as_ref()
-            .map(|context| install_lock::InstallLock::acquire(&context.install_root))
-            .transpose()?
-    } else {
-        None
-    };
+    let install_lock = (!parent_install_lock_held)
+        .then(|| {
+            context
+                .as_ref()
+                .map(|c| install_lock::InstallLock::acquire(&c.install_root))
+                .transpose()
+        })
+        .transpose()?
+        .flatten();
     if install_lock.is_some() {
         context = managed_complete_backup_context(database)?;
         let current = read_restore_journal(&journal_path)?
@@ -8231,16 +7745,15 @@ fn prepare_managed_runner_restore_state(
     parent_install_lock_held: bool,
 ) -> anyhow::Result<Option<ManagedRunnerRestoreState>> {
     let archived_config_path = stage.join(BACKUP_MANAGED_RUNNER_FILE);
-    let archive_has_config = match fs::symlink_metadata(&archived_config_path) {
-        Ok(metadata) => {
+    let archive_has_config = match sys_util::symlink_metadata_opt(&archived_config_path)? {
+        Some(metadata) => {
             anyhow::ensure!(
                 metadata.file_type().is_file(),
                 "backup managed runner config is not a regular file"
             );
             true
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => return Err(error).context("failed to inspect backup managed runner config"),
+        None => false,
     };
     let Some(mut context) = managed_complete_backup_context(database)? else {
         anyhow::ensure!(
@@ -8249,11 +7762,9 @@ fn prepare_managed_runner_restore_state(
         );
         return Ok(None);
     };
-    let install_lock = if parent_install_lock_held {
-        None
-    } else {
-        Some(install_lock::InstallLock::acquire(&context.install_root)?)
-    };
+    let install_lock = (!parent_install_lock_held)
+        .then(|| install_lock::InstallLock::acquire(&context.install_root))
+        .transpose()?;
     if install_lock.is_some() {
         context = managed_complete_backup_context(database)?
             .context("the managed Complete installation changed while the restore was started")?;
@@ -8261,8 +7772,8 @@ fn prepare_managed_runner_restore_state(
 
     let registration_lock = RunnerRegistrationLock::acquire(&context.config_path)?;
     let current = RunnerRegistrationConfigSnapshot::capture(&context.config_path)?;
-    let live_database_present = match fs::symlink_metadata(database) {
-        Ok(metadata) => {
+    let live_database_present = match sys_util::symlink_metadata_opt(database)? {
+        Some(metadata) => {
             anyhow::ensure!(
                 metadata.file_type().is_file() && !metadata.file_type().is_symlink(),
                 "the current managed database is not a regular file: {}",
@@ -8270,11 +7781,7 @@ fn prepare_managed_runner_restore_state(
             );
             true
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => {
-            return Err(error)
-                .with_context(|| format!("failed to inspect database {}", database.display()));
-        }
+        None => false,
     };
     if let Some(config) = parse_private_runner_snapshot(&context.config_path, &current)? {
         anyhow::ensure!(
@@ -8361,10 +7868,10 @@ fn commit_prepared_backup_restore(
         archive_has_config: managed_runner
             .as_ref()
             .is_some_and(|runner| runner.archive_has_config),
-        database_had_current: path_entry_exists(database)?,
-        key_had_current: path_entry_exists(key)?,
-        wal_had_current: path_entry_exists(&wal)?,
-        shm_had_current: path_entry_exists(&shm)?,
+        database_had_current: sys_util::path_exists(database)?,
+        key_had_current: sys_util::path_exists(key)?,
+        wal_had_current: sys_util::path_exists(&wal)?,
+        shm_had_current: sys_util::path_exists(&shm)?,
         runner_had_current: managed_runner
             .as_ref()
             .is_some_and(|runner| runner.current.contents.is_some()),
@@ -8379,8 +7886,7 @@ fn commit_prepared_backup_restore(
         if let Some(runner_new) = paths.runner_new.as_deref() {
             copy_private_durable(&stage.join(BACKUP_MANAGED_RUNNER_FILE), runner_new)?;
         }
-        sync_restore_transaction_directories(&journal, &paths)?;
-        Ok(())
+        sync_restore_transaction_directories(&journal, &paths)
     })();
     if let Err(error) = preparation {
         let mut cleanup_errors = Vec::new();
@@ -8426,17 +7932,27 @@ fn commit_prepared_backup_restore(
                 )?;
             }
         }
-        if journal.database_had_current {
-            fs::rename(database, &paths.database_old)?;
-        }
-        if journal.key_had_current {
-            fs::rename(key, &paths.key_old)?;
-        }
-        if journal.wal_had_current {
-            fs::rename(&paths.wal, &paths.wal_old)?;
-        }
-        if journal.shm_had_current {
-            fs::rename(&paths.shm, &paths.shm_old)?;
+        for (had_current, src, dst) in [
+            (
+                journal.database_had_current,
+                database,
+                paths.database_old.as_path(),
+            ),
+            (journal.key_had_current, key, paths.key_old.as_path()),
+            (
+                journal.wal_had_current,
+                paths.wal.as_path(),
+                paths.wal_old.as_path(),
+            ),
+            (
+                journal.shm_had_current,
+                paths.shm.as_path(),
+                paths.shm_old.as_path(),
+            ),
+        ] {
+            if had_current {
+                fs::rename(src, dst)?;
+            }
         }
         fs::rename(&paths.database_new, database)?;
         fs::rename(&paths.key_new, key)?;
@@ -8449,14 +7965,12 @@ fn commit_prepared_backup_restore(
         }
         sync_restore_transaction_directories(&journal, &paths)?;
         journal.phase = BackupRestoreJournalPhase::Committed;
-        write_restore_journal(&paths.journal, &journal)?;
-        Ok(())
+        write_restore_journal(&paths.journal, &journal)
     })();
     if let Err(error) = publish {
         let persisted = read_restore_journal(&paths.journal)
-            .context("failed to read the restore journal after publication failed")?;
-        let persisted =
-            persisted.context("restore publication failed and its journal is missing")?;
+            .context("failed to read the restore journal after publication failed")?
+            .context("restore publication failed and its journal is missing")?;
         if persisted.phase == BackupRestoreJournalPhase::Committed {
             return finish_committed_restore(&persisted, &paths).with_context(|| {
                 format!(
@@ -8596,19 +8110,7 @@ fn runner_service_uses_user_bootstrap_wrapper(program_arguments: &[String]) -> b
 }
 
 fn value_from_program_arguments(program_arguments: &[String], option: &str) -> Option<String> {
-    program_arguments
-        .windows(2)
-        .find(|pair| pair[0] == option)
-        .map(|pair| pair[1].clone())
-        .or_else(|| {
-            let prefix = format!("{option}=");
-            program_arguments.iter().find_map(|argument| {
-                argument
-                    .strip_prefix(&prefix)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_string)
-            })
-        })
+    sys_util::option_value(program_arguments, option).map(str::to_string)
 }
 
 fn runner_config_from_program_arguments(program_arguments: &[String]) -> Option<PathBuf> {
@@ -8622,18 +8124,7 @@ fn runner_config_from_program_arguments(program_arguments: &[String]) -> Option<
 fn managed_runner_service_spec_from_document(
     document: &serde_json::Value,
 ) -> anyhow::Result<Option<ManagedRunnerServiceSpec>> {
-    let arguments = document
-        .get("ProgramArguments")
-        .and_then(serde_json::Value::as_array)
-        .context("managed runner service has no ProgramArguments")?
-        .iter()
-        .map(|value| {
-            value
-                .as_str()
-                .map(str::to_string)
-                .context("managed runner ProgramArguments must contain only strings")
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?;
+    let arguments = sys_util::plist_arguments(document, "managed runner service")?;
     let runner_arguments = runner_command_from_program_arguments(&arguments);
     anyhow::ensure!(
         runner_arguments.get(1).map(String::as_str) == Some("runner")
@@ -8970,15 +8461,6 @@ fn managed_runner_process_pid() -> anyhow::Result<Option<u32>> {
         .flatten())
 }
 
-fn launchd_xml_escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
-
 #[allow(clippy::too_many_arguments)]
 fn render_runner_launch_daemon(
     executable: &Path,
@@ -9008,7 +8490,7 @@ fn render_runner_launch_daemon(
     ];
     let arguments = values
         .iter()
-        .map(|value| format!("        <string>{}</string>", launchd_xml_escape(value)))
+        .map(|value| format!("        <string>{}</string>", sys_util::xml_escape(value)))
         .collect::<Vec<_>>()
         .join("\n");
 
@@ -9047,13 +8529,13 @@ fn render_runner_launch_daemon(
 </dict>
 </plist>
 "#,
-        launchd_xml_escape(&home.display().to_string()),
-        launchd_xml_escape(path),
+        sys_util::xml_escape(&home.display().to_string()),
+        sys_util::xml_escape(path),
         oore_runner::RUNNER_SERVICE_ACK_PATH_ENV,
-        launchd_xml_escape(&acknowledgement.display().to_string()),
-        launchd_xml_escape(&working_dir.display().to_string()),
-        launchd_xml_escape(&log_path.display().to_string()),
-        launchd_xml_escape(&log_path.display().to_string()),
+        sys_util::xml_escape(&acknowledgement.display().to_string()),
+        sys_util::xml_escape(&working_dir.display().to_string()),
+        sys_util::xml_escape(&log_path.display().to_string()),
+        sys_util::xml_escape(&log_path.display().to_string()),
     )
 }
 
@@ -9073,73 +8555,28 @@ fn current_user_name() -> anyhow::Result<String> {
     }
     let mut command = std::process::Command::new("/usr/bin/id");
     command.arg("-un");
-    let output = runner_command_output(command, "determining the current user name")?;
-    if !output.status.success() {
-        anyhow::bail!("failed to determine current user name");
-    }
+    let output = sys_util::command_output_timeout(
+        command,
+        "determining the current user name",
+        sys_util::COMMAND_TIMEOUT,
+    )?;
+    anyhow::ensure!(
+        output.status.success(),
+        "failed to determine current user name"
+    );
     let user = String::from_utf8(output.stdout)
         .context("current user name was not valid UTF-8")?
         .trim()
         .to_string();
-    if user.is_empty() || user == "root" {
-        anyhow::bail!("the managed runner must use a non-root account");
-    }
+    anyhow::ensure!(
+        !user.is_empty() && user != "root",
+        "the managed runner must use a non-root account"
+    );
     Ok(user)
 }
 
-fn runner_command_output(
-    mut command: std::process::Command,
-    action: &str,
-) -> anyhow::Result<std::process::Output> {
-    command
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let mut child = command
-        .spawn()
-        .with_context(|| format!("failed while {action}"))?;
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        if child
-            .try_wait()
-            .with_context(|| format!("failed while {action}"))?
-            .is_some()
-        {
-            return child
-                .wait_with_output()
-                .with_context(|| format!("failed while {action}"));
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            anyhow::bail!("timed out while {action}");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 fn sudo_tool_output(tool: &str, args: &[&OsStr]) -> anyhow::Result<std::process::Output> {
-    let mut command = std::process::Command::new("/usr/bin/sudo");
-    command.arg("-n").arg(tool).args(args);
-    runner_command_output(command, &format!("running privileged {tool}"))
-}
-
-fn sudo_tool_checked(tool: &str, args: &[&OsStr], action: &str) -> anyhow::Result<()> {
-    let output = sudo_tool_output(tool, args)?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let detail = if stderr.trim().is_empty() {
-        stdout.trim()
-    } else {
-        stderr.trim()
-    };
-    anyhow::bail!("{action} failed: {detail}")
-}
-
-fn remove_staged_system_runner_plist(path: &Path) {
-    let _ = sudo_tool_output("/bin/rm", &[OsStr::new("-f"), path.as_os_str()]);
+    sys_util::sudo_output(tool, args)
 }
 
 fn system_runner_plist() -> PathBuf {
@@ -9163,26 +8600,18 @@ fn write_system_runner_plist(contents: &str) -> anyhow::Result<PathBuf> {
             .set_permissions(fs::Permissions::from_mode(0o600))?;
         source.write_all(contents.as_bytes())?;
         source.as_file_mut().sync_all()?;
-        sudo_tool_checked(
-            "/usr/bin/install",
-            &[
-                OsStr::new("-o"),
-                OsStr::new("root"),
-                OsStr::new("-g"),
-                OsStr::new("wheel"),
-                OsStr::new("-m"),
-                OsStr::new("0644"),
-                source.path().as_os_str(),
-                staged.as_os_str(),
-            ],
+        sys_util::sudo_install_file(
+            source.path(),
+            &staged,
+            "0644",
             "staging the system runner plist",
         )?;
-        sudo_tool_checked(
+        sys_util::sudo_checked(
             "/usr/bin/plutil",
             &[OsStr::new("-lint"), staged.as_os_str()],
             "validating the system runner plist",
         )?;
-        sudo_tool_checked(
+        sys_util::sudo_checked(
             "/bin/mv",
             &[OsStr::new("-f"), staged.as_os_str(), target.as_os_str()],
             "installing the system runner plist",
@@ -9190,7 +8619,7 @@ fn write_system_runner_plist(contents: &str) -> anyhow::Result<PathBuf> {
     })();
 
     if result.is_err() {
-        remove_staged_system_runner_plist(&staged);
+        let _ = sudo_tool_output("/bin/rm", &[OsStr::new("-f"), staged.as_os_str()]);
     }
     result?;
     Ok(target)
@@ -9199,8 +8628,12 @@ fn write_system_runner_plist(contents: &str) -> anyhow::Result<PathBuf> {
 fn user_launchd_service_loaded(service: &str) -> bool {
     let mut command = std::process::Command::new("/bin/launchctl");
     command.args(["print", service]);
-    runner_command_output(command, "inspecting the legacy runner service")
-        .is_ok_and(|output| output.status.success())
+    sys_util::command_output_timeout(
+        command,
+        "inspecting the legacy runner service",
+        sys_util::COMMAND_TIMEOUT,
+    )
+    .is_ok_and(|output| output.status.success())
 }
 
 fn stop_user_launchd_service(service: &str) -> anyhow::Result<()> {
@@ -9209,13 +8642,16 @@ fn stop_user_launchd_service(service: &str) -> anyhow::Result<()> {
     }
     let mut command = std::process::Command::new("/bin/launchctl");
     command.args(["bootout", service]);
-    let output = runner_command_output(command, "stopping the legacy runner service")?;
-    if !output.status.success() && user_launchd_service_loaded(service) {
-        anyhow::bail!("failed to stop legacy runner service {service}");
-    }
-    if !wait_for_launchd_service_unloaded(LAUNCHD_RUNNER_UNLOAD_TIMEOUT, || {
-        Ok(user_launchd_service_loaded(service))
-    })? {
+    let output = sys_util::command_output_timeout(
+        command,
+        "stopping the legacy runner service",
+        sys_util::COMMAND_TIMEOUT,
+    )?;
+    if (!output.status.success() && user_launchd_service_loaded(service))
+        || !wait_for_launchd_service_unloaded(LAUNCHD_RUNNER_UNLOAD_TIMEOUT, || {
+            Ok(user_launchd_service_loaded(service))
+        })?
+    {
         anyhow::bail!("failed to stop legacy runner service {service}");
     }
     Ok(())
@@ -9231,16 +8667,7 @@ fn wait_for_launchd_service_unloaded(
     timeout: Duration,
     mut is_loaded: impl FnMut() -> anyhow::Result<bool>,
 ) -> anyhow::Result<bool> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if !is_loaded()? {
-            return Ok(true);
-        }
-        if Instant::now() >= deadline {
-            return Ok(false);
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    sys_util::wait_until(timeout, Duration::from_millis(100), || Ok(!is_loaded()?))
 }
 
 fn system_launchd_service_loaded(service: &str) -> anyhow::Result<bool> {
@@ -9255,9 +8682,10 @@ fn system_launchd_service_loaded(service: &str) -> anyhow::Result<bool> {
 fn system_launchd_service_output(service: &str) -> anyhow::Result<std::process::Output> {
     let mut command = std::process::Command::new("/bin/launchctl");
     command.args(["print", service]);
-    runner_command_output(
+    sys_util::command_output_timeout(
         command,
         &format!("inspecting system runner service {service}"),
+        sys_util::COMMAND_TIMEOUT,
     )
 }
 
@@ -9303,12 +8731,59 @@ fn stop_system_launchd_service(service: &str) -> anyhow::Result<()> {
         "/bin/launchctl",
         &[OsStr::new("bootout"), OsStr::new(service)],
     );
-    if !wait_for_launchd_service_unloaded(LAUNCHD_RUNNER_UNLOAD_TIMEOUT, || {
-        system_launchd_service_loaded(service)
-    })? {
-        anyhow::bail!("failed to stop system runner service {service}");
+    anyhow::ensure!(
+        wait_for_launchd_service_unloaded(LAUNCHD_RUNNER_UNLOAD_TIMEOUT, || {
+            system_launchd_service_loaded(service)
+        })?,
+        "failed to stop system runner service {service}"
+    );
+    Ok(())
+}
+
+fn bootstrap_system_plist_with_retry(plist: &Path, action: &str) -> anyhow::Result<()> {
+    let args = [
+        OsStr::new("bootstrap"),
+        OsStr::new("system"),
+        plist.as_os_str(),
+    ];
+    if sys_util::sudo_checked("/bin/launchctl", &args, action).is_err() {
+        std::thread::sleep(Duration::from_millis(250));
+        sys_util::sudo_checked("/bin/launchctl", &args, action)?;
     }
     Ok(())
+}
+
+fn poll_runner_authenticated(
+    spec: Option<&ManagedRunnerServiceSpec>,
+    started_at: i64,
+    previous_pid: Option<u32>,
+    auth_fail_prefix: &str,
+    not_running_msg: &str,
+    mut inspect: impl FnMut() -> anyhow::Result<std::process::Output>,
+) -> anyhow::Result<()> {
+    let mut consecutive_running = 0;
+    let mut readiness_error = None;
+    for _ in 0..RUNNER_AUTHENTICATED_START_POLLS {
+        let output = inspect()?;
+        let running = output.status.success()
+            && launchd_runner_handoff_completed(&output.stdout, previous_pid);
+        if launchd_job_is_stably_running(&mut consecutive_running, running) {
+            let Some(spec) = spec else {
+                return Ok(());
+            };
+            let pid =
+                launchd_job_pid(&output.stdout).context("managed runner has no process id")?;
+            match verify_managed_runner_service(spec, pid, Some(started_at)) {
+                Ok(()) => return Ok(()),
+                Err(error) => readiness_error = Some(error.to_string()),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    if let Some(error) = readiness_error {
+        anyhow::bail!("{auth_fail_prefix}: {error} (check ~/.oore/logs/oore-runner.log)");
+    }
+    anyhow::bail!("{not_running_msg}")
 }
 
 fn start_system_runner_service(
@@ -9325,22 +8800,8 @@ fn start_system_runner_service(
         clear_runner_service_acknowledgement(&spec.acknowledgement)?;
     }
     let started_at = now_epoch_secs();
-    let bootstrap = || {
-        sudo_tool_checked(
-            "/bin/launchctl",
-            &[
-                OsStr::new("bootstrap"),
-                OsStr::new("system"),
-                plist.as_os_str(),
-            ],
-            "starting the system runner service",
-        )
-    };
-    if bootstrap().is_err() {
-        std::thread::sleep(Duration::from_millis(250));
-        bootstrap()?;
-    }
-    sudo_tool_checked(
+    bootstrap_system_plist_with_retry(plist, "starting the system runner service")?;
+    sys_util::sudo_checked(
         "/bin/launchctl",
         &[
             OsStr::new("kickstart"),
@@ -9349,33 +8810,19 @@ fn start_system_runner_service(
         ],
         "starting the managed runner",
     )?;
-    let mut consecutive_running = 0;
-    let mut readiness_error = None;
-    for _ in 0..RUNNER_AUTHENTICATED_START_POLLS {
-        let output = sudo_tool_output(
-            "/bin/launchctl",
-            &[OsStr::new("print"), OsStr::new(service)],
-        )?;
-        let running = output.status.success() && launchd_job_is_running(&output.stdout);
-        if launchd_job_is_stably_running(&mut consecutive_running, running) {
-            let Some(spec) = &spec else {
-                return Ok(());
-            };
-            let pid =
-                launchd_job_pid(&output.stdout).context("managed runner has no process id")?;
-            match verify_managed_runner_service(spec, pid, Some(started_at)) {
-                Ok(()) => return Ok(()),
-                Err(error) => readiness_error = Some(error.to_string()),
-            }
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    if let Some(error) = readiness_error {
-        anyhow::bail!(
-            "managed runner started but did not authenticate with the backend: {error} (check ~/.oore/logs/oore-runner.log)"
-        );
-    }
-    anyhow::bail!("managed runner did not remain running after launchd started it")
+    poll_runner_authenticated(
+        spec.as_ref(),
+        started_at,
+        None,
+        "managed runner started but did not authenticate with the backend",
+        "managed runner did not remain running after launchd started it",
+        || {
+            sudo_tool_output(
+                "/bin/launchctl",
+                &[OsStr::new("print"), OsStr::new(service)],
+            )
+        },
+    )
 }
 
 fn ensure_system_runner_service_active(
@@ -9411,73 +8858,53 @@ fn ensure_system_runner_service_active(
     }
 
     if !output.status.success() {
-        let bootstrap = || {
-            sudo_tool_checked(
-                "/bin/launchctl",
-                &[
-                    OsStr::new("bootstrap"),
-                    OsStr::new("system"),
-                    plist.as_os_str(),
-                ],
-                "loading the system runner service",
-            )
-        };
-        if bootstrap().is_err() {
-            std::thread::sleep(Duration::from_millis(250));
-            bootstrap()?;
-        }
+        bootstrap_system_plist_with_retry(plist, "loading the system runner service")?;
     }
-
     if !output.status.success() || !launchd_job_is_running(&output.stdout) {
-        sudo_tool_checked(
+        sys_util::sudo_checked(
             "/bin/launchctl",
             &[OsStr::new("kickstart"), OsStr::new(service)],
             "starting the managed runner",
         )?;
     }
-    let mut consecutive_running = 0;
-    let mut readiness_error = None;
-    for _ in 0..RUNNER_AUTHENTICATED_START_POLLS {
-        output = system_launchd_service_output(service)?;
-        let running = output.status.success()
-            && launchd_runner_handoff_completed(&output.stdout, previous_pid);
-        if launchd_job_is_stably_running(&mut consecutive_running, running) {
-            let Some(spec) = &spec else {
-                return Ok(());
-            };
-            let pid =
-                launchd_job_pid(&output.stdout).context("managed runner has no process id")?;
-            match verify_managed_runner_service(spec, pid, Some(started_at)) {
-                Ok(()) => return Ok(()),
-                Err(error) => readiness_error = Some(error.to_string()),
-            }
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    if let Some(error) = readiness_error {
-        anyhow::bail!(
-            "managed runner became active but did not authenticate with the backend: {error} (check ~/.oore/logs/oore-runner.log)"
-        );
-    }
-    anyhow::bail!("managed runner did not become active after launchd started it")
+    poll_runner_authenticated(
+        spec.as_ref(),
+        started_at,
+        previous_pid,
+        "managed runner became active but did not authenticate with the backend",
+        "managed runner did not become active after launchd started it",
+        || system_launchd_service_output(service),
+    )
 }
 
 fn restore_legacy_runner_service(plist: &Path, domain: &str, service: &str) -> anyhow::Result<()> {
-    if !plist.is_file() {
-        anyhow::bail!("legacy runner plist is missing: {}", plist.display());
-    }
+    anyhow::ensure!(
+        plist.is_file(),
+        "legacy runner plist is missing: {}",
+        plist.display()
+    );
     let mut bootstrap = std::process::Command::new("/bin/launchctl");
     bootstrap.args(["bootstrap", domain, &plist.display().to_string()]);
-    let output = runner_command_output(bootstrap, "restoring the legacy runner service")?;
-    if !output.status.success() {
-        anyhow::bail!("failed to restore the legacy runner service");
-    }
+    let output = sys_util::command_output_timeout(
+        bootstrap,
+        "restoring the legacy runner service",
+        sys_util::COMMAND_TIMEOUT,
+    )?;
+    anyhow::ensure!(
+        output.status.success(),
+        "failed to restore the legacy runner service"
+    );
     let mut kickstart = std::process::Command::new("/bin/launchctl");
     kickstart.args(["kickstart", "-k", service]);
-    let output = runner_command_output(kickstart, "restarting the legacy runner service")?;
-    if !output.status.success() || !user_launchd_service_loaded(service) {
-        anyhow::bail!("failed to verify the restored legacy runner service");
-    }
+    let output = sys_util::command_output_timeout(
+        kickstart,
+        "restarting the legacy runner service",
+        sys_util::COMMAND_TIMEOUT,
+    )?;
+    anyhow::ensure!(
+        output.status.success() && user_launchd_service_loaded(service),
+        "failed to verify the restored legacy runner service"
+    );
     Ok(())
 }
 
@@ -9485,13 +8912,7 @@ fn restore_runner_config_file(path: &Path, previous: Option<&RunnerConfig>) -> a
     if let Some(previous) = previous {
         return write_runner_config(path, previous);
     }
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => {
-            Err(error).with_context(|| format!("failed to remove runner config {}", path.display()))
-        }
-    }
+    sys_util::remove_file_if_present(path, "runner config")
 }
 
 async fn rollback_runner_configuration(
@@ -9506,8 +8927,7 @@ async fn rollback_runner_configuration(
     };
     match (config_result, enrollment_result) {
         (Ok(()), Ok(())) => Ok(()),
-        (Err(error), Ok(())) => Err(error),
-        (Ok(()), Err(error)) => Err(error),
+        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
         (Err(error), Err(enrollment_error)) => Err(error.context(format!(
             "restoring the managed runner enrollment also failed: {enrollment_error:#}"
         ))),
@@ -9532,11 +8952,7 @@ async fn rollback_runner_service_install(
     let restore_system = if let Some((contents, _)) = previous_system {
         write_system_runner_plist(contents).map(|_| ())
     } else {
-        sudo_tool_checked(
-            "/bin/rm",
-            &[OsStr::new("-f"), plist.as_os_str()],
-            "removing the failed system runner plist",
-        )
+        sys_util::sudo_rm_f(&plist, "removing the failed system runner plist")
     };
     if let Err(error) = restore_system {
         failures.push(format!(
@@ -10059,49 +9475,40 @@ async fn handle_runner_install_service_inner(
     Ok(())
 }
 
+fn runner_plist_ack_path(plist: &Path) -> anyhow::Result<Option<PathBuf>> {
+    Ok(plist
+        .is_file()
+        .then(|| managed_runner_service_spec(plist))
+        .transpose()?
+        .flatten()
+        .map(|spec| spec.acknowledgement))
+}
+
 fn handle_runner_uninstall_service() -> anyhow::Result<()> {
     if !cfg!(target_os = "macos") {
         anyhow::bail!("managed runner service removal is supported on macOS only");
     }
     let _ = current_user_name()?;
     let system_plist = system_runner_plist();
-    let system_acknowledgement = system_plist
-        .is_file()
-        .then(|| managed_runner_service_spec(&system_plist))
-        .transpose()?
-        .flatten()
-        .map(|spec| spec.acknowledgement);
+    let system_acknowledgement = runner_plist_ack_path(&system_plist)?;
     let system_service = format!("system/{RUNNER_SERVICE_LABEL}");
-    let system_service_present =
-        system_plist.exists() || user_launchd_service_loaded(&system_service);
-    if system_service_present {
+    if system_plist.exists() || user_launchd_service_loaded(&system_service) {
         let _sudo_keepalive = authorize_system_service_restart()?;
         stop_system_launchd_service(&system_service)?;
         if let Some(path) = &system_acknowledgement {
             clear_runner_service_acknowledgement(path)?;
         }
-        sudo_tool_checked(
-            "/bin/rm",
-            &[OsStr::new("-f"), system_plist.as_os_str()],
-            "removing the system runner plist",
-        )?;
+        sys_util::sudo_rm_f(&system_plist, "removing the system runner plist")?;
     }
 
     let plist = launch_agent_plist(RUNNER_SERVICE_LABEL)?;
-    let legacy_acknowledgement = plist
-        .is_file()
-        .then(|| managed_runner_service_spec(&plist))
-        .transpose()?
-        .flatten()
-        .map(|spec| spec.acknowledgement);
+    let legacy_acknowledgement = runner_plist_ack_path(&plist)?;
     let (_, service) = current_user_launchd_domain()?;
     stop_user_launchd_service(&service)?;
     if let Some(path) = &legacy_acknowledgement {
         clear_runner_service_acknowledgement(path)?;
     }
-    if plist.exists() {
-        fs::remove_file(&plist)?;
-    }
+    sys_util::remove_file_if_present(&plist, "legacy runner plist")?;
     println!("Removed runner service: {RUNNER_SERVICE_LABEL}");
     println!("Runner registration and logs were left untouched.");
     Ok(())
@@ -10132,36 +9539,26 @@ fn managed_service_plist(label: &str) -> anyhow::Result<(PathBuf, bool)> {
     Ok((launch_agent_plist(label)?, false))
 }
 
-fn url_from_socket_address(address: SocketAddr) -> String {
-    let ip = match address.ip() {
-        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
-        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
-        ip => ip,
-    };
-    format!("http://{}", SocketAddr::new(ip, address.port()))
-}
-
 fn url_from_listen_address(listen: &str) -> anyhow::Result<String> {
     let listen = listen.trim();
-    if listen.is_empty() {
-        anyhow::bail!("service listen address is empty");
-    }
+    anyhow::ensure!(!listen.is_empty(), "service listen address is empty");
     if let Ok(address) = listen.parse::<SocketAddr>() {
-        return Ok(url_from_socket_address(address));
+        return Ok(sys_util::url_from_socket_address(address));
     }
-
     let url = url::Url::parse(listen)
         .or_else(|_| url::Url::parse(&format!("http://{listen}")))
         .with_context(|| format!("invalid service listen address: {listen}"))?;
-    if !matches!(url.scheme(), "http" | "https") {
-        anyhow::bail!("unsupported service URL scheme: {}", url.scheme());
-    }
+    anyhow::ensure!(
+        matches!(url.scheme(), "http" | "https"),
+        "unsupported service URL scheme: {}",
+        url.scheme()
+    );
     let host = url
         .host_str()
         .context("service listen URL is missing a host")?;
     let port = url.port().unwrap_or(80);
     if let Ok(ip) = host.parse::<IpAddr>() {
-        return Ok(url_from_socket_address(SocketAddr::new(ip, port)));
+        return Ok(sys_util::url_from_socket_address(SocketAddr::new(ip, port)));
     }
     Ok(format!("http://{host}:{port}"))
 }
@@ -10193,21 +9590,22 @@ fn plutil_output(plist: &Path, args: &[&str]) -> anyhow::Result<std::process::Ou
 
 fn plist_program_arguments(plist: &Path) -> anyhow::Result<Vec<String>> {
     let output = plutil_output(plist, &["-extract", "ProgramArguments", "json", "-o", "-"])?;
-    if !output.status.success() {
-        anyhow::bail!("failed to read ProgramArguments from {}", plist.display());
-    }
+    anyhow::ensure!(
+        output.status.success(),
+        "failed to read ProgramArguments from {}",
+        plist.display()
+    );
     serde_json::from_slice(&output.stdout)
         .with_context(|| format!("invalid ProgramArguments in {}", plist.display()))
 }
 
 fn plist_json(plist: &Path) -> anyhow::Result<serde_json::Value> {
     let output = plutil_output(plist, &["-convert", "json", "-o", "-"])?;
-    if !output.status.success() {
-        anyhow::bail!(
-            "failed to convert launchd plist {} to JSON",
-            plist.display()
-        );
-    }
+    anyhow::ensure!(
+        output.status.success(),
+        "failed to convert launchd plist {} to JSON",
+        plist.display()
+    );
     serde_json::from_slice(&output.stdout)
         .with_context(|| format!("invalid launchd plist {}", plist.display()))
 }
@@ -10240,18 +9638,7 @@ fn daemon_data_paths_from_plist(
     document: &serde_json::Value,
     fallback_data_dir: &Path,
 ) -> anyhow::Result<(PathBuf, PathBuf)> {
-    let program_arguments = document
-        .get("ProgramArguments")
-        .and_then(serde_json::Value::as_array)
-        .context("managed daemon plist has no ProgramArguments")?
-        .iter()
-        .map(|value| {
-            value
-                .as_str()
-                .map(str::to_string)
-                .context("managed daemon ProgramArguments must be strings")
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?;
+    let program_arguments = sys_util::plist_arguments(document, "managed daemon plist")?;
     let environment = document
         .get("EnvironmentVariables")
         .and_then(serde_json::Value::as_object);
@@ -10299,31 +9686,39 @@ fn daemon_data_paths_from_plist(
 }
 
 fn listen_address_from_program_arguments(program_args: &[String]) -> anyhow::Result<String> {
-    for (index, arg) in program_args.iter().enumerate() {
-        if arg == "--listen" {
-            return program_args
-                .get(index + 1)
-                .filter(|value| !value.trim().is_empty())
-                .cloned()
-                .context("--listen has no value");
-        }
-        if let Some(value) = arg.strip_prefix("--listen=")
-            && !value.trim().is_empty()
-        {
-            return Ok(value.to_string());
-        }
-    }
-    anyhow::bail!("service ProgramArguments do not include --listen")
+    sys_util::option_value(program_args, "--listen")
+        .map(str::to_string)
+        .context("service ProgramArguments do not include --listen")
 }
 
 fn managed_service_listen_address(label: &str) -> anyhow::Result<String> {
     let (plist, _) = managed_service_plist(label)?;
-    if !plist.is_file() {
-        anyhow::bail!("managed service plist is missing: {}", plist.display());
-    }
-    let program_args = plist_program_arguments(&plist)?;
-    listen_address_from_program_arguments(&program_args)
+    anyhow::ensure!(
+        plist.is_file(),
+        "managed service plist is missing: {}",
+        plist.display()
+    );
+    listen_address_from_program_arguments(&plist_program_arguments(&plist)?)
         .with_context(|| format!("failed to find listen address in {}", plist.display()))
+}
+
+fn launchd_service_target(label: &str, system: bool) -> (String, String) {
+    if system {
+        (format!("system/{label}"), "system".to_string())
+    } else {
+        let uid = current_effective_uid();
+        (format!("gui/{uid}/{label}"), format!("gui/{uid}"))
+    }
+}
+
+fn launchctl_command(system: bool) -> std::process::Command {
+    if system {
+        let mut command = std::process::Command::new("/usr/bin/sudo");
+        command.args(["-n", "/bin/launchctl"]);
+        command
+    } else {
+        std::process::Command::new("/bin/launchctl")
+    }
 }
 
 fn launchd_service_loaded(label: &str) -> bool {
@@ -10333,117 +9728,83 @@ fn launchd_service_loaded(label: &str) -> bool {
     let Ok((_, system)) = managed_service_plist(label) else {
         return false;
     };
-    let service = if system {
-        format!("system/{label}")
-    } else {
-        let uid = current_effective_uid();
-        format!("gui/{uid}/{label}")
-    };
+    let (service, _) = launchd_service_target(label, system);
     std::process::Command::new("/bin/launchctl")
         .args(["print", &service])
         .output()
-        .map(|output| output.status.success())
-        .unwrap_or(false)
+        .is_ok_and(|output| output.status.success())
 }
 
-fn restart_launchd_service(label: &str) -> anyhow::Result<()> {
-    if !cfg!(target_os = "macos") {
-        anyhow::bail!("managed service restart is supported on macOS only");
-    }
-    let (plist, system) = managed_service_plist(label)?;
-    if !plist.is_file() {
-        anyhow::bail!("managed service plist is missing: {}", plist.display());
-    }
-    let (service, domain) = if system {
-        (format!("system/{label}"), "system".to_string())
-    } else {
-        let uid = current_effective_uid();
-        (format!("gui/{uid}/{label}"), format!("gui/{uid}"))
-    };
-    let command = if system {
-        "/usr/bin/sudo"
-    } else {
-        "/bin/launchctl"
-    };
-    let prefix: &[&str] = if system {
-        &["-n", "/bin/launchctl"]
-    } else {
-        &[]
-    };
-    if launchd_service_loaded(label) {
-        let mut bootout = std::process::Command::new(command);
-        bootout.args(prefix).args(["bootout", &service]);
-        let status =
-            run_command_with_timeout(&mut bootout, "launchd bootout", Duration::from_secs(15))?;
-        if !status.success() && launchd_service_loaded(label) {
-            anyhow::bail!("failed to stop managed service {label} before restart");
-        }
-        // Bootstrapping while the old job is still tearing down fails with
-        // "Input/output error" or "already in progress".
-        if !wait_for_launchd_service_unloaded(LAUNCHD_SERVICE_UNLOAD_TIMEOUT, || {
-            Ok(launchd_service_loaded(label))
-        })? {
-            anyhow::bail!(
-                "managed service {label} did not unload within {} seconds of being stopped for restart",
-                LAUNCHD_SERVICE_UNLOAD_TIMEOUT.as_secs()
-            );
-        }
-    }
-
-    let mut bootstrap = std::process::Command::new(command);
-    bootstrap
-        .args(prefix)
-        .args(["bootstrap", &domain, &plist.display().to_string()]);
+fn bootout_and_wait_launchd_service(
+    label: &str,
+    system: bool,
+    service: &str,
+    suffix: &str,
+) -> anyhow::Result<()> {
+    let mut bootout = launchctl_command(system);
+    bootout.args(["bootout", service]);
     let status =
-        run_command_with_timeout(&mut bootstrap, "launchd bootstrap", Duration::from_secs(15))?;
-    if !status.success() {
-        anyhow::bail!("failed to bootstrap managed service {label}");
-    }
-    let mut kickstart = std::process::Command::new(command);
-    kickstart.args(prefix).args(["kickstart", "-k", &service]);
-    let _ = run_command_with_timeout(&mut kickstart, "launchd kickstart", Duration::from_secs(15))?;
-    Ok(())
-}
-
-fn stop_launchd_service(label: &str) -> anyhow::Result<()> {
-    if !cfg!(target_os = "macos") {
-        anyhow::bail!("managed service stop is supported on macOS only");
-    }
-    let (_, system) = managed_service_plist(label)?;
-    let service = if system {
-        format!("system/{label}")
-    } else {
-        let uid = std::process::Command::new("/usr/bin/id")
-            .arg("-u")
-            .output()
-            .context("failed to determine current user id")?;
-        let uid = String::from_utf8_lossy(&uid.stdout).trim().to_string();
-        format!("gui/{uid}/{label}")
-    };
-    let mut command = if system {
-        let mut command = std::process::Command::new("/usr/bin/sudo");
-        command.args(["-n", "/bin/launchctl"]);
-        command
-    } else {
-        std::process::Command::new("/bin/launchctl")
-    };
-    let status = run_command_with_timeout(
-        command.args(["bootout", &service]),
-        "launchd bootout",
-        Duration::from_secs(15),
-    )?;
+        sys_util::command_status_timeout(&mut bootout, "launchd bootout", Duration::from_secs(15))?;
     if !status.success() && launchd_service_loaded(label) {
-        anyhow::bail!("failed to stop managed service {label}");
+        anyhow::bail!("failed to stop managed service {label}{suffix}");
     }
+    // Bootstrapping while the old job is still tearing down fails with
+    // "Input/output error" or "already in progress".
     if !wait_for_launchd_service_unloaded(LAUNCHD_SERVICE_UNLOAD_TIMEOUT, || {
         Ok(launchd_service_loaded(label))
     })? {
         anyhow::bail!(
-            "managed service {label} did not unload within {} seconds of being stopped",
+            "managed service {label} did not unload within {} seconds of being stopped{suffix}",
             LAUNCHD_SERVICE_UNLOAD_TIMEOUT.as_secs()
         );
     }
     Ok(())
+}
+
+fn restart_launchd_service(label: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        cfg!(target_os = "macos"),
+        "managed service restart is supported on macOS only"
+    );
+    let (plist, system) = managed_service_plist(label)?;
+    anyhow::ensure!(
+        plist.is_file(),
+        "managed service plist is missing: {}",
+        plist.display()
+    );
+    let (service, domain) = launchd_service_target(label, system);
+    if launchd_service_loaded(label) {
+        bootout_and_wait_launchd_service(label, system, &service, " before restart")?;
+    }
+    let mut bootstrap = launchctl_command(system);
+    bootstrap.args(["bootstrap", &domain, &plist.display().to_string()]);
+    let status = sys_util::command_status_timeout(
+        &mut bootstrap,
+        "launchd bootstrap",
+        Duration::from_secs(15),
+    )?;
+    anyhow::ensure!(
+        status.success(),
+        "failed to bootstrap managed service {label}"
+    );
+    let mut kickstart = launchctl_command(system);
+    kickstart.args(["kickstart", "-k", &service]);
+    let _ = sys_util::command_status_timeout(
+        &mut kickstart,
+        "launchd kickstart",
+        Duration::from_secs(15),
+    )?;
+    Ok(())
+}
+
+fn stop_launchd_service(label: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        cfg!(target_os = "macos"),
+        "managed service stop is supported on macOS only"
+    );
+    let (_, system) = managed_service_plist(label)?;
+    let (service, _) = launchd_service_target(label, system);
+    bootout_and_wait_launchd_service(label, system, &service, "")
 }
 
 fn run_command_with_timeout(
@@ -10451,27 +9812,7 @@ fn run_command_with_timeout(
     description: &str,
     timeout: Duration,
 ) -> anyhow::Result<std::process::ExitStatus> {
-    let mut child = command
-        .spawn()
-        .with_context(|| format!("failed to start {description}"))?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Some(status) = child
-            .try_wait()
-            .with_context(|| format!("failed to wait for {description}"))?
-        {
-            return Ok(status);
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            anyhow::bail!(
-                "{description} timed out after {} seconds",
-                timeout.as_secs()
-            );
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    sys_util::command_status_timeout(command, description, timeout)
 }
 
 /// How long the interactive sudo password prompt may wait for an answer. It
@@ -10592,6 +9933,36 @@ async fn wait_for_endpoint(client: &reqwest::Client, url: &str, name: &str) -> a
     anyhow::bail!("{name} failed its readiness check: {url}")
 }
 
+async fn daemon_package_version_at(
+    client: &reqwest::Client,
+    health_url: &str,
+) -> anyhow::Result<String> {
+    let payload: serde_json::Value = client
+        .get(health_url)
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+        .context("failed to read the running daemon version")?
+        .error_for_status()
+        .context("running daemon health check failed")?
+        .json()
+        .await
+        .context("running daemon health response was invalid")?;
+    payload
+        .get("package_version")
+        .and_then(serde_json::Value::as_str)
+        .filter(|version| !version.is_empty())
+        .map(str::to_string)
+        .context("running daemon health response omitted package_version")
+}
+
+async fn daemon_package_version(
+    client: &reqwest::Client,
+    daemon_url: &str,
+) -> anyhow::Result<String> {
+    daemon_package_version_at(client, &endpoint_url(daemon_url, "/healthz")).await
+}
+
 async fn wait_for_daemon_release(
     client: &reqwest::Client,
     ready_url: &str,
@@ -10604,34 +9975,13 @@ async fn wait_for_daemon_release(
     health_url.set_query(None);
     health_url.set_fragment(None);
     for _ in 0..30 {
-        let ready = endpoint_is_healthy(client, ready_url).await;
-        let version_matches = if ready {
-            match client
-                .get(health_url.clone())
-                .timeout(Duration::from_secs(3))
-                .send()
+        if endpoint_is_healthy(client, ready_url).await
+            && daemon_package_version_at(client, health_url.as_str())
                 .await
-            {
-                Ok(response) if response.status().is_success() => {
-                    response
-                        .json::<serde_json::Value>()
-                        .await
-                        .ok()
-                        .and_then(|value| {
-                            value
-                                .get("package_version")
-                                .and_then(serde_json::Value::as_str)
-                                .map(str::to_string)
-                        })
-                        .as_deref()
-                        == Some(expected_package_version)
-                }
-                _ => false,
-            }
-        } else {
-            false
-        };
-        if version_matches {
+                .ok()
+                .as_deref()
+                == Some(expected_package_version)
+        {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -10641,47 +9991,25 @@ async fn wait_for_daemon_release(
     )
 }
 
-async fn daemon_package_version(
-    client: &reqwest::Client,
-    daemon_url: &str,
-) -> anyhow::Result<String> {
-    let response = client
-        .get(endpoint_url(daemon_url, "/healthz"))
-        .timeout(Duration::from_secs(3))
-        .send()
-        .await
-        .context("failed to read the running daemon version")?
-        .error_for_status()
-        .context("running daemon health check failed")?;
-    let payload: serde_json::Value = response
-        .json()
-        .await
-        .context("running daemon health response was invalid")?;
-    payload
-        .get("package_version")
-        .and_then(serde_json::Value::as_str)
-        .filter(|version| !version.is_empty())
-        .map(str::to_string)
-        .context("running daemon health response omitted package_version")
-}
+const RELEASE_SNAPSHOT_FILES: [&str; 14] = [
+    "bin/oore",
+    "bin/oored",
+    "bin/oore-web",
+    "VERSION",
+    "WEB_VERSION",
+    "CHANNEL",
+    "WEB_CHANNEL",
+    "GITHUB_REPO",
+    "WEB_GITHUB_REPO",
+    "BOOTSTRAP_ARCHIVE",
+    "BOOTSTRAP_SHA256",
+    "BOOTSTRAP_MANIFEST_SHA256",
+    "install-manifest.json",
+    "LICENSE",
+];
 
 fn copy_release_snapshot(install_root: &Path, snapshot: &Path) -> anyhow::Result<()> {
-    for relative in [
-        "bin/oore",
-        "bin/oored",
-        "bin/oore-web",
-        "VERSION",
-        "WEB_VERSION",
-        "CHANNEL",
-        "WEB_CHANNEL",
-        "GITHUB_REPO",
-        "WEB_GITHUB_REPO",
-        "BOOTSTRAP_ARCHIVE",
-        "BOOTSTRAP_SHA256",
-        "BOOTSTRAP_MANIFEST_SHA256",
-        "install-manifest.json",
-        "LICENSE",
-    ] {
+    for relative in RELEASE_SNAPSHOT_FILES {
         let source = install_root.join(relative);
         if source.is_file() {
             let destination = snapshot.join(relative);
@@ -10725,42 +10053,16 @@ fn atomic_replace_file(source: &Path, destination: &Path, executable: bool) -> a
     Ok(())
 }
 
-fn runner_release_marker_path(install_root: &Path) -> PathBuf {
-    install_root.join(oore_runner::RUNNER_RELEASE_MARKER_FILE)
-}
-
-fn write_runner_release_marker(install_root: &Path, contents: &[u8]) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    fs::create_dir_all(install_root)?;
-    let path = runner_release_marker_path(install_root);
-    let mut staged = tempfile::Builder::new()
-        .prefix(".runner-release-")
-        .tempfile_in(install_root)
-        .context("failed to stage the runner release marker")?;
-    staged
-        .as_file()
-        .set_permissions(fs::Permissions::from_mode(0o644))?;
-    staged.as_file_mut().write_all(contents)?;
-    staged.as_file_mut().sync_all()?;
-    staged
-        .persist(&path)
-        .map_err(|error| error.error)
-        .with_context(|| format!("failed to publish runner release marker {}", path.display()))?;
-    Ok(())
-}
-
 fn publish_runner_release_marker(install_root: &Path) -> anyhow::Result<()> {
     let marker = oore_runner::runner_release_marker(&install_root.join("bin/oore"))?;
-    write_runner_release_marker(install_root, format!("{marker}\n").as_bytes())
-}
-
-fn ensure_runner_release_marker(install_root: &Path) -> anyhow::Result<()> {
-    publish_runner_release_marker(install_root)
-}
-
-fn restore_runner_release_marker(install_root: &Path) -> anyhow::Result<()> {
-    publish_runner_release_marker(install_root)
+    let path = install_root.join(oore_runner::RUNNER_RELEASE_MARKER_FILE);
+    sys_util::write_atomic_file(
+        &path,
+        format!("{marker}\n").as_bytes(),
+        0o644,
+        ".runner-release-",
+        "runner release marker",
+    )
 }
 
 fn atomic_replace_directory(source: &Path, destination: &Path) -> anyhow::Result<()> {
@@ -10819,22 +10121,7 @@ fn atomic_replace_directory(source: &Path, destination: &Path) -> anyhow::Result
 }
 
 fn restore_release_snapshot(install_root: &Path, snapshot: &Path) -> anyhow::Result<()> {
-    for relative in [
-        "bin/oore",
-        "bin/oored",
-        "bin/oore-web",
-        "VERSION",
-        "WEB_VERSION",
-        "CHANNEL",
-        "WEB_CHANNEL",
-        "GITHUB_REPO",
-        "WEB_GITHUB_REPO",
-        "BOOTSTRAP_ARCHIVE",
-        "BOOTSTRAP_SHA256",
-        "BOOTSTRAP_MANIFEST_SHA256",
-        "install-manifest.json",
-        "LICENSE",
-    ] {
+    for relative in RELEASE_SNAPSHOT_FILES {
         let source = snapshot.join(relative);
         let destination = install_root.join(relative);
         if source.is_file() {
@@ -10865,17 +10152,15 @@ fn install_staged_release(
         ("bin/oored", true),
         ("bin/oore-web", true),
         ("VERSION", false),
+        ("LICENSE", false),
     ] {
         let selected = match relative {
             "bin/oored" => payload.is_none_or(|payload| payload.control_plane),
             "bin/oore-web" => payload.is_none_or(|payload| payload.web),
             _ => true,
         };
-        if !selected {
-            continue;
-        }
         let source = stage.join(relative);
-        if source.is_file() {
+        if selected && source.is_file() {
             atomic_replace_file(&source, &install_root.join(relative), executable)?;
         }
     }
@@ -10888,10 +10173,6 @@ fn install_staged_release(
         atomic_replace_directory(&web, &install_root.join("web-dist"))?;
         fs::write(install_root.join("WEB_CHANNEL"), channel.as_str())?;
         fs::write(install_root.join("WEB_GITHUB_REPO"), repo)?;
-    }
-    let license = stage.join("LICENSE");
-    if license.is_file() {
-        atomic_replace_file(&license, &install_root.join("LICENSE"), false)?;
     }
     fs::write(install_root.join("CHANNEL"), channel.as_str())?;
     fs::write(install_root.join("GITHUB_REPO"), repo)?;
@@ -10963,18 +10244,10 @@ struct ManagedDaemonServiceMigration {
 
 impl ManagedDaemonServiceMigration {
     fn apply(&self) -> anyhow::Result<()> {
-        sudo_tool_checked(
-            "/usr/bin/install",
-            &[
-                OsStr::new("-o"),
-                OsStr::new("root"),
-                OsStr::new("-g"),
-                OsStr::new("wheel"),
-                OsStr::new("-m"),
-                OsStr::new("0600"),
-                self.transformed_plist.as_os_str(),
-                self.target_plist.as_os_str(),
-            ],
+        sys_util::sudo_install_file(
+            &self.transformed_plist,
+            &self.target_plist,
+            "0600",
             "installing the migrated oored service",
         )?;
         if !self.source_was_system && self.source_was_loaded {
@@ -10982,35 +10255,26 @@ impl ManagedDaemonServiceMigration {
                 .args(["bootout", &self.source_service])
                 .status()
                 .context("failed to stop the legacy oored login service")?;
-            if !status.success() {
-                anyhow::bail!("failed to stop the legacy oored login service");
-            }
+            anyhow::ensure!(
+                status.success(),
+                "failed to stop the legacy oored login service"
+            );
         }
         Ok(())
     }
 
     fn rollback(&self) -> anyhow::Result<()> {
-        let system_service = format!("system/{DAEMON_SERVICE_LABEL}");
-        stop_system_launchd_service(&system_service)?;
+        stop_system_launchd_service(&format!("system/{DAEMON_SERVICE_LABEL}"))?;
         if self.source_was_system {
-            sudo_tool_checked(
-                "/usr/bin/install",
-                &[
-                    OsStr::new("-o"),
-                    OsStr::new("root"),
-                    OsStr::new("-g"),
-                    OsStr::new("wheel"),
-                    OsStr::new("-m"),
-                    OsStr::new("0600"),
-                    self.source_snapshot.as_os_str(),
-                    self.target_plist.as_os_str(),
-                ],
+            sys_util::sudo_install_file(
+                &self.source_snapshot,
+                &self.target_plist,
+                "0600",
                 "restoring the previous oored service",
             )?;
         } else {
-            sudo_tool_checked(
-                "/bin/rm",
-                &[OsStr::new("-f"), self.target_plist.as_os_str()],
+            sys_util::sudo_rm_f(
+                &self.target_plist,
                 "removing the migrated oored system service",
             )?;
             if let Some(parent) = self.source_plist.parent() {
@@ -11056,6 +10320,27 @@ trait ManagedRunnerServiceRollback {
     fn start(&self) -> anyhow::Result<()>;
 }
 
+fn restore_optional_file(
+    path: &Path,
+    contents: Option<&[u8]>,
+    private: bool,
+) -> anyhow::Result<()> {
+    match contents {
+        Some(contents) => {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(path, contents)?;
+            if private {
+                set_private_permissions(path)?;
+            }
+        }
+        None if path.is_file() => fs::remove_file(path)?,
+        None => {}
+    }
+    Ok(())
+}
+
 impl ManagedRunnerServiceSnapshot {
     fn capture() -> anyhow::Result<Self> {
         let system_plist = system_runner_plist();
@@ -11063,25 +10348,23 @@ impl ManagedRunnerServiceSnapshot {
         let (legacy_domain, legacy_service) = current_user_launchd_domain()?;
         let system_service = format!("system/{RUNNER_SERVICE_LABEL}");
         let mut config_paths: Vec<PathBuf> = Vec::new();
+        let mut push_unique = |path: PathBuf| {
+            if !config_paths
+                .iter()
+                .any(|existing| paths_refer_to_same_file(existing, &path))
+            {
+                config_paths.push(path);
+            }
+        };
         for plist in [&system_plist, &legacy_plist] {
-            if plist.is_file() {
-                let arguments = plist_program_arguments(plist)?;
-                if let Some(path) = runner_config_from_program_arguments(&arguments)
-                    && !config_paths
-                        .iter()
-                        .any(|existing| paths_refer_to_same_file(existing, &path))
-                {
-                    config_paths.push(path);
-                }
+            if plist.is_file()
+                && let Some(path) =
+                    runner_config_from_program_arguments(&plist_program_arguments(plist)?)
+            {
+                push_unique(path);
             }
         }
-        let managed_config = managed_local_runner_config_path()?;
-        if !config_paths
-            .iter()
-            .any(|existing| paths_refer_to_same_file(existing, &managed_config))
-        {
-            config_paths.push(managed_config);
-        }
+        push_unique(managed_local_runner_config_path()?);
         let configs = config_paths
             .into_iter()
             .map(|path| {
@@ -11122,8 +10405,7 @@ impl ManagedRunnerServiceRollback for ManagedRunnerServiceSnapshot {
             .transpose()?
             .flatten()
             .map(|spec| spec.acknowledgement);
-        let system_service = format!("system/{RUNNER_SERVICE_LABEL}");
-        stop_system_launchd_service(&system_service)?;
+        stop_system_launchd_service(&format!("system/{RUNNER_SERVICE_LABEL}"))?;
         if let Some(path) = &active_acknowledgement {
             clear_runner_service_acknowledgement(path)?;
         }
@@ -11133,55 +10415,18 @@ impl ManagedRunnerServiceRollback for ManagedRunnerServiceSnapshot {
                 let temporary = tempfile::NamedTempFile::new()
                     .context("failed to stage the previous runner service")?;
                 fs::write(temporary.path(), contents)?;
-                sudo_tool_checked(
-                    "/usr/bin/install",
-                    &[
-                        OsStr::new("-o"),
-                        OsStr::new("root"),
-                        OsStr::new("-g"),
-                        OsStr::new("wheel"),
-                        OsStr::new("-m"),
-                        OsStr::new("0644"),
-                        temporary.path().as_os_str(),
-                        self.system_plist.as_os_str(),
-                    ],
+                sys_util::sudo_install_file(
+                    temporary.path(),
+                    &self.system_plist,
+                    "0644",
                     "restoring the previous runner service",
                 )?;
             }
-            None => sudo_tool_checked(
-                "/bin/rm",
-                &[OsStr::new("-f"), self.system_plist.as_os_str()],
-                "removing the new runner service",
-            )?,
+            None => sys_util::sudo_rm_f(&self.system_plist, "removing the new runner service")?,
         }
-        match self.legacy_contents.as_deref() {
-            Some(contents) => {
-                if let Some(parent) = self.legacy_plist.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                fs::write(&self.legacy_plist, contents)?;
-            }
-            None => {
-                if self.legacy_plist.is_file() {
-                    fs::remove_file(&self.legacy_plist)?;
-                }
-            }
-        }
+        restore_optional_file(&self.legacy_plist, self.legacy_contents.as_deref(), false)?;
         for (path, contents) in &self.configs {
-            match contents {
-                Some(contents) => {
-                    if let Some(parent) = path.parent() {
-                        fs::create_dir_all(parent)?;
-                    }
-                    fs::write(path, contents)?;
-                    set_private_permissions(path)?;
-                }
-                None => {
-                    if path.is_file() {
-                        fs::remove_file(path)?;
-                    }
-                }
-            }
+            restore_optional_file(path, contents.as_deref(), true)?;
         }
         Ok(())
     }
@@ -11211,12 +10456,11 @@ fn read_service_plist_bytes(path: &Path, system: bool) -> anyhow::Result<Vec<u8>
             .with_context(|| format!("failed to preserve service plist {}", path.display()));
     }
     let output = sudo_tool_output("/bin/cat", &[path.as_os_str()])?;
-    if !output.status.success() {
-        anyhow::bail!(
-            "failed to preserve protected service plist {}",
-            path.display()
-        );
-    }
+    anyhow::ensure!(
+        output.status.success(),
+        "failed to preserve protected service plist {}",
+        path.display()
+    );
     Ok(output.stdout)
 }
 
@@ -11228,17 +10472,14 @@ fn prepare_managed_daemon_service_migration(
     document: &serde_json::Value,
     transaction_dir: &Path,
 ) -> anyhow::Result<ManagedDaemonServiceMigration> {
-    use std::os::unix::fs::PermissionsExt;
-
     let mut transformed = document.clone();
     let object = transformed
         .as_object_mut()
         .context("managed daemon plist must contain a dictionary")?;
-    let arguments = object
+    let executable = object
         .get_mut("ProgramArguments")
         .and_then(serde_json::Value::as_array_mut)
-        .context("managed daemon plist has no ProgramArguments")?;
-    let executable = arguments
+        .context("managed daemon plist has no ProgramArguments")?
         .first_mut()
         .context("managed daemon plist has no executable argument")?;
     *executable = serde_json::Value::String(
@@ -11258,38 +10499,30 @@ fn prepare_managed_daemon_service_migration(
     );
 
     let source_snapshot = transaction_dir.join("oored-service.previous.plist");
-    let mut snapshot = create_private_file(&source_snapshot)?;
-    snapshot.write_all(&read_service_plist_bytes(source_plist, source_was_system)?)?;
-    snapshot.sync_all()?;
+    write_private_contents(
+        &source_snapshot,
+        &read_service_plist_bytes(source_plist, source_was_system)?,
+    )?;
 
     let transformed_plist = transaction_dir.join("oored-service.next.plist");
-    let mut staged = create_private_file(&transformed_plist)?;
-    serde_json::to_writer_pretty(&mut staged, &transformed)?;
-    staged.write_all(b"\n")?;
-    staged.sync_all()?;
+    let mut encoded = serde_json::to_vec_pretty(&transformed)?;
+    encoded.push(b'\n');
+    write_private_contents(&transformed_plist, &encoded)?;
     let status = std::process::Command::new("/usr/bin/plutil")
         .args(["-convert", "xml1"])
         .arg(&transformed_plist)
         .status()
         .context("failed to encode the migrated oored service plist")?;
-    if !status.success() {
-        anyhow::bail!("failed to encode the migrated oored service plist");
-    }
-    fs::set_permissions(&transformed_plist, fs::Permissions::from_mode(0o600))?;
+    anyhow::ensure!(
+        status.success(),
+        "failed to encode the migrated oored service plist"
+    );
+    set_private_permissions(&transformed_plist)?;
 
     let source_service = if source_was_system {
         format!("system/{DAEMON_SERVICE_LABEL}")
     } else {
-        let output = std::process::Command::new("/usr/bin/id")
-            .arg("-u")
-            .output()
-            .context("failed to determine current user id")?;
-        anyhow::ensure!(
-            output.status.success(),
-            "failed to determine current user id"
-        );
-        let uid = String::from_utf8(output.stdout)?.trim().to_string();
-        format!("gui/{uid}/{DAEMON_SERVICE_LABEL}")
+        format!("gui/{}/{DAEMON_SERVICE_LABEL}", current_effective_uid())
     };
     Ok(ManagedDaemonServiceMigration {
         source_plist: source_plist.to_path_buf(),
@@ -11365,8 +10598,7 @@ async fn prepare_runner_update_ack(
     restored_version: &str,
 ) -> anyhow::Result<RunnerUpdateAck> {
     let (plist, _) = managed_service_plist(RUNNER_SERVICE_LABEL)?;
-    let arguments = plist_program_arguments(&plist)?;
-    let config_path = runner_config_from_program_arguments(&arguments)
+    let config_path = runner_config_from_program_arguments(&plist_program_arguments(&plist)?)
         .context("managed runner service does not specify --config")?;
     let config = read_runner_config(&config_path)?.with_context(|| {
         format!(
@@ -11461,29 +10693,28 @@ impl UpdateServiceControl for LiveUpdateServiceControl<'_> {
         ack: Option<&RunnerUpdateAck>,
         activation: ReleaseActivation,
     ) -> anyhow::Result<()> {
-        if label == RUNNER_SERVICE_LABEL {
-            let (plist, system) = managed_service_plist(label)?;
-            if system {
-                let service = format!("system/{RUNNER_SERVICE_LABEL}");
-                ensure_system_runner_service_active(&plist, &service, previous_pid)?;
-                if let Some(ack) = ack {
-                    ack.wait_for(activation).await?;
-                }
-                return Ok(());
-            }
-            let program_arguments = plist_program_arguments(&plist)?;
-            let config = runner_config_from_program_arguments(&program_arguments)
-                .context("legacy runner service does not specify --config")?;
+        if label != RUNNER_SERVICE_LABEL {
+            return restart_launchd_service(label);
+        }
+        let (plist, system) = managed_service_plist(label)?;
+        if system {
+            ensure_system_runner_service_active(
+                &plist,
+                &format!("system/{RUNNER_SERVICE_LABEL}"),
+                previous_pid,
+            )?;
+        } else {
+            let config = runner_config_from_program_arguments(&plist_program_arguments(&plist)?)
+                .context("legacy runner service does not specify --config")?
+                .to_str()
+                .context("legacy runner config path is not valid UTF-8")?
+                .to_string();
             let daemon_plist = managed_service_plist(DAEMON_SERVICE_LABEL)?.0;
             let state_file = daemon_plist
                 .is_file()
                 .then(|| plist_program_arguments(&daemon_plist))
                 .transpose()?
                 .and_then(|arguments| value_from_program_arguments(&arguments, "--state-file"));
-            let config = config
-                .to_str()
-                .context("legacy runner config path is not valid UTF-8")?
-                .to_string();
             handle_runner_install_service_inner(
                 RunnerServiceArgs {
                     json: false,
@@ -11500,12 +10731,11 @@ impl UpdateServiceControl for LiveUpdateServiceControl<'_> {
             )
             .await
             .context("failed to migrate the legacy runner service")?;
-            if let Some(ack) = ack {
-                ack.wait_for(activation).await?;
-            }
-            return Ok(());
         }
-        restart_launchd_service(label)
+        if let Some(ack) = ack {
+            ack.wait_for(activation).await?;
+        }
+        Ok(())
     }
 
     fn stop_managed_service(&mut self, label: &str) -> anyhow::Result<()> {
@@ -11546,12 +10776,10 @@ impl UpdateServiceControl for LiveUpdateServiceControl<'_> {
     fn remove_managed_runner(&mut self, remove_config: bool) -> anyhow::Result<()> {
         handle_runner_uninstall_service()?;
         if remove_config {
-            let config = managed_local_runner_config_path()?;
-            if config.is_file() {
-                fs::remove_file(&config).with_context(|| {
-                    format!("failed to remove new runner config {}", config.display())
-                })?;
-            }
+            sys_util::remove_file_if_present(
+                &managed_local_runner_config_path()?,
+                "new runner config",
+            )?;
         }
         Ok(())
     }
@@ -11639,13 +10867,8 @@ impl UpdateServiceControl for DeferredUpdateServiceControl<'_> {
                 (None, _) => handed_off,
                 _ => false,
             };
-            if authenticated {
-                stable += 1;
-                if stable >= RUNNER_STABLE_RUNNING_POLLS {
-                    break;
-                }
-            } else {
-                stable = 0;
+            if launchd_job_is_stably_running(&mut stable, authenticated) {
+                break;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
@@ -11668,9 +10891,10 @@ impl UpdateServiceControl for DeferredUpdateServiceControl<'_> {
             label == DAEMON_SERVICE_LABEL,
             "deferred backend update cannot stop unrelated service {label}"
         );
-        let candidate =
-            update_supervisor::quiesce_candidate_daemon(self.install_root, self.transaction_dir)?;
-        self.quiesced_candidate = Some(candidate);
+        self.quiesced_candidate = Some(update_supervisor::quiesce_candidate_daemon(
+            self.install_root,
+            self.transaction_dir,
+        )?);
         Ok(())
     }
 
@@ -11853,7 +11077,7 @@ async fn install_release_with_rollback<C: UpdateServiceControl>(
     if let Some(barrier) = claim_barrier {
         barrier.ensure_healthy().await?;
     }
-    ensure_runner_release_marker(install_root)?;
+    publish_runner_release_marker(install_root)?;
     let update_result: anyhow::Result<()> = async {
         if let Some(transaction) = transaction.as_deref_mut() {
             transaction.record(update_transaction::UpdatePhase::Installing)?;
@@ -11863,10 +11087,7 @@ async fn install_release_with_rollback<C: UpdateServiceControl>(
             install_root,
             channel,
             repo,
-            services
-                .profile_update
-                .as_ref()
-                .map(|profile| profile.payload),
+            services.profile_update.as_ref().map(|p| p.payload),
         )?;
         if let Some(profile) = services.profile_update.as_ref() {
             publish_profile_update(install_root, profile)?;
@@ -11932,7 +11153,7 @@ async fn install_release_with_rollback<C: UpdateServiceControl>(
                 migration.rollback()?;
             }
             restore_release_snapshot(install_root, previous_release)?;
-            restore_runner_release_marker(install_root)?;
+            publish_runner_release_marker(install_root)?;
             services
                 .activate_dependencies(control, ReleaseActivation::Restored)
                 .await?;
@@ -12155,17 +11376,18 @@ async fn prepare_update_release(
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
         "release archive checksum must contain 64 lowercase hexadecimal characters"
     );
+    let provenance = Some(PreparedUpdateProvenance {
+        archive: archive_filename.clone(),
+        archive_sha256: expected_hash.clone(),
+        manifest_sha256,
+    });
     if check_only {
         return Ok(PreparedUpdateRelease {
             path: None,
             version,
             package_version: None,
             label: release.tag,
-            provenance: Some(PreparedUpdateProvenance {
-                archive: archive_filename,
-                archive_sha256: expected_hash,
-                manifest_sha256,
-            }),
+            provenance,
             _temporary: None,
         });
     }
@@ -12195,11 +11417,7 @@ async fn prepare_update_release(
         version,
         package_version: Some(package_version),
         label: release.tag,
-        provenance: Some(PreparedUpdateProvenance {
-            archive: archive_filename,
-            archive_sha256: expected_hash,
-            manifest_sha256,
-        }),
+        provenance,
         _temporary: Some(temporary),
     })
 }
@@ -12217,24 +11435,15 @@ fn require_loopback_daemon_url(raw: Option<&str>) -> anyhow::Result<String> {
     let url = url::Url::parse(raw).context("invalid deferred daemon URL")?;
     anyhow::ensure!(url.scheme() == "http", "deferred daemon URL must use http");
     let host = url.host_str().context("deferred daemon URL has no host")?;
-    let loopback = host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<IpAddr>()
-            .is_ok_and(|address| address.is_loopback());
-    anyhow::ensure!(loopback, "deferred daemon URL must use a loopback host");
+    anyhow::ensure!(
+        sys_util::is_loopback_host(host),
+        "deferred daemon URL must use a loopback host"
+    );
     anyhow::ensure!(
         url.path() == "/" && url.query().is_none() && url.fragment().is_none(),
         "deferred daemon URL must not contain a path, query, or fragment"
     );
     Ok(raw.trim_end_matches('/').to_string())
-}
-
-fn install_path_exists(path: &Path) -> anyhow::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error).with_context(|| format!("failed to inspect {}", path.display())),
-    }
 }
 
 fn installed_profile_name(profile: install_manifest::InstallProfile) -> &'static str {
@@ -12262,10 +11471,10 @@ fn load_backend_update_manifest(
     install_root: &Path,
 ) -> anyhow::Result<Option<install_manifest::InstallManifest>> {
     let manifest_path = install_root.join("install-manifest.json");
-    let manifest_exists = install_path_exists(&manifest_path)?;
-    let bootstrap_marker_exists = install_path_exists(&install_root.join("BOOTSTRAP_ARCHIVE"))?
-        || install_path_exists(&install_root.join("BOOTSTRAP_SHA256"))?
-        || install_path_exists(&install_root.join("BOOTSTRAP_MANIFEST_SHA256"))?;
+    let manifest_exists = sys_util::path_exists(&manifest_path)?;
+    let bootstrap_marker_exists = sys_util::path_exists(&install_root.join("BOOTSTRAP_ARCHIVE"))?
+        || sys_util::path_exists(&install_root.join("BOOTSTRAP_SHA256"))?
+        || sys_util::path_exists(&install_root.join("BOOTSTRAP_MANIFEST_SHA256"))?;
     if !manifest_exists && !bootstrap_marker_exists {
         return Ok(None);
     }
@@ -12331,11 +11540,11 @@ struct ProfileUpdatePlan {
 /// replace safely. Linux installs are always this kind.
 fn updates_cli_only(install_root: &Path) -> anyhow::Result<bool> {
     let manifest_path = install_root.join("install-manifest.json");
-    if install_path_exists(&manifest_path)? {
+    if sys_util::path_exists(&manifest_path)? {
         let manifest = install_manifest::InstallManifest::load(&manifest_path)?;
         return Ok(manifest.profile == install_manifest::InstallProfile::CliOnly);
     }
-    install_path_exists(&install_root.join("BOOTSTRAP_ARCHIVE"))
+    sys_util::path_exists(&install_root.join("BOOTSTRAP_ARCHIVE"))
 }
 
 const DEFAULT_INSTALLER_URL: &str = "https://oore.build/install";
@@ -12522,6 +11731,78 @@ fn publish_profile_update(install_root: &Path, plan: &ProfileUpdatePlan) -> anyh
     manifest.write_atomic(&install_root.join("install-manifest.json"))
 }
 
+fn resolve_update_target(
+    args: &UpdateArgs,
+    install_root: &Path,
+) -> anyhow::Result<(semver::Version, String, ReleaseChannel, ReleaseChannel)> {
+    let current_raw = read_trimmed_file(&install_root.join("VERSION"))
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+    let current = parse_semver_loose(&current_raw).context("failed to parse current version")?;
+    let repo = args
+        .repo
+        .as_deref()
+        .map(normalize_github_repo)
+        .or_else(|| read_installed_repo(install_root))
+        .unwrap_or_else(|| DEFAULT_GITHUB_REPO.to_string());
+    let installed_channel = read_installed_channel(install_root)
+        .unwrap_or_else(|| infer_channel_from_version(&current));
+    let channel = match args.channel.as_deref() {
+        Some(raw) => ReleaseChannel::parse(raw)?,
+        None => installed_channel,
+    };
+    Ok((current, repo, installed_channel, channel))
+}
+
+fn pre_update_backup_path(install_root: &Path, current: &semver::Version) -> PathBuf {
+    install_root
+        .join("backups")
+        .join(format!("pre-update-{current}-{}.tar.gz", now_epoch_secs()))
+}
+
+async fn prepare_optional_runner_ack(
+    service: Option<&str>,
+    daemon_url: &str,
+    database: &Path,
+    installed_version: &semver::Version,
+    current_version: &semver::Version,
+    db_ctx: &str,
+) -> anyhow::Result<Option<RunnerUpdateAck>> {
+    if service.is_none() {
+        return Ok(None);
+    }
+    let db = database.to_str().with_context(|| db_ctx.to_string())?;
+    prepare_runner_update_ack(
+        daemon_url,
+        Some(db),
+        &installed_version.to_string(),
+        &current_version.to_string(),
+    )
+    .await
+    .map(Some)
+}
+
+async fn release_barrier_on_err(
+    barrier: &RunnerClaimBarrier,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    match barrier.release().await {
+        Ok(()) => error,
+        Err(release_error) => error.context(format!(
+            "releasing the maintenance barrier also failed: {release_error}"
+        )),
+    }
+}
+
+async fn recover_daemon_and_release_barrier(
+    client: &reqwest::Client,
+    daemon_ready_url: &str,
+    restored_version: &str,
+    barrier: &RunnerClaimBarrier,
+) -> anyhow::Result<()> {
+    wait_for_daemon_release(client, daemon_ready_url, restored_version, "existing oored").await?;
+    barrier.end_planned_daemon_outage_and_release().await
+}
+
 async fn run_deferred_update(args: &UpdateArgs, status_path: &Path) -> anyhow::Result<()> {
     let install_root = resolve_install_root()?;
     let profile_manifest = load_backend_update_manifest(&install_root)?;
@@ -12546,22 +11827,7 @@ async fn run_deferred_update(args: &UpdateArgs, status_path: &Path) -> anyhow::R
     let daemon_url = require_loopback_daemon_url(args.deferred_daemon_url.as_deref())?;
     let daemon_ready_url = endpoint_url(&daemon_url, "/readyz");
 
-    let current_raw = read_trimmed_file(&install_root.join("VERSION"))
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
-    let current = parse_semver_loose(&current_raw).context("failed to parse current version")?;
-    let repo = args
-        .repo
-        .clone()
-        .map(|repo| normalize_github_repo(&repo))
-        .or_else(|| read_installed_repo(&install_root))
-        .unwrap_or_else(|| DEFAULT_GITHUB_REPO.to_string());
-    let channel = if let Some(raw) = &args.channel {
-        ReleaseChannel::parse(raw)?
-    } else if let Some(channel) = read_installed_channel(&install_root) {
-        channel
-    } else {
-        infer_channel_from_version(&current)
-    };
+    let (current, repo, _installed_channel, channel) = resolve_update_target(args, &install_root)?;
     let client = http_client()?;
     let prepared = prepare_update_release(
         &release_http_client()?,
@@ -12617,22 +11883,18 @@ async fn run_deferred_update(args: &UpdateArgs, status_path: &Path) -> anyhow::R
         .map(|_| managed_runner_process_pid())
         .transpose()?
         .flatten();
-    let runner_ack = match managed_runner_service {
-        Some(_) => Some(
-            prepare_runner_update_ack(
-                &daemon_url,
-                Some(
-                    database
-                        .to_str()
-                        .context("deferred state database path is not valid UTF-8")?,
-                ),
-                &prepared.version.to_string(),
-                &current.to_string(),
-            )
-            .await?,
-        ),
-        None => None,
-    };
+    let db_str = database
+        .to_str()
+        .context("deferred state database path is not valid UTF-8")?;
+    let runner_ack = prepare_optional_runner_ack(
+        managed_runner_service,
+        &daemon_url,
+        &database,
+        &prepared.version,
+        &current,
+        "deferred state database path is not valid UTF-8",
+    )
+    .await?;
 
     fs::create_dir_all(&install_root)?;
     let update_stage = tempfile::Builder::new()
@@ -12650,15 +11912,7 @@ async fn run_deferred_update(args: &UpdateArgs, status_path: &Path) -> anyhow::R
     let previous_release = update_stage.path().join("previous");
     copy_release_snapshot(&install_root, &previous_release)?;
 
-    let barrier = acquire_runner_claim_barrier(
-        &daemon_url,
-        Some(
-            database
-                .to_str()
-                .context("deferred state database path is not valid UTF-8")?,
-        ),
-    )
-    .await?;
+    let barrier = acquire_runner_claim_barrier(&daemon_url, Some(db_str)).await?;
     if let Err(error) = barrier.wait_for_all_work().await {
         barrier.release().await?;
         return Err(error);
@@ -12677,34 +11931,27 @@ async fn run_deferred_update(args: &UpdateArgs, status_path: &Path) -> anyhow::R
         Ok(held) => held,
         Err(error) => {
             restart_launchd_service(DAEMON_SERVICE_LABEL)?;
-            wait_for_daemon_release(
+            recover_daemon_and_release_barrier(
                 &client,
                 &daemon_ready_url,
                 &restored_package_version,
-                "existing oored",
+                &barrier,
             )
             .await?;
-            barrier.end_planned_daemon_outage_and_release().await?;
             return Err(error);
         }
     };
 
-    let backup_dir = install_root.join("backups");
-    let backup_path = backup_dir.join(format!(
-        "pre-update-{}-{}.tar.gz",
-        current,
-        now_epoch_secs()
-    ));
+    let backup_path = pre_update_backup_path(&install_root, &current);
     if let Err(error) = create_bounded_update_backup(&database, &key, &backup_path).await {
         held.restore()?;
-        wait_for_daemon_release(
+        recover_daemon_and_release_barrier(
             &client,
             &daemon_ready_url,
             &restored_package_version,
-            "existing oored",
+            &barrier,
         )
         .await?;
-        barrier.end_planned_daemon_outage_and_release().await?;
         return Err(error);
     }
     held.release_to_transaction();
@@ -12744,7 +11991,7 @@ async fn run_deferred_update(args: &UpdateArgs, status_path: &Path) -> anyhow::R
         client: &client,
         quiesced_candidate: None,
     };
-    let result = install_release_with_rollback(
+    if let Err(error) = install_release_with_rollback(
         &staged_release,
         &install_root,
         &previous_release,
@@ -12758,14 +12005,9 @@ async fn run_deferred_update(args: &UpdateArgs, status_path: &Path) -> anyhow::R
         None,
         &mut control,
     )
-    .await;
-    if let Err(error) = result {
-        return match barrier.release().await {
-            Ok(()) => Err(error),
-            Err(release_error) => Err(error.context(format!(
-                "releasing the maintenance barrier also failed: {release_error}"
-            ))),
-        };
+    .await
+    {
+        return Err(release_barrier_on_err(&barrier, error).await);
     }
     Ok(())
 }
@@ -12792,7 +12034,7 @@ async fn supervise_update_request(install_root: &Path, request_file: &Path) -> a
         .join("request.json");
     // A launch with nothing queued has no attempt to report on.
     anyhow::ensure!(
-        install_path_exists(&expected)?,
+        sys_util::path_exists(&expected)?,
         "no runtime update request is queued at {}",
         expected.display()
     );
@@ -12831,11 +12073,7 @@ async fn supervise_update_request(install_root: &Path, request_file: &Path) -> a
     })
     .await;
     let cleanup = fs::remove_file(&active).context("failed to clear runtime update request");
-    match (result, cleanup) {
-        (Err(error), _) => Err(error),
-        (Ok(()), Err(error)) => Err(error),
-        (Ok(()), Ok(())) => Ok(()),
-    }
+    result.and(cleanup)
 }
 
 fn claim_update_request(
@@ -12976,23 +12214,7 @@ async fn handle_update(args: UpdateArgs) -> anyhow::Result<()> {
         return handle_deferred_update(args).await;
     }
     let release_identity = installed_release_identity(&install_root);
-    let current_str = read_trimmed_file(&install_root.join("VERSION"))
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
-    let current = parse_semver_loose(&current_str).context("failed to parse current version")?;
-
-    let repo = args
-        .repo
-        .clone()
-        .map(|repo| normalize_github_repo(&repo))
-        .or_else(|| read_installed_repo(&install_root))
-        .unwrap_or_else(|| DEFAULT_GITHUB_REPO.to_string());
-
-    let installed_channel = read_installed_channel(&install_root)
-        .unwrap_or_else(|| infer_channel_from_version(&current));
-    let channel = match &args.channel {
-        Some(raw) => ReleaseChannel::parse(raw)?,
-        None => installed_channel,
-    };
+    let (current, repo, installed_channel, channel) = resolve_update_target(&args, &install_root)?;
 
     if args.staged_release.is_none() && updates_cli_only(&install_root)? {
         return update_cli_only(
@@ -13171,20 +12393,7 @@ async fn handle_update(args: UpdateArgs) -> anyhow::Result<()> {
     }
     let managed_daemon_arguments = daemon_document
         .as_ref()
-        .map(|document| {
-            document
-                .get("ProgramArguments")
-                .and_then(serde_json::Value::as_array)
-                .context("managed daemon plist has no ProgramArguments")?
-                .iter()
-                .map(|value| {
-                    value
-                        .as_str()
-                        .map(str::to_string)
-                        .context("managed daemon ProgramArguments must be strings")
-                })
-                .collect::<anyhow::Result<Vec<_>>>()
-        })
+        .map(|doc| sys_util::plist_arguments(doc, "managed daemon plist"))
         .transpose()?;
     let managed_daemon_listen = managed_daemon_arguments
         .as_deref()
@@ -13195,9 +12404,7 @@ async fn handle_update(args: UpdateArgs) -> anyhow::Result<()> {
         .map(daemon_url_from_listen_address)
         .transpose()?
         .unwrap_or(resolve_daemon_url(None)?);
-    let unmanaged_daemon_running =
-        !daemon_service_is_installed && check_daemon_running(&client, &daemon_url).await;
-    if unmanaged_daemon_running {
+    if !daemon_service_is_installed && check_daemon_running(&client, &daemon_url).await {
         anyhow::bail!(
             "refusing to update a running unmanaged oored process because its exact state paths and restart environment cannot be preserved; install the managed service first"
         );
@@ -13268,9 +12475,8 @@ async fn handle_update(args: UpdateArgs) -> anyhow::Result<()> {
     };
 
     if web_is_managed {
-        let web_document = plist_json(&web_plist)?;
         validate_managed_service_executable(
-            &web_document,
+            &plist_json(&web_plist)?,
             &install_root.join("bin/oore-web"),
             WEB_SERVICE_LABEL,
         )?;
@@ -13293,32 +12499,20 @@ async fn handle_update(args: UpdateArgs) -> anyhow::Result<()> {
         .map(|_| managed_runner_process_pid())
         .transpose()?
         .flatten();
-    let runner_ack = match managed_runner_service {
-        Some(_) => Some(
-            prepare_runner_update_ack(
-                &daemon_url,
-                Some(
-                    database
-                        .to_str()
-                        .context("managed state database path is not valid UTF-8")?,
-                ),
-                &prepared.version.to_string(),
-                &current.to_string(),
-            )
-            .await?,
-        ),
-        None => None,
-    };
-
-    let barrier = acquire_runner_claim_barrier(
+    let db_str = database
+        .to_str()
+        .context("managed state database path is not valid UTF-8")?;
+    let runner_ack = prepare_optional_runner_ack(
+        managed_runner_service,
         &daemon_url,
-        Some(
-            database
-                .to_str()
-                .context("managed state database path is not valid UTF-8")?,
-        ),
+        &database,
+        &prepared.version,
+        &current,
+        "managed state database path is not valid UTF-8",
     )
     .await?;
+
+    let barrier = acquire_runner_claim_barrier(&daemon_url, Some(db_str)).await?;
     if daemon_service_is_installed && !daemon_was_loaded {
         stopped_intent_guard.disarm();
         println!(
@@ -13329,10 +12523,9 @@ async fn handle_update(args: UpdateArgs) -> anyhow::Result<()> {
         barrier.wait_for_all_work().await?;
         // The drain can outlast the sudo ticket. Check it before the first
         // privileged step so an expired ticket fails before anything stops.
-        match sudo_keepalive.as_ref() {
-            Some(keepalive) => keepalive.ensure_active(),
-            None => Ok(()),
-        }
+        sudo_keepalive
+            .as_ref()
+            .map_or(Ok(()), SudoKeepalive::ensure_active)
     }
     .await
     {
@@ -13348,14 +12541,13 @@ async fn handle_update(args: UpdateArgs) -> anyhow::Result<()> {
         if let Err(error) = stop_launchd_service(DAEMON_SERVICE_LABEL) {
             let recovery = async {
                 restart_launchd_service(DAEMON_SERVICE_LABEL)?;
-                wait_for_daemon_release(
+                recover_daemon_and_release_barrier(
                     &client,
                     &daemon_ready_url,
                     &restored_package_version,
-                    "existing oored",
+                    &barrier,
                 )
-                .await?;
-                barrier.end_planned_daemon_outage_and_release().await
+                .await
             }
             .await;
             return match recovery {
@@ -13366,24 +12558,17 @@ async fn handle_update(args: UpdateArgs) -> anyhow::Result<()> {
             };
         }
     }
-    let backup_dir = install_root.join("backups");
-    let backup_path = backup_dir.join(format!(
-        "pre-update-{}-{}.tar.gz",
-        current,
-        now_epoch_secs()
-    ));
-    let backup_result = create_bounded_update_backup(&database, &key, &backup_path).await;
-    if let Err(error) = backup_result {
+    let backup_path = pre_update_backup_path(&install_root, &current);
+    if let Err(error) = create_bounded_update_backup(&database, &key, &backup_path).await {
         if daemon_service_is_installed {
             restart_launchd_service(DAEMON_SERVICE_LABEL)?;
-            wait_for_daemon_release(
+            recover_daemon_and_release_barrier(
                 &client,
                 &daemon_ready_url,
                 &restored_package_version,
-                "existing oored",
+                &barrier,
             )
             .await?;
-            barrier.end_planned_daemon_outage_and_release().await?;
         } else {
             barrier.release().await?;
         }
@@ -13444,12 +12629,7 @@ async fn handle_update(args: UpdateArgs) -> anyhow::Result<()> {
     .await;
     drop(interrupt_shield);
     if let Err(error) = update_result {
-        return match barrier.release().await {
-            Ok(()) => Err(error),
-            Err(release_error) => Err(error.context(format!(
-                "releasing the maintenance barrier also failed: {release_error}"
-            ))),
-        };
+        return Err(release_barrier_on_err(&barrier, error).await);
     }
     println!("Updated to version {latest}.");
 
@@ -13515,66 +12695,34 @@ fn handle_bootstrap_guard(args: BootstrapGuardArgs) -> anyhow::Result<()> {
 
     let install_root = resolve_install_root()?;
     let manifest_path = install_root.join("install-manifest.json");
-    let manifest = match fs::symlink_metadata(&manifest_path) {
-        Ok(_) => install_manifest::InstallManifest::load(&manifest_path).with_context(|| {
+    let manifest = if sys_util::path_exists(&manifest_path)? {
+        install_manifest::InstallManifest::load(&manifest_path).with_context(|| {
             format!(
                 "cannot validate the installed device profile at {}",
                 manifest_path.display()
             )
-        })?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let root_exists = match fs::symlink_metadata(&install_root) {
-                Ok(_) => true,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-                Err(error) => {
-                    return Err(error).with_context(|| {
-                        format!("failed to inspect install root {}", install_root.display())
-                    });
-                }
-            };
-            let legacy_marker_exists = root_exists
-                && match fs::symlink_metadata(install_root.join("INSTALL_MODE")) {
-                    Ok(_) => true,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-                    Err(error) => return Err(error).context("failed to inspect INSTALL_MODE"),
-                };
-            if legacy_marker_exists && uninstaller::detect_legacy_v0141(&install_root)? {
-                println!("legacy-v0.1.41");
-            } else {
-                let mut live_components = Vec::new();
-                for (component, label) in [
-                    (
-                        install_manifest::InstallComponent::ControlPlane,
-                        "control plane",
-                    ),
-                    (install_manifest::InstallComponent::Runner, "runner"),
-                    (install_manifest::InstallComponent::Web, "web"),
-                ] {
-                    if legacy_live_component_artifact_exists(&install_root, component)? {
-                        live_components.push(label);
-                    }
-                }
-                anyhow::ensure!(
-                    live_components.is_empty(),
-                    "cannot bootstrap safely because live {} components or services exist without a valid profile manifest or exact v0.1.41 layout",
-                    live_components.join(", ")
-                );
-                println!("update");
-            }
-            return Ok(());
+        })?
+    } else {
+        let legacy_marker_exists = sys_util::path_exists(&install_root)?
+            && sys_util::path_exists(&install_root.join("INSTALL_MODE"))?;
+        if legacy_marker_exists && uninstaller::detect_legacy_v0141(&install_root)? {
+            println!("legacy-v0.1.41");
+        } else {
+            let live_components = live_legacy_component_labels(&install_root)?;
+            anyhow::ensure!(
+                live_components.is_empty(),
+                "cannot bootstrap safely because live {} components or services exist without a valid profile manifest or exact v0.1.41 layout",
+                live_components.join(", ")
+            );
+            println!("update");
         }
-        Err(error) => {
-            return Err(error)
-                .with_context(|| format!("failed to inspect {}", manifest_path.display()));
-        }
+        return Ok(());
     };
     let current = installer::read_bootstrap_release(&install_root)
         .context("cannot validate the installed bootstrap release")?;
     if manifest.profile != install_manifest::InstallProfile::CliOnly {
         anyhow::ensure!(
-            manifest.release.version == current.version
-                && manifest.release.channel == current.channel
-                && manifest.release.repository == current.repository,
+            release_lineage_matches(&manifest.release, &current),
             "the installation profile and bootstrap metadata record different releases"
         );
     }
@@ -13644,9 +12792,8 @@ fn report_usage_error(error: &clap::Error, json: bool) -> u8 {
         };
     }
     if json {
-        let message = error.kind().to_string();
-        let detail = error.to_string();
-        let detail = detail
+        let detail = error
+            .to_string()
             .lines()
             .next()
             .unwrap_or_default()
@@ -13655,7 +12802,7 @@ fn report_usage_error(error: &clap::Error, json: bool) -> u8 {
         eprintln!(
             "{}",
             serde_json::json!({
-                "error": if detail.is_empty() { message } else { detail },
+                "error": if detail.is_empty() { error.kind().to_string() } else { detail },
                 "code": "usage",
                 "status": null,
                 "exit_code": cli_contract::exit::USAGE,
@@ -13689,216 +12836,163 @@ fn block_on<F: std::future::Future<Output = anyhow::Result<()>>>(future: F) -> a
         .block_on(future)
 }
 
+fn require_config_key(key: &str) -> anyhow::Result<()> {
+    if !config_key_supported(key) {
+        return Err(cli_contract::CliError::usage(format!(
+            "unsupported config key '{key}'; supported keys: {CONFIG_KEY_DAEMON_URL}, {CONFIG_KEY_SESSION_TOKEN}"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
 fn run(cli: Cli) -> anyhow::Result<()> {
     let terminal = Terminal::new(cli.color.into());
 
     match cli.command {
         Commands::Install(args) => {
             let json = args.json;
-            prose_command(json, "install", || block_on(handle_install(args, terminal)))?;
+            prose_command(json, "install", || block_on(handle_install(args, terminal)))
         }
-        Commands::BootstrapGuard(args) => handle_bootstrap_guard(args)?,
+        Commands::BootstrapGuard(args) => handle_bootstrap_guard(args),
         Commands::Uninstall(command) => prose_command(command.json, "uninstall", || {
             uninstaller::handle(command.args, terminal)
-        })?,
+        }),
         Commands::Setup(mut setup) => match setup.command.take() {
-            Some(SetupSubcommand::Init(args)) => {
-                let runtime =
-                    tokio::runtime::Runtime::new().context("failed to create tokio runtime")?;
-                runtime.block_on(handle_setup_init_direct(args))?;
-            }
+            Some(SetupSubcommand::Init(args)) => block_on(handle_setup_init_direct(args)),
             Some(SetupSubcommand::Token(args) | SetupSubcommand::Open(args)) => {
                 let daemon_url = resolve_daemon_url(setup.daemon_url.as_deref())?;
-                let runtime =
-                    tokio::runtime::Runtime::new().context("failed to create tokio runtime")?;
-                runtime.block_on(handle_setup_token(args, &daemon_url))?;
+                block_on(handle_setup_token(args, &daemon_url))
             }
-            None => {
-                let runtime =
-                    tokio::runtime::Runtime::new().context("failed to create tokio runtime")?;
-                runtime.block_on(setup_journey::handle(*setup, terminal))?;
-            }
+            None => block_on(setup_journey::handle(*setup, terminal)),
         },
         Commands::Frontend(frontend) => match frontend.command {
-            FrontendSubcommand::Invite(args) => {
-                let runtime =
-                    tokio::runtime::Runtime::new().context("failed to create tokio runtime")?;
-                runtime.block_on(handle_frontend_invite(args))?;
-            }
+            FrontendSubcommand::Invite(args) => block_on(handle_frontend_invite(args)),
         },
-        Commands::Login(args) => {
-            let runtime =
-                tokio::runtime::Runtime::new().context("failed to create tokio runtime")?;
-            runtime.block_on(handle_login(args, false))?;
-        }
-        Commands::Recovery(args) => {
-            let runtime =
-                tokio::runtime::Runtime::new().context("failed to create tokio runtime")?;
-            runtime.block_on(handle_recovery(args))?;
-        }
-        Commands::Status(args) => {
-            let runtime =
-                tokio::runtime::Runtime::new().context("failed to create tokio runtime")?;
-            runtime.block_on(handle_status(args))?;
-        }
+        Commands::Login(args) => block_on(handle_login(args, false)),
+        Commands::Recovery(args) => block_on(handle_recovery(args)),
+        Commands::Status(args) => block_on(handle_status(args)),
         Commands::Runner(runner) => match runner.command {
-            RunnerSubcommand::Register(args) => {
-                prose_command(args.json, "runner register", || {
-                    block_on(handle_runner_register(args, false))
-                })?;
-            }
+            RunnerSubcommand::Register(args) => prose_command(args.json, "runner register", || {
+                block_on(handle_runner_register(args, false))
+            }),
             RunnerSubcommand::Start(args) => {
                 // Before the runtime starts any thread: settings become
                 // environment variables for the runner to read.
                 apply_runner_settings(&runner_config_path(args.config.clone())?)?;
-                let runtime =
-                    tokio::runtime::Runtime::new().context("failed to create tokio runtime")?;
-                runtime.block_on(handle_runner_start(args))?;
+                block_on(handle_runner_start(args))
             }
             RunnerSubcommand::InstallService(args) => {
                 prose_command(args.json, "runner install-service", || {
                     block_on(handle_runner_install_service_direct(args))
-                })?;
+                })
             }
             RunnerSubcommand::RotateToken(flag) => {
                 prose_command(flag.json, "runner rotate-token", || {
                     block_on(handle_runner_rotate_token())
-                })?;
+                })
             }
             RunnerSubcommand::UninstallService(flag) => {
                 prose_command(flag.json, "runner uninstall-service", || {
                     handle_runner_uninstall_service_direct()
-                })?;
+                })
             }
             RunnerSubcommand::Config(args) => {
-                prose_command(args.json, "runner config", || handle_runner_config(args))?;
+                prose_command(args.json, "runner config", || handle_runner_config(args))
             }
-            RunnerSubcommand::List(args) => admin_api::run(tester_commands::list_runners(args))?,
+            RunnerSubcommand::List(args) => admin_api::run(tester_commands::list_runners(args)),
         },
         Commands::Config(config) => match config.command {
             ConfigSubcommand::Set(args) => {
-                if !config_key_supported(&args.key) {
-                    return Err(cli_contract::CliError::usage(format!(
-                        "unsupported config key '{}'; supported keys: {}, {}",
-                        args.key, CONFIG_KEY_DAEMON_URL, CONFIG_KEY_SESSION_TOKEN
-                    ))
-                    .into());
-                }
-                handle_config_set(args)?;
+                require_config_key(&args.key)?;
+                handle_config_set(args)
             }
             ConfigSubcommand::Get(args) => {
-                if !config_key_supported(&args.key) {
-                    return Err(cli_contract::CliError::usage(format!(
-                        "unsupported config key '{}'; supported keys: {}, {}",
-                        args.key, CONFIG_KEY_DAEMON_URL, CONFIG_KEY_SESSION_TOKEN
-                    ))
-                    .into());
-                }
-                handle_config_get(args)?;
+                require_config_key(&args.key)?;
+                handle_config_get(args)
             }
         },
-        Commands::Doctor(args) => {
-            run_doctor_checks(args)?;
-        }
+        Commands::Doctor(args) => run_doctor_checks(args),
         Commands::Init(command) => {
             if command.args.print {
-                // The file itself is the output.
-                init_command::handle_init(command.args)?;
+                init_command::handle_init(command.args)
             } else {
                 prose_command(command.json, "init", || {
                     init_command::handle_init(command.args)
-                })?;
+                })
             }
         }
         Commands::Pipeline(pipeline) => match pipeline.command {
-            PipelineSubcommand::Validate(args) => handle_pipeline_validate(args)?,
-            PipelineSubcommand::Plan(args) => handle_pipeline_plan(args)?,
-            PipelineSubcommand::Migrate(args) => handle_pipeline_migrate(args)?,
+            PipelineSubcommand::Validate(args) => handle_pipeline_validate(args),
+            PipelineSubcommand::Plan(args) => handle_pipeline_plan(args),
+            PipelineSubcommand::Migrate(args) => handle_pipeline_migrate(args),
             PipelineSubcommand::Workflows(args) => {
-                let runtime =
-                    tokio::runtime::Runtime::new().context("failed to create tokio runtime")?;
-                runtime.block_on(build_commands::handle_pipeline_workflows(args))?;
+                block_on(build_commands::handle_pipeline_workflows(args))
             }
             PipelineSubcommand::Readiness(args) => {
-                let runtime =
-                    tokio::runtime::Runtime::new().context("failed to create tokio runtime")?;
-                runtime.block_on(build_commands::handle_pipeline_readiness(args))?;
+                block_on(build_commands::handle_pipeline_readiness(args))
             }
             PipelineSubcommand::List(args) => {
-                block_on(project_commands::handle_pipeline_list(args))?;
+                block_on(project_commands::handle_pipeline_list(args))
             }
         },
-        Commands::Notes(args) => {
-            let runtime =
-                tokio::runtime::Runtime::new().context("failed to create tokio runtime")?;
-            runtime.block_on(notes_commands::handle_notes(args))?;
-        }
-        Commands::Token(args) => admin_api::run(token_commands::handle(args))?,
-        Commands::Secret(args) => admin_api::run(secret_commands::handle(args))?,
-        Commands::Signing(args) => admin_api::run(signing_commands::handle(args))?,
-        Commands::Tester(args) => admin_api::run(tester_commands::handle(args))?,
-        Commands::Release(args) => admin_api::run(release_commands::handle(args))?,
-        Commands::Promote(args) => admin_api::run(release_commands::promote(args))?,
-        Commands::Mcp(args) => admin_api::run(mcp_bridge::handle(args))?,
+        Commands::Notes(args) => block_on(notes_commands::handle_notes(args)),
+        Commands::Token(args) => admin_api::run(token_commands::handle(args)),
+        Commands::Secret(args) => admin_api::run(secret_commands::handle(args)),
+        Commands::Signing(args) => admin_api::run(signing_commands::handle(args)),
+        Commands::Tester(args) => admin_api::run(tester_commands::handle(args)),
+        Commands::Release(args) => admin_api::run(release_commands::handle(args)),
+        Commands::Promote(args) => admin_api::run(release_commands::promote(args)),
+        Commands::Mcp(args) => admin_api::run(mcp_bridge::handle(args)),
         Commands::Build(build) => match build.command {
-            BuildSubcommand::Run(args) => {
-                let runtime =
-                    tokio::runtime::Runtime::new().context("failed to create tokio runtime")?;
-                runtime.block_on(build_commands::handle_build_run(args))?;
-            }
-            BuildSubcommand::Watch(args) => {
-                let runtime =
-                    tokio::runtime::Runtime::new().context("failed to create tokio runtime")?;
-                runtime.block_on(build_commands::handle_build_watch(args))?;
-            }
-            BuildSubcommand::List(args) => block_on(build_commands::handle_build_list(args))?,
-            BuildSubcommand::Show(args) => block_on(build_commands::handle_build_show(args))?,
-            BuildSubcommand::Logs(args) => block_on(build_logs::handle_build_logs(args))?,
-            BuildSubcommand::Why(args) => block_on(build_logs::handle_build_why(args))?,
-            BuildSubcommand::Cancel(args) => block_on(build_commands::handle_build_cancel(args))?,
-            BuildSubcommand::Rerun(args) => block_on(build_commands::handle_build_rerun(args))?,
+            BuildSubcommand::Run(args) => block_on(build_commands::handle_build_run(args)),
+            BuildSubcommand::Watch(args) => block_on(build_commands::handle_build_watch(args)),
+            BuildSubcommand::List(args) => block_on(build_commands::handle_build_list(args)),
+            BuildSubcommand::Show(args) => block_on(build_commands::handle_build_show(args)),
+            BuildSubcommand::Logs(args) => block_on(build_logs::handle_build_logs(args)),
+            BuildSubcommand::Why(args) => block_on(build_logs::handle_build_why(args)),
+            BuildSubcommand::Cancel(args) => block_on(build_commands::handle_build_cancel(args)),
+            BuildSubcommand::Rerun(args) => block_on(build_commands::handle_build_rerun(args)),
             BuildSubcommand::RetryStep(args) => {
-                block_on(build_commands::handle_build_retry_step(args))?;
+                block_on(build_commands::handle_build_retry_step(args))
             }
             BuildSubcommand::Artifacts(args) => {
-                block_on(build_commands::handle_build_artifacts(args))?;
+                block_on(build_commands::handle_build_artifacts(args))
             }
             BuildSubcommand::InstallLink(args) => {
-                block_on(build_commands::handle_build_install_link(args))?;
+                block_on(build_commands::handle_build_install_link(args))
             }
-            BuildSubcommand::Share(args) => admin_api::run(tester_commands::share_build(args))?,
+            BuildSubcommand::Share(args) => admin_api::run(tester_commands::share_build(args)),
         },
         Commands::Project(project) => match project.command {
-            ProjectSubcommand::List(args) => {
-                block_on(project_commands::handle_project_list(args))?;
-            }
+            ProjectSubcommand::List(args) => block_on(project_commands::handle_project_list(args)),
         },
         Commands::Artifact(artifact) => match artifact.command {
             build_commands::ArtifactSubcommand::Download(args) => {
-                block_on(build_commands::handle_artifact_download(args))?;
+                block_on(build_commands::handle_artifact_download(args))
             }
         },
-        Commands::Api(args) => block_on(api_command::handle_api(args))?,
+        Commands::Api(args) => block_on(api_command::handle_api(args)),
         Commands::CommandTree(args) => {
-            command_tree::handle_commands(args, <Cli as clap::CommandFactory>::command())?;
+            command_tree::handle_commands(args, <Cli as clap::CommandFactory>::command())
         }
         Commands::Completions(args) => {
             command_tree::handle_completions(args, <Cli as clap::CommandFactory>::command());
+            Ok(())
         }
         Commands::Version(flag) => {
             let install_root = resolve_install_root()?;
             let binary = env!("CARGO_PKG_VERSION");
             let installed = read_trimmed_file(&install_root.join("VERSION"));
             if flag.json {
-                cli_contract::print_json(&serde_json::json!({
+                return cli_contract::print_json(&serde_json::json!({
                     "version": installed.as_deref().unwrap_or(binary),
                     "binary": binary,
                     "installed": installed,
                     "consistent": installed
                         .as_deref()
                         .is_none_or(|installed| installed_version_matches_binary(installed, binary)),
-                }))?;
-                return Ok(());
+                }));
             }
             match installed {
                 Some(installed) => {
@@ -13911,22 +13005,19 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 }
                 None => println!("{binary}"),
             }
+            Ok(())
         }
         Commands::Update(args) => {
             let json = args.json;
-            prose_command(json, "update", || block_on(handle_update(args)))?;
+            prose_command(json, "update", || block_on(handle_update(args)))
         }
-        Commands::UpdateSupervisor(args) => {
-            let runtime =
-                tokio::runtime::Runtime::new().context("failed to create tokio runtime")?;
-            runtime.block_on(handle_update_supervisor(args))?;
-        }
+        Commands::UpdateSupervisor(args) => block_on(handle_update_supervisor(args)),
         Commands::Backup(args) => match args.command {
             BackupSubcommand::Create(args) => {
-                prose_command(args.json, "backup create", || backup_create(args))?;
+                prose_command(args.json, "backup create", || backup_create(args))
             }
             BackupSubcommand::Verify(args) => {
-                prose_command(args.json, "backup verify", || backup_verify(args))?;
+                prose_command(args.json, "backup verify", || backup_verify(args))
             }
             BackupSubcommand::Restore(args) => {
                 if !args.prepare_only {
@@ -13935,16 +13026,16 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                         "Restoring a backup replaces this device's Oore state, and",
                     )?;
                 }
-                prose_command(args.json, "backup restore", || backup_restore(args))?;
+                prose_command(args.json, "backup restore", || backup_restore(args))
             }
         },
     }
-
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     /// Commands that print no result to parse: a long-running service, a

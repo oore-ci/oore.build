@@ -5,7 +5,7 @@ import type {
   SigningIdentity,
   SigningIdentityKind,
 } from '@oore/client/models'
-import { createSignal, Show } from 'solid-js'
+import { createEffect, createSignal, Show } from 'solid-js'
 import { complete, SIGNING_KINDS, type IdentityUpload } from '../data/signing'
 import { useSigningActions } from '../data/signing-actions'
 import { refusal } from '../data/refusal'
@@ -20,6 +20,12 @@ export function SigningSheet(props: {
 }) {
   const overlays = useOverlays()
   const actions = useSigningActions(() => props.project.id)
+  createEffect(
+    () => props.open,
+    (open) => {
+      if (open) actions.save.reset()
+    },
+  )
   const [pickedKind, setPickedKind] =
     createSignal<SigningIdentityKind>('ios_distribution')
   const [typedName, setTypedName] = createSignal<string>()

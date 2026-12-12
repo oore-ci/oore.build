@@ -2,13 +2,11 @@
 // store said, and everything that happened to it.
 import type { ReleaseAction, ReleaseDetailResponse } from '@oore/client/models'
 import { getReleaseOptions } from '@oore/client/solid-query'
-import { useParams } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
-import { createSignal, For, Show } from 'solid-js'
+import { For, Show } from 'solid-js'
 import { scoped } from '../data/cache'
 import { client } from '../data/client'
 import { links } from '../data/links'
-import { refusal } from '../data/refusal'
 import { useReleaseAction } from '../data/release-actions'
 import {
   ACTIONS,
@@ -40,15 +38,17 @@ import {
   type Fact,
   type MenuItem,
 } from '../kit'
+import { DetailRoute } from './detail-route'
 import { usePromotion } from './release-promote'
+import { useActionRunner, useSheetDraft } from './screen-helpers'
 
 function ReleasePage(props: { detail: ReleaseDetailResponse }) {
   const overlays = useOverlays()
+  const runner = useActionRunner()
   const release = () => props.detail.release
   const send = useReleaseAction(() => release().id)
   /** The share typed into the rollout sheet, in percent. */
-  const [share, setShare] = createSignal<number>()
-  const [tried, setTried] = createSignal(false)
+  const rolloutSheet = useSheetDraft<{ share: number; tried: boolean }>(send)
 
   const crumbs = (): Array<Crumb> => [
     { title: 'Apps', href: links.apps() },
@@ -102,48 +102,48 @@ function ReleasePage(props: { detail: ReleaseDetailResponse }) {
     ]
   }
 
-  const act = async (action: ReleaseAction, fraction?: number) => {
-    const copy: ActionCopy = ACTIONS[action]
-    try {
-      await send.mutate({ action, fraction })
-      overlays.notify(copy.done)
-      return true
-    } catch (cause) {
-      if (fraction === undefined) {
-        overlays.notify(refusal(cause, `Could not ${copy.verb.toLowerCase()}`))
-      }
-      return false
-    }
-  }
   const choose = async (action: ReleaseAction) => {
     const copy: ActionCopy = ACTIONS[action]
     if (action === 'raise') {
-      setTried(false)
-      send.reset()
-      setShare(
-        Math.round(
+      rolloutSheet.open({
+        share: Math.round(
           (release().next_fraction ?? release().rollout_fraction) * 100,
         ),
+        tried: false,
+      })
+      return
+    }
+    const messages = {
+      done: copy.done,
+      failed: `Could not ${copy.verb.toLowerCase()}`,
+    }
+    if (copy.ask) {
+      await runner.confirmAndRun(
+        {
+          title: copy.ask.title,
+          consequence: copy.ask.consequence(release()),
+          verb: copy.verb,
+        },
+        () => send.mutate({ action }),
+        messages,
       )
       return
     }
-    if (copy.ask) {
-      const yes = await overlays.confirm({
-        title: copy.ask.title,
-        consequence: copy.ask.consequence(release()),
-        verb: copy.verb,
-      })
-      if (!yes) return
-    }
-    await act(action)
+    await runner.run(() => send.mutate({ action }), messages)
   }
   const wrongShare = () =>
-    rolloutError(share() ?? Number.NaN, release().rollout_fraction)
+    rolloutError(
+      rolloutSheet.draft()?.share ?? Number.NaN,
+      release().rollout_fraction,
+    )
   const raise = async () => {
-    setTried(true)
-    const typed = share()
+    rolloutSheet.patch({ tried: true })
+    const typed = rolloutSheet.draft()?.share
     if (typed === undefined || wrongShare()) return
-    if (await act('raise', typed / 100)) setShare(undefined)
+    await rolloutSheet.submit(
+      () => send.mutate({ action: 'raise', fraction: typed / 100 }),
+      () => overlays.notify(ACTIONS.raise.done),
+    )
   }
 
   const can = () => offered(release())
@@ -214,50 +214,43 @@ function ReleasePage(props: { detail: ReleaseDetailResponse }) {
       </Show>
       <promotion.Sheet />
       <Sheet
-        open={share() !== undefined}
+        open={rolloutSheet.isOpen()}
         title={`Roll out ${versionLabel(release())}`}
         verb="Update rollout"
         pending={send.isPending}
-        error={
-          send.isError ? refusal(send.error, 'Could not update') : undefined
-        }
-        onClose={() => setShare(undefined)}
+        error={rolloutSheet.error(send, 'Could not update')}
+        onClose={rolloutSheet.close}
         onDone={() => void raise()}
       >
         <Field
           kind="number"
           label="Roll out to"
           unit="%"
-          value={share() ?? 0}
-          error={tried() ? wrongShare() : undefined}
-          onChange={setShare}
+          value={rolloutSheet.draft()?.share ?? 0}
+          error={rolloutSheet.draft()?.tried ? wrongShare() : undefined}
+          onChange={rolloutSheet.field('share')}
         />
       </Sheet>
     </Page>
   )
 }
 
-function Loaded(props: { releaseId: string }) {
-  const found = useQuery(() =>
-    scoped(
-      getReleaseOptions({
-        client: client(),
-        path: { release_id: props.releaseId },
-      }),
-    ),
-  )
-  return (
-    <Show when={found.data}>
-      {(detail) => <ReleasePage detail={detail()} />}
-    </Show>
-  )
-}
-
 export default function ReleaseScreen() {
-  const params = useParams()
   return (
-    <Show when={params.releaseId} keyed>
-      {(releaseId) => <Loaded releaseId={releaseId} />}
-    </Show>
+    <DetailRoute
+      param="releaseId"
+      ask={(releaseId) =>
+        useQuery(() =>
+          scoped(
+            getReleaseOptions({
+              client: client(),
+              path: { release_id: releaseId },
+            }),
+          ),
+        )
+      }
+    >
+      {(detail) => <ReleasePage detail={detail()} />}
+    </DetailRoute>
   )
 }

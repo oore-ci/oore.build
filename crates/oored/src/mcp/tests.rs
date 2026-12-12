@@ -3,21 +3,21 @@
 use serde_json::{Value, json};
 
 struct Daemon {
-    base: String,
-    pool: sqlx::SqlitePool,
+    inner: crate::store::test_db::TestDaemon,
     dev: String,
     qa: String,
     outsider: String,
-    _dir: tempfile::TempDir,
+}
+
+impl std::ops::Deref for Daemon {
+    type Target = crate::store::test_db::TestDaemon;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
 }
 
 async fn daemon() -> Daemon {
-    let dir = tempfile::tempdir().unwrap();
-    let store = crate::store::SetupStore::connect(dir.path().join("data/oore.db"))
-        .await
-        .unwrap();
-    let pool = store.pool().clone();
-    for statement in [
+    let inner = crate::store::test_db::TestDaemon::start(&[
         "INSERT INTO users (id, email, oidc_subject, display_name, role, created_at, updated_at) \
          VALUES ('dev', 'dev@example.com', 'dev', NULL, 'developer', 0, 0), \
                 ('qa', 'qa@example.com', 'qa', NULL, 'qa_viewer', 0, 0), \
@@ -43,22 +43,16 @@ async fn daemon() -> Daemon {
            ('l3', 'b1', 3, 'stdout', 'FAILURE: Build failed with an exception.', 0), \
            ('l4', 'b1', 4, 'stdout', '* What went wrong:', 0), \
            ('l5', 'b1', 5, 'stdout', 'Execution failed for task :app:mergeReleaseResources.', 0)",
-    ] {
-        sqlx::query(statement).execute(&pool).await.unwrap();
-    }
-    let sessions = crate::session::SessionStore::new(pool.clone());
-    let dev = sessions.create_session("dev", 3600).await.unwrap();
-    let qa = sessions.create_session("qa", 3600).await.unwrap();
-    let outsider = sessions.create_session("out", 3600).await.unwrap();
-
-    let base = crate::store::test_db::spawn_router(store, vec![7u8; 32]).await;
+    ])
+    .await;
+    let dev = inner.session("dev").await;
+    let qa = inner.session("qa").await;
+    let outsider = inner.session("out").await;
     Daemon {
-        base,
-        pool,
+        inner,
         dev,
         qa,
         outsider,
-        _dir: dir,
     }
 }
 

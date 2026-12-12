@@ -26,6 +26,68 @@ pub use pipeline_config::{
     parse_repository_config, plan_execution_config,
 };
 
+/// Generates `as_str`, `Display`, and optional `FromStr` for Copy string enums.
+macro_rules! impl_string_enum {
+    ($ty:ident, err = $label:literal, { $($variant:ident => $str:literal),+ $(,)? }) => {
+        impl_string_enum!($ty, display, { $($variant => $str),+ });
+
+        impl FromStr for $ty {
+            type Err = String;
+
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                match s {
+                    $($str => Ok(Self::$variant),)+
+                    other => Err(format!("unknown {}: {other}", $label)),
+                }
+            }
+        }
+    };
+    ($ty:ident, display, { $($variant:ident => $str:literal),+ $(,)? }) => {
+        impl_string_enum!($ty, as_str, { $($variant => $str),+ });
+
+        impl fmt::Display for $ty {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str((*self).as_str())
+            }
+        }
+    };
+    ($ty:ident, as_str, { $($variant:ident => $str:literal),+ $(,)? }) => {
+        impl $ty {
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $str,)+
+                }
+            }
+        }
+    };
+}
+
+/// Generates `fmt::Debug` that redacts secret fields as `"[REDACTED]"`.
+macro_rules! impl_redacted_debug {
+    ($ty:ident { $($fields:tt)* }) => {
+        impl fmt::Debug for $ty {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                let mut s = f.debug_struct(stringify!($ty));
+                impl_redacted_debug!(@fields self, s, $($fields)*);
+                s.finish()
+            }
+        }
+    };
+    (@fields $self:ident, $s:ident,) => {};
+    (@fields $self:ident, $s:ident, redacted_opt $field:ident $(, $($rest:tt)*)?) => {
+        $s.field(stringify!($field), &$self.$field.as_ref().map(|_| "[REDACTED]"));
+        impl_redacted_debug!(@fields $self, $s, $($($rest)*)?);
+    };
+    (@fields $self:ident, $s:ident, redacted $field:ident $(, $($rest:tt)*)?) => {
+        $s.field(stringify!($field), &"[REDACTED]");
+        impl_redacted_debug!(@fields $self, $s, $($($rest)*)?);
+    };
+    (@fields $self:ident, $s:ident, $field:ident $(, $($rest:tt)*)?) => {
+        $s.field(stringify!($field), &$self.$field);
+        impl_redacted_debug!(@fields $self, $s, $($($rest)*)?);
+    };
+}
+
 // ── Setup state machine ─────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -40,33 +102,13 @@ pub enum SetupState {
     Ready,
 }
 
-impl fmt::Display for SetupState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let s = match self {
-            Self::Uninitialized => "uninitialized",
-            Self::BootstrapPending => "bootstrap_pending",
-            Self::IdpConfigured => "idp_configured",
-            Self::OwnerCreated => "owner_created",
-            Self::Ready => "ready",
-        };
-        f.write_str(s)
-    }
-}
-
-impl FromStr for SetupState {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "uninitialized" => Ok(Self::Uninitialized),
-            "bootstrap_pending" => Ok(Self::BootstrapPending),
-            "idp_configured" => Ok(Self::IdpConfigured),
-            "owner_created" => Ok(Self::OwnerCreated),
-            "ready" => Ok(Self::Ready),
-            other => Err(format!("unknown setup state: {other}")),
-        }
-    }
-}
+impl_string_enum!(SetupState, err = "setup state", {
+    Uninitialized => "uninitialized",
+    BootstrapPending => "bootstrap_pending",
+    IdpConfigured => "idp_configured",
+    OwnerCreated => "owner_created",
+    Ready => "ready",
+});
 
 impl SetupState {
     pub fn next(self) -> Option<SetupState> {
@@ -824,31 +866,12 @@ pub enum UserRole {
     QaViewer,
 }
 
-impl std::fmt::Display for UserRole {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            Self::Owner => "owner",
-            Self::Admin => "admin",
-            Self::Developer => "developer",
-            Self::QaViewer => "qa_viewer",
-        };
-        f.write_str(s)
-    }
-}
-
-impl std::str::FromStr for UserRole {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "owner" => Ok(Self::Owner),
-            "admin" => Ok(Self::Admin),
-            "developer" => Ok(Self::Developer),
-            "qa_viewer" => Ok(Self::QaViewer),
-            other => Err(format!("unknown user role: {other}")),
-        }
-    }
-}
+impl_string_enum!(UserRole, err = "user role", {
+    Owner => "owner",
+    Admin => "admin",
+    Developer => "developer",
+    QaViewer => "qa_viewer",
+});
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -859,16 +882,11 @@ pub enum UserStatus {
     Invited,
 }
 
-impl std::fmt::Display for UserStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = match self {
-            Self::Active => "active",
-            Self::Disabled => "disabled",
-            Self::Invited => "invited",
-        };
-        f.write_str(s)
-    }
-}
+impl_string_enum!(UserStatus, display, {
+    Active => "active",
+    Disabled => "disabled",
+    Invited => "invited",
+});
 
 /// Whether an account is a person or a service account. Service accounts
 /// cannot sign in; they own API tokens for CI jobs and agents.
@@ -881,14 +899,12 @@ pub enum UserKind {
     Service,
 }
 
-impl UserKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Person => "person",
-            Self::Service => "service",
-        }
-    }
+impl_string_enum!(UserKind, as_str, {
+    Person => "person",
+    Service => "service",
+});
 
+impl UserKind {
     /// Reads the stored kind. Anything unknown is a person.
     pub fn from_db(value: &str) -> Self {
         if value == "service" {
@@ -991,27 +1007,11 @@ pub enum ScmProvider {
     LocalGit,
 }
 
-impl fmt::Display for ScmProvider {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Github => f.write_str("github"),
-            Self::Gitlab => f.write_str("gitlab"),
-            Self::LocalGit => f.write_str("local_git"),
-        }
-    }
-}
-
-impl FromStr for ScmProvider {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "github" => Ok(Self::Github),
-            "gitlab" => Ok(Self::Gitlab),
-            "local_git" => Ok(Self::LocalGit),
-            other => Err(format!("unknown SCM provider: {other}")),
-        }
-    }
-}
+impl_string_enum!(ScmProvider, err = "SCM provider", {
+    Github => "github",
+    Gitlab => "gitlab",
+    LocalGit => "local_git",
+});
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -1023,29 +1023,12 @@ pub enum IntegrationAuthMode {
     LocalPath,
 }
 
-impl fmt::Display for IntegrationAuthMode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::GithubApp => f.write_str("github_app"),
-            Self::OauthApp => f.write_str("oauth_app"),
-            Self::PersonalToken => f.write_str("personal_token"),
-            Self::LocalPath => f.write_str("local_path"),
-        }
-    }
-}
-
-impl FromStr for IntegrationAuthMode {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "github_app" => Ok(Self::GithubApp),
-            "oauth_app" => Ok(Self::OauthApp),
-            "personal_token" => Ok(Self::PersonalToken),
-            "local_path" => Ok(Self::LocalPath),
-            other => Err(format!("unknown integration auth mode: {other}")),
-        }
-    }
-}
+impl_string_enum!(IntegrationAuthMode, err = "integration auth mode", {
+    GithubApp => "github_app",
+    OauthApp => "oauth_app",
+    PersonalToken => "personal_token",
+    LocalPath => "local_path",
+});
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -1056,27 +1039,11 @@ pub enum IntegrationStatus {
     Error,
 }
 
-impl fmt::Display for IntegrationStatus {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Active => f.write_str("active"),
-            Self::Inactive => f.write_str("inactive"),
-            Self::Error => f.write_str("error"),
-        }
-    }
-}
-
-impl FromStr for IntegrationStatus {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "active" => Ok(Self::Active),
-            "inactive" => Ok(Self::Inactive),
-            "error" => Ok(Self::Error),
-            other => Err(format!("unknown integration status: {other}")),
-        }
-    }
-}
+impl_string_enum!(IntegrationStatus, err = "integration status", {
+    Active => "active",
+    Inactive => "inactive",
+    Error => "error",
+});
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -1398,17 +1365,10 @@ pub enum RunnerPolicyBlockReason {
     RepositoryUnavailable,
 }
 
-impl FromStr for RunnerPolicyBlockReason {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "instance_paused" => Ok(Self::InstancePaused),
-            "repository_unavailable" => Ok(Self::RepositoryUnavailable),
-            other => Err(format!("unknown runner policy block reason: {other}")),
-        }
-    }
-}
+impl_string_enum!(RunnerPolicyBlockReason, err = "runner policy block reason", {
+    InstancePaused => "instance_paused",
+    RepositoryUnavailable => "repository_unavailable",
+});
 
 impl BuildStatus {
     /// Returns true if this status is a terminal state (no further transitions).
@@ -1443,40 +1403,17 @@ impl BuildStatus {
     }
 }
 
-impl fmt::Display for BuildStatus {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let s = match self {
-            Self::Queued => "queued",
-            Self::Scheduled => "scheduled",
-            Self::Assigned => "assigned",
-            Self::Running => "running",
-            Self::Succeeded => "succeeded",
-            Self::Failed => "failed",
-            Self::Canceled => "canceled",
-            Self::TimedOut => "timed_out",
-            Self::Expired => "expired",
-        };
-        f.write_str(s)
-    }
-}
-
-impl FromStr for BuildStatus {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "queued" => Ok(Self::Queued),
-            "scheduled" => Ok(Self::Scheduled),
-            "assigned" => Ok(Self::Assigned),
-            "running" => Ok(Self::Running),
-            "succeeded" => Ok(Self::Succeeded),
-            "failed" => Ok(Self::Failed),
-            "canceled" => Ok(Self::Canceled),
-            "timed_out" => Ok(Self::TimedOut),
-            "expired" => Ok(Self::Expired),
-            other => Err(format!("unknown build status: {other}")),
-        }
-    }
-}
+impl_string_enum!(BuildStatus, err = "build status", {
+    Queued => "queued",
+    Scheduled => "scheduled",
+    Assigned => "assigned",
+    Running => "running",
+    Succeeded => "succeeded",
+    Failed => "failed",
+    Canceled => "canceled",
+    TimedOut => "timed_out",
+    Expired => "expired",
+});
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -1488,29 +1425,12 @@ pub enum TriggerType {
     Schedule,
 }
 
-impl fmt::Display for TriggerType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Manual => f.write_str("manual"),
-            Self::Api => f.write_str("api"),
-            Self::Webhook => f.write_str("webhook"),
-            Self::Schedule => f.write_str("schedule"),
-        }
-    }
-}
-
-impl FromStr for TriggerType {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "manual" => Ok(Self::Manual),
-            "api" => Ok(Self::Api),
-            "webhook" => Ok(Self::Webhook),
-            "schedule" => Ok(Self::Schedule),
-            other => Err(format!("unknown trigger type: {other}")),
-        }
-    }
-}
+impl_string_enum!(TriggerType, err = "trigger type", {
+    Manual => "manual",
+    Api => "api",
+    Webhook => "webhook",
+    Schedule => "schedule",
+});
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -1733,27 +1653,11 @@ pub enum BuildApprovalState {
     Rejected,
 }
 
-impl fmt::Display for BuildApprovalState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Pending => "pending",
-            Self::Approved => "approved",
-            Self::Rejected => "rejected",
-        })
-    }
-}
-
-impl FromStr for BuildApprovalState {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "pending" => Ok(Self::Pending),
-            "approved" => Ok(Self::Approved),
-            "rejected" => Ok(Self::Rejected),
-            other => Err(format!("unknown build approval state: {other}")),
-        }
-    }
-}
+impl_string_enum!(BuildApprovalState, err = "build approval state", {
+    Pending => "pending",
+    Approved => "approved",
+    Rejected => "rejected",
+});
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -2615,14 +2519,12 @@ pub enum AiProvider {
     OpenaiCompatible,
 }
 
-impl AiProvider {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Anthropic => "anthropic",
-            Self::OpenaiCompatible => "openai_compatible",
-        }
-    }
+impl_string_enum!(AiProvider, as_str, {
+    Anthropic => "anthropic",
+    OpenaiCompatible => "openai_compatible",
+});
 
+impl AiProvider {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
             "anthropic" => Some(Self::Anthropic),
@@ -2891,30 +2793,12 @@ pub enum RunnerStatus {
     Draining,
 }
 
-impl fmt::Display for RunnerStatus {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let s = match self {
-            Self::Online => "online",
-            Self::Offline => "offline",
-            Self::Busy => "busy",
-            Self::Draining => "draining",
-        };
-        f.write_str(s)
-    }
-}
-
-impl FromStr for RunnerStatus {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "online" => Ok(Self::Online),
-            "offline" => Ok(Self::Offline),
-            "busy" => Ok(Self::Busy),
-            "draining" => Ok(Self::Draining),
-            other => Err(format!("unknown runner status: {other}")),
-        }
-    }
-}
+impl_string_enum!(RunnerStatus, err = "runner status", {
+    Online => "online",
+    Offline => "offline",
+    Busy => "busy",
+    Draining => "draining",
+});
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -3847,30 +3731,12 @@ pub enum ArtifactStorageProvider {
     R2,
 }
 
-impl fmt::Display for ArtifactStorageProvider {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let s = match self {
-            Self::Disabled => "disabled",
-            Self::Local => "local",
-            Self::S3 => "s3",
-            Self::R2 => "r2",
-        };
-        f.write_str(s)
-    }
-}
-
-impl FromStr for ArtifactStorageProvider {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "disabled" => Ok(Self::Disabled),
-            "local" => Ok(Self::Local),
-            "s3" => Ok(Self::S3),
-            "r2" => Ok(Self::R2),
-            other => Err(format!("unknown artifact storage provider: {other}")),
-        }
-    }
-}
+impl_string_enum!(ArtifactStorageProvider, err = "artifact storage provider", {
+    Disabled => "disabled",
+    Local => "local",
+    S3 => "s3",
+    R2 => "r2",
+});
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -3932,26 +3798,10 @@ pub enum KeyStorageMode {
     File,
 }
 
-impl fmt::Display for KeyStorageMode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let s = match self {
-            Self::Keychain => "keychain",
-            Self::File => "file",
-        };
-        f.write_str(s)
-    }
-}
-
-impl FromStr for KeyStorageMode {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "keychain" => Ok(Self::Keychain),
-            "file" => Ok(Self::File),
-            other => Err(format!("unknown key storage mode: {other}")),
-        }
-    }
-}
+impl_string_enum!(KeyStorageMode, err = "key storage mode", {
+    Keychain => "keychain",
+    File => "file",
+});
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -3961,26 +3811,10 @@ pub enum RuntimeMode {
     Remote,
 }
 
-impl fmt::Display for RuntimeMode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let s = match self {
-            Self::Local => "local",
-            Self::Remote => "remote",
-        };
-        f.write_str(s)
-    }
-}
-
-impl FromStr for RuntimeMode {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "local" => Ok(Self::Local),
-            "remote" => Ok(Self::Remote),
-            other => Err(format!("unknown runtime mode: {other}")),
-        }
-    }
-}
+impl_string_enum!(RuntimeMode, err = "runtime mode", {
+    Local => "local",
+    Remote => "remote",
+});
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -3990,26 +3824,10 @@ pub enum RemoteAuthMode {
     TrustedProxy,
 }
 
-impl fmt::Display for RemoteAuthMode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let s = match self {
-            Self::Oidc => "oidc",
-            Self::TrustedProxy => "trusted_proxy",
-        };
-        f.write_str(s)
-    }
-}
-
-impl FromStr for RemoteAuthMode {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "oidc" => Ok(Self::Oidc),
-            "trusted_proxy" => Ok(Self::TrustedProxy),
-            other => Err(format!("unknown remote auth mode: {other}")),
-        }
-    }
-}
+impl_string_enum!(RemoteAuthMode, err = "remote auth mode", {
+    Oidc => "oidc",
+    TrustedProxy => "trusted_proxy",
+});
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -4479,29 +4297,11 @@ pub enum ProjectRole {
     Viewer,
 }
 
-impl fmt::Display for ProjectRole {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let s = match self {
-            Self::Maintainer => "maintainer",
-            Self::Developer => "developer",
-            Self::Viewer => "viewer",
-        };
-        f.write_str(s)
-    }
-}
-
-impl FromStr for ProjectRole {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "maintainer" => Ok(Self::Maintainer),
-            "developer" => Ok(Self::Developer),
-            "viewer" => Ok(Self::Viewer),
-            other => Err(format!("unknown project role: {other}")),
-        }
-    }
-}
+impl_string_enum!(ProjectRole, err = "project role", {
+    Maintainer => "maintainer",
+    Developer => "developer",
+    Viewer => "viewer",
+});
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -5256,7 +5056,7 @@ pub struct Pipeline {
     /// `.oore.yaml` and missing, a legacy `.oore.yml` is read instead.
     pub config_path: String,
     /// Deprecated: always true. `config_path` always names the file.
-    #[serde(default = "default_config_path_explicit")]
+    #[serde(default = "default_true")]
     #[cfg_attr(feature = "openapi", schema(required = true, deprecated))]
     pub config_path_explicit: bool,
     #[serde(default)]
@@ -5288,10 +5088,6 @@ pub struct Pipeline {
     /// until Oore has read the repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health: Option<PipelineHealth>,
-}
-
-fn default_config_path_explicit() -> bool {
-    true
 }
 
 /// Distinguishes a field sent as `null` (`Some(None)`) from one left out
@@ -5675,15 +5471,11 @@ pub enum SecretScope {
     Pipeline,
 }
 
-impl SecretScope {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Instance => "instance",
-            Self::Project => "project",
-            Self::Pipeline => "pipeline",
-        }
-    }
-}
+impl_string_enum!(SecretScope, as_str, {
+    Instance => "instance",
+    Project => "project",
+    Pipeline => "pipeline",
+});
 
 /// Secret metadata. Values are write-only and never returned by the user API.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -5713,14 +5505,7 @@ pub struct CreateSecretRequest {
     pub value: String,
 }
 
-impl fmt::Debug for CreateSecretRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CreateSecretRequest")
-            .field("name", &self.name)
-            .field("value", &"[REDACTED]")
-            .finish()
-    }
-}
+impl_redacted_debug!(CreateSecretRequest { name, redacted value });
 
 /// Replace a secret's value (rotation).
 #[derive(Clone, Serialize, Deserialize)]
@@ -5730,13 +5515,7 @@ pub struct RotateSecretRequest {
     pub value: String,
 }
 
-impl fmt::Debug for RotateSecretRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RotateSecretRequest")
-            .field("value", &"[REDACTED]")
-            .finish()
-    }
-}
+impl_redacted_debug!(RotateSecretRequest { redacted value });
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -5753,15 +5532,7 @@ pub struct RunnerJobSecret {
     pub scope: SecretScope,
 }
 
-impl fmt::Debug for RunnerJobSecret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RunnerJobSecret")
-            .field("name", &self.name)
-            .field("value", &"[REDACTED]")
-            .field("scope", &self.scope)
-            .finish()
-    }
-}
+impl_redacted_debug!(RunnerJobSecret { name, redacted value, scope });
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -5967,16 +5738,12 @@ pub enum PublishPreflight {
     Off,
 }
 
-impl PublishPreflight {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Block => "block",
-            Self::Warn => "warn",
-            Self::Off => "off",
-        }
-    }
-}
+impl_string_enum!(PublishPreflight, as_str, {
+    Auto => "auto",
+    Block => "block",
+    Warn => "warn",
+    Off => "off",
+});
 
 fn default_release_notes_locale() -> String {
     "en-US".to_string()
@@ -6644,14 +6411,12 @@ pub enum IosExportMethod {
     AppStore,
 }
 
-impl IosExportMethod {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::AdHoc => "ad_hoc",
-            Self::AppStore => "app_store",
-        }
-    }
+impl_string_enum!(IosExportMethod, as_str, {
+    AdHoc => "ad_hoc",
+    AppStore => "app_store",
+});
 
+impl IosExportMethod {
     /// Parses a stored value. Unknown values fall back to ad hoc so a newer
     /// database never makes an older daemon produce App Store builds.
     pub fn from_stored(raw: &str) -> Self {
@@ -6673,15 +6438,7 @@ pub struct IosCertificateInput {
     pub p12_password: Option<String>,
 }
 
-impl fmt::Debug for IosCertificateInput {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IosCertificateInput")
-            .field("p12_filename", &self.p12_filename)
-            .field("p12_base64", &"[REDACTED]")
-            .field("p12_password", &"[REDACTED]")
-            .finish()
-    }
-}
+impl_redacted_debug!(IosCertificateInput { p12_filename, redacted p12_base64, redacted p12_password });
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -6693,15 +6450,7 @@ pub struct IosProvisioningProfileInput {
     pub profile_base64: Option<String>,
 }
 
-impl fmt::Debug for IosProvisioningProfileInput {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IosProvisioningProfileInput")
-            .field("bundle_id", &self.bundle_id)
-            .field("profile_filename", &self.profile_filename)
-            .field("profile_base64", &"[REDACTED]")
-            .finish()
-    }
-}
+impl_redacted_debug!(IosProvisioningProfileInput { bundle_id, profile_filename, redacted profile_base64 });
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -6714,15 +6463,7 @@ pub struct IosApiCredentialInput {
     pub private_key_base64: Option<String>,
 }
 
-impl fmt::Debug for IosApiCredentialInput {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IosApiCredentialInput")
-            .field("key_id", &self.key_id)
-            .field("issuer_id", &self.issuer_id)
-            .field("private_key_base64", &"[REDACTED]")
-            .finish()
-    }
-}
+impl_redacted_debug!(IosApiCredentialInput { key_id, issuer_id, redacted private_key_base64 });
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -6954,16 +6695,7 @@ pub struct CreateAppStoreConnectKeyRequest {
     pub private_key_base64: String,
 }
 
-impl fmt::Debug for CreateAppStoreConnectKeyRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CreateAppStoreConnectKeyRequest")
-            .field("name", &self.name)
-            .field("key_id", &self.key_id)
-            .field("issuer_id", &self.issuer_id)
-            .field("private_key_base64", &"[REDACTED]")
-            .finish()
-    }
-}
+impl_redacted_debug!(CreateAppStoreConnectKeyRequest { name, key_id, issuer_id, redacted private_key_base64 });
 
 /// Rename a shared key or replace it. Omitted fields keep their stored value;
 /// a new `key_id` requires a new private key.
@@ -6981,19 +6713,7 @@ pub struct UpdateAppStoreConnectKeyRequest {
     pub private_key_base64: Option<String>,
 }
 
-impl fmt::Debug for UpdateAppStoreConnectKeyRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("UpdateAppStoreConnectKeyRequest")
-            .field("name", &self.name)
-            .field("key_id", &self.key_id)
-            .field("issuer_id", &self.issuer_id)
-            .field(
-                "private_key_base64",
-                &self.private_key_base64.as_ref().map(|_| "[REDACTED]"),
-            )
-            .finish()
-    }
-}
+impl_redacted_debug!(UpdateAppStoreConnectKeyRequest { name, key_id, issuer_id, redacted_opt private_key_base64 });
 
 // ── App store connections ───────────────────────────────────────
 
@@ -7105,14 +6825,12 @@ pub enum AppStoreDestination {
     AppStore,
 }
 
-impl AppStoreDestination {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Testflight => "testflight",
-            Self::AppStore => "app_store",
-        }
-    }
+impl_string_enum!(AppStoreDestination, as_str, {
+    Testflight => "testflight",
+    AppStore => "app_store",
+});
 
+impl AppStoreDestination {
     pub fn from_stored(raw: &str) -> Self {
         match raw {
             "app_store" => Self::AppStore,
@@ -7265,15 +6983,13 @@ pub enum AppStoreReleaseType {
     Scheduled,
 }
 
-impl AppStoreReleaseType {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::AfterApproval => "after_approval",
-            Self::Manual => "manual",
-            Self::Scheduled => "scheduled",
-        }
-    }
+impl_string_enum!(AppStoreReleaseType, as_str, {
+    AfterApproval => "after_approval",
+    Manual => "manual",
+    Scheduled => "scheduled",
+});
 
+impl AppStoreReleaseType {
     /// The `releaseType` App Store Connect stores on a version.
     pub fn asc_value(self) -> &'static str {
         match self {
@@ -7309,15 +7025,7 @@ pub struct RunnerAppStoreUploadCredentials {
     pub private_key_pem: String,
 }
 
-impl fmt::Debug for RunnerAppStoreUploadCredentials {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RunnerAppStoreUploadCredentials")
-            .field("key_id", &self.key_id)
-            .field("issuer_id", &self.issuer_id)
-            .field("private_key_pem", &"[REDACTED]")
-            .finish()
-    }
-}
+impl_redacted_debug!(RunnerAppStoreUploadCredentials { key_id, issuer_id, redacted private_key_pem });
 
 /// What the runner needs to upload the job's IPA to App Store Connect.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -7436,26 +7144,10 @@ pub enum RetentionCleanupTarget {
     Full,
 }
 
-impl fmt::Display for RetentionCleanupTarget {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let s = match self {
-            Self::ArtifactsOnly => "artifacts_only",
-            Self::Full => "full",
-        };
-        f.write_str(s)
-    }
-}
-
-impl FromStr for RetentionCleanupTarget {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "artifacts_only" => Ok(Self::ArtifactsOnly),
-            "full" => Ok(Self::Full),
-            other => Err(format!("unknown retention cleanup target: {other}")),
-        }
-    }
-}
+impl_string_enum!(RetentionCleanupTarget, err = "retention cleanup target", {
+    ArtifactsOnly => "artifacts_only",
+    Full => "full",
+});
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -7595,16 +7287,12 @@ pub enum AuditLogCategory {
     System,
 }
 
-impl AuditLogCategory {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Access => "access",
-            Self::Builds => "builds",
-            Self::Settings => "settings",
-            Self::System => "system",
-        }
-    }
-}
+impl_string_enum!(AuditLogCategory, as_str, {
+    Access => "access",
+    Builds => "builds",
+    Settings => "settings",
+    System => "system",
+});
 
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -7693,29 +7381,12 @@ pub enum NotificationChannelType {
     Slack,
 }
 
-impl fmt::Display for NotificationChannelType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Webhook => f.write_str("webhook"),
-            Self::Mattermost => f.write_str("mattermost"),
-            Self::Email => f.write_str("email"),
-            Self::Slack => f.write_str("slack"),
-        }
-    }
-}
-
-impl FromStr for NotificationChannelType {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "webhook" => Ok(Self::Webhook),
-            "mattermost" => Ok(Self::Mattermost),
-            "email" => Ok(Self::Email),
-            "slack" => Ok(Self::Slack),
-            other => Err(format!("unknown notification channel type: {other}")),
-        }
-    }
-}
+impl_string_enum!(NotificationChannelType, err = "notification channel type", {
+    Webhook => "webhook",
+    Mattermost => "mattermost",
+    Email => "email",
+    Slack => "slack",
+});
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -7779,15 +7450,11 @@ pub enum NotificationDeliveryStatus {
     Failed,
 }
 
-impl fmt::Display for NotificationDeliveryStatus {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Pending => f.write_str("pending"),
-            Self::Delivered => f.write_str("delivered"),
-            Self::Failed => f.write_str("failed"),
-        }
-    }
-}
+impl_string_enum!(NotificationDeliveryStatus, display, {
+    Pending => "pending",
+    Delivered => "delivered",
+    Failed => "failed",
+});
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -8066,37 +7733,17 @@ pub enum ReleaseStore {
     AppStore,
 }
 
-impl ReleaseStore {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::GooglePlay => "google_play",
-            Self::AppStore => "app_store",
-        }
-    }
+impl_string_enum!(ReleaseStore, err = "release store", {
+    GooglePlay => "google_play",
+    AppStore => "app_store",
+});
 
+impl ReleaseStore {
     /// Build platform the store distributes.
     pub fn platform(self) -> &'static str {
         match self {
             Self::GooglePlay => "android",
             Self::AppStore => "ios",
-        }
-    }
-}
-
-impl fmt::Display for ReleaseStore {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for ReleaseStore {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "google_play" => Ok(Self::GooglePlay),
-            "app_store" => Ok(Self::AppStore),
-            other => Err(format!("unknown release store: {other}")),
         }
     }
 }
@@ -8126,23 +7773,21 @@ pub enum ReleaseState {
     Failed,
 }
 
-impl ReleaseState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Uploading => "uploading",
-            Self::Processing => "processing",
-            Self::Blocked => "blocked",
-            Self::InReview => "in_review",
-            Self::Approved => "approved",
-            Self::Rejected => "rejected",
-            Self::Rolling => "rolling",
-            Self::Paused => "paused",
-            Self::Halted => "halted",
-            Self::Complete => "complete",
-            Self::Failed => "failed",
-        }
-    }
+impl_string_enum!(ReleaseState, err = "release state", {
+    Uploading => "uploading",
+    Processing => "processing",
+    Blocked => "blocked",
+    InReview => "in_review",
+    Approved => "approved",
+    Rejected => "rejected",
+    Rolling => "rolling",
+    Paused => "paused",
+    Halted => "halted",
+    Complete => "complete",
+    Failed => "failed",
+});
 
+impl ReleaseState {
     pub fn is_terminal(self) -> bool {
         matches!(self, Self::Complete | Self::Failed)
     }
@@ -8220,33 +7865,6 @@ impl ReleaseState {
     }
 }
 
-impl fmt::Display for ReleaseState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for ReleaseState {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "uploading" => Ok(Self::Uploading),
-            "processing" => Ok(Self::Processing),
-            "blocked" => Ok(Self::Blocked),
-            "in_review" => Ok(Self::InReview),
-            "approved" => Ok(Self::Approved),
-            "rejected" => Ok(Self::Rejected),
-            "rolling" => Ok(Self::Rolling),
-            "paused" => Ok(Self::Paused),
-            "halted" => Ok(Self::Halted),
-            "complete" => Ok(Self::Complete),
-            "failed" => Ok(Self::Failed),
-            other => Err(format!("unknown release state: {other}")),
-        }
-    }
-}
-
 /// Manual controls on a release.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -8279,50 +7897,22 @@ pub enum ReleaseAction {
     DetachSchedule,
 }
 
-impl ReleaseAction {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Raise => "raise",
-            Self::Pause => "pause",
-            Self::Resume => "resume",
-            Self::Halt => "halt",
-            Self::Complete => "complete",
-            Self::Approve => "approve",
-            Self::Retry => "retry",
-            Self::ReleaseNow => "release_now",
-            Self::Resubmit => "resubmit",
-            Self::PullFromReview => "pull_from_review",
-            Self::MarkSentForReview => "mark_sent_for_review",
-            Self::MarkRejected => "mark_rejected",
-            Self::AttachSchedule => "attach_schedule",
-            Self::DetachSchedule => "detach_schedule",
-        }
-    }
-}
-
-impl FromStr for ReleaseAction {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "raise" => Ok(Self::Raise),
-            "pause" => Ok(Self::Pause),
-            "resume" => Ok(Self::Resume),
-            "halt" => Ok(Self::Halt),
-            "complete" => Ok(Self::Complete),
-            "approve" => Ok(Self::Approve),
-            "retry" => Ok(Self::Retry),
-            "release_now" => Ok(Self::ReleaseNow),
-            "resubmit" => Ok(Self::Resubmit),
-            "pull_from_review" => Ok(Self::PullFromReview),
-            "mark_sent_for_review" => Ok(Self::MarkSentForReview),
-            "mark_rejected" => Ok(Self::MarkRejected),
-            "attach_schedule" => Ok(Self::AttachSchedule),
-            "detach_schedule" => Ok(Self::DetachSchedule),
-            other => Err(format!("unknown release action: {other}")),
-        }
-    }
-}
+impl_string_enum!(ReleaseAction, err = "release action", {
+    Raise => "raise",
+    Pause => "pause",
+    Resume => "resume",
+    Halt => "halt",
+    Complete => "complete",
+    Approve => "approve",
+    Retry => "retry",
+    ReleaseNow => "release_now",
+    Resubmit => "resubmit",
+    PullFromReview => "pull_from_review",
+    MarkSentForReview => "mark_sent_for_review",
+    MarkRejected => "mark_rejected",
+    AttachSchedule => "attach_schedule",
+    DetachSchedule => "detach_schedule",
+});
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -8535,14 +8125,10 @@ pub struct Release {
     pub console_url: Option<String>,
     /// Google Play: whether Oore drives the rollout on `policy`'s schedule.
     /// Off for a release found in the store until a schedule is attached.
-    #[serde(default = "default_true_bool")]
+    #[serde(default = "default_true")]
     pub auto_rollout: bool,
     pub created_at: i64,
     pub updated_at: i64,
-}
-
-fn default_true_bool() -> bool {
-    true
 }
 
 /// Whether Oore uploaded a release or found it in the store.
@@ -8557,26 +8143,10 @@ pub enum ReleaseOrigin {
     Adopted,
 }
 
-impl ReleaseOrigin {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Oore => "oore",
-            Self::Adopted => "adopted",
-        }
-    }
-}
-
-impl FromStr for ReleaseOrigin {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "oore" => Ok(Self::Oore),
-            "adopted" => Ok(Self::Adopted),
-            other => Err(format!("unknown release origin: {other}")),
-        }
-    }
-}
+impl_string_enum!(ReleaseOrigin, err = "release origin", {
+    Oore => "oore",
+    Adopted => "adopted",
+});
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -8797,26 +8367,10 @@ pub enum ApproverRole {
     Developer,
 }
 
-impl ApproverRole {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Maintainer => "maintainer",
-            Self::Developer => "developer",
-        }
-    }
-}
-
-impl FromStr for ApproverRole {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "maintainer" => Ok(Self::Maintainer),
-            "developer" => Ok(Self::Developer),
-            other => Err(format!("unknown approver role: {other}")),
-        }
-    }
-}
+impl_string_enum!(ApproverRole, err = "approver role", {
+    Maintainer => "maintainer",
+    Developer => "developer",
+});
 
 /// Who may approve or reject promotions into an environment.
 ///
@@ -8870,32 +8424,13 @@ pub enum PromotionState {
     Failed,
 }
 
-impl PromotionState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Promoting => "promoting",
-            Self::Completed => "completed",
-            Self::Rejected => "rejected",
-            Self::Failed => "failed",
-        }
-    }
-}
-
-impl FromStr for PromotionState {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "pending" => Ok(Self::Pending),
-            "promoting" => Ok(Self::Promoting),
-            "completed" => Ok(Self::Completed),
-            "rejected" => Ok(Self::Rejected),
-            "failed" => Ok(Self::Failed),
-            other => Err(format!("unknown promotion state: {other}")),
-        }
-    }
-}
+impl_string_enum!(PromotionState, err = "promotion state", {
+    Pending => "pending",
+    Promoting => "promoting",
+    Completed => "completed",
+    Rejected => "rejected",
+    Failed => "failed",
+});
 
 /// A request to put an existing build into an environment.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -9032,6 +8567,14 @@ pub enum TokenAbility {
     Manage,
 }
 
+impl_string_enum!(TokenAbility, as_str, {
+    Read => "read",
+    Build => "build",
+    ReleaseOperate => "release_operate",
+    ReleaseManage => "release_manage",
+    Manage => "manage",
+});
+
 impl TokenAbility {
     pub const ALL: [Self; 5] = [
         Self::Read,
@@ -9040,16 +8583,6 @@ impl TokenAbility {
         Self::ReleaseManage,
         Self::Manage,
     ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Read => "read",
-            Self::Build => "build",
-            Self::ReleaseOperate => "release_operate",
-            Self::ReleaseManage => "release_manage",
-            Self::Manage => "manage",
-        }
-    }
 
     /// The abilities a token of `role` held before abilities existed.
     pub fn implied_by_role(role: &str) -> Vec<Self> {

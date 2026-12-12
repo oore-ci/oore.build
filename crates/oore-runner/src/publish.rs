@@ -145,11 +145,12 @@ fn release_notes(
 }
 
 /// Reads one listing file, `None` when it is missing or empty; fails when
-/// it is longer than Play takes, so a listing is never cut short.
-fn listing_field(
+/// it is longer than the store takes, so a listing is never cut short.
+pub(crate) fn read_listing_field(
     dir: &Path,
     file: &str,
     max_chars: Option<usize>,
+    store_name: &str,
 ) -> anyhow::Result<Option<String>> {
     let path = dir.join(file);
     if !path.is_file() {
@@ -165,7 +166,7 @@ fn listing_field(
         && text.chars().count() > max
     {
         bail!(
-            "{} is {} characters; Google Play takes at most {max}",
+            "{} is {} characters; {store_name} takes at most {max}",
             path.display(),
             text.chars().count()
         );
@@ -196,20 +197,13 @@ pub(crate) fn read_play_listing_dir(
         let Some(language) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
+        let field = |name, max| read_listing_field(&path, name, max, "Google Play");
         let listing = Listing {
             language: language.to_string(),
-            title: listing_field(&path, "title.txt", Some(MAX_TITLE_CHARS))?,
-            short_description: listing_field(
-                &path,
-                "short_description.txt",
-                Some(MAX_SHORT_DESCRIPTION_CHARS),
-            )?,
-            full_description: listing_field(
-                &path,
-                "full_description.txt",
-                Some(MAX_FULL_DESCRIPTION_CHARS),
-            )?,
-            video: listing_field(&path, "video.txt", None)?,
+            title: field("title.txt", Some(MAX_TITLE_CHARS))?,
+            short_description: field("short_description.txt", Some(MAX_SHORT_DESCRIPTION_CHARS))?,
+            full_description: field("full_description.txt", Some(MAX_FULL_DESCRIPTION_CHARS))?,
+            video: field("video.txt", None)?,
         };
         if listing.title.is_some()
             || listing.short_description.is_some()
@@ -512,6 +506,17 @@ pub(crate) async fn rehearse_google_play(
             Some(format!("{error:#}")),
         )
     };
+    macro_rules! check_or_return {
+        ($expr:expr, $code:literal, $title:literal) => {
+            match $expr {
+                Ok(value) => value,
+                Err(error) => {
+                    checks.push(block($code, $title, error));
+                    return checks;
+                }
+            }
+        };
+    }
     let Some(service_account) = secrets.get(&config.service_account_secret) else {
         checks.push(rehearsal_check(
             "play_service_account",
@@ -524,24 +529,16 @@ pub(crate) async fn rehearse_google_play(
         ));
         return checks;
     };
-    let bundle = match find_bundle(workspace) {
-        Ok(bundle) => bundle,
-        Err(error) => {
-            checks.push(block("play_bundle", "No App Bundle to upload", error));
-            return checks;
-        }
-    };
-    let manifest = match read_aab_manifest(&bundle) {
-        Ok(manifest) => manifest,
-        Err(error) => {
-            checks.push(block(
-                "play_bundle",
-                "The App Bundle could not be read",
-                error,
-            ));
-            return checks;
-        }
-    };
+    let bundle = check_or_return!(
+        find_bundle(workspace),
+        "play_bundle",
+        "No App Bundle to upload"
+    );
+    let manifest = check_or_return!(
+        read_aab_manifest(&bundle),
+        "play_bundle",
+        "The App Bundle could not be read"
+    );
     if let Some(expected) = &config.package_name
         && expected != &manifest.package_name
     {
@@ -562,17 +559,11 @@ pub(crate) async fn rehearse_google_play(
         manifest.version_code
     );
     let track = play_track_name(&config.track);
-    let notes = match release_notes(workspace, config, changelog) {
-        Ok(notes) => notes,
-        Err(error) => {
-            checks.push(block(
-                "play_release_notes",
-                "The release notes could not be read",
-                error,
-            ));
-            return checks;
-        }
-    };
+    let notes = check_or_return!(
+        release_notes(workspace, config, changelog),
+        "play_release_notes",
+        "The release notes could not be read"
+    );
     if notes.is_empty() && config.release_notes != GooglePlayReleaseNotesSource::None {
         checks.push(rehearsal_check(
             "play_release_notes",
@@ -582,79 +573,49 @@ pub(crate) async fn rehearse_google_play(
         ));
     }
     let listings = match &config.listing_dir {
-        Some(dir) => match read_play_listing_dir(workspace, dir) {
-            Ok(listings) => listings,
-            Err(error) => {
-                checks.push(block(
-                    "play_listing",
-                    "The store listing files could not be read",
-                    error,
-                ));
-                return checks;
-            }
-        },
+        Some(dir) => check_or_return!(
+            read_play_listing_dir(workspace, dir),
+            "play_listing",
+            "The store listing files could not be read"
+        ),
         None => Vec::new(),
     };
-    let token = match access_token(http, service_account).await {
-        Ok(token) => token,
-        Err(error) => {
-            checks.push(block(
-                "play_access",
-                "Oore could not sign in to Google Play",
-                error,
-            ));
-            return checks;
-        }
-    };
-    let store_codes =
-        match fetch_play_version_codes(http, &token, &manifest.package_name, &track).await {
-            Ok(codes) => codes,
-            Err(error) => {
-                checks.push(block(
-                    "play_access",
-                    "Google Play did not let Oore read the app",
-                    error,
-                ));
-                return checks;
-            }
-        };
-    match ensure_play_version_code(
-        manifest.version_code,
-        &store_codes,
-        &track,
-        VersionNumbering::in_workspace(workspace, manifest.version_code),
-    ) {
-        Ok(()) => checks.push(rehearsal_check(
-            "play_version_code",
-            ReadinessLevel::Ok,
-            format!(
-                "Version code {} is free on Google Play",
-                manifest.version_code
-            ),
-            store_codes
-                .track_highest
-                .map(|highest| format!("The highest on {track} is {highest}.")),
-        )),
-        Err(error) => {
-            checks.push(block(
-                "play_version_code",
-                "The version code is already used",
-                error,
-            ));
-            return checks;
-        }
-    }
-    let edits = match PlayEdits::insert(http, &token, &manifest.package_name).await {
-        Ok(edits) => edits,
-        Err(error) => {
-            checks.push(block(
-                "play_access",
-                "Google Play did not open an edit",
-                error,
-            ));
-            return checks;
-        }
-    };
+    let token = check_or_return!(
+        access_token(http, service_account).await,
+        "play_access",
+        "Oore could not sign in to Google Play"
+    );
+    let store_codes = check_or_return!(
+        fetch_play_version_codes(http, &token, &manifest.package_name, &track).await,
+        "play_access",
+        "Google Play did not let Oore read the app"
+    );
+    check_or_return!(
+        ensure_play_version_code(
+            manifest.version_code,
+            &store_codes,
+            &track,
+            VersionNumbering::in_workspace(workspace, manifest.version_code),
+        ),
+        "play_version_code",
+        "The version code is already used"
+    );
+    checks.push(rehearsal_check(
+        "play_version_code",
+        ReadinessLevel::Ok,
+        format!(
+            "Version code {} is free on Google Play",
+            manifest.version_code
+        ),
+        store_codes
+            .track_highest
+            .map(|highest| format!("The highest on {track} is {highest}.")),
+    ));
+    let edits = check_or_return!(
+        PlayEdits::insert(http, &token, &manifest.package_name).await,
+        "play_access",
+        "Google Play did not open an edit"
+    );
     let (status, user_fraction) = release_status(config);
     let staged = async {
         let version_code = edits

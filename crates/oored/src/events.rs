@@ -8,19 +8,20 @@
 //! scheduler's broadcast events trigger an immediate scan so terminal states
 //! arrive without waiting for the next tick.
 
+use crate::util::ApiFailure;
+use crate::util::unauthorized;
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use axum::Json;
 use axum::extract::{Query, State};
-use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::http::{HeaderName, HeaderValue};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use oore_contract::{
-    ApiError, BuildChangedEvent, EventStreamReady, EventStreamResync, ReleaseChangedEvent,
-    ReleaseState, RunnerChangedEvent,
+    BuildChangedEvent, EventStreamReady, EventStreamResync, ReleaseChangedEvent, ReleaseState,
+    RunnerChangedEvent,
 };
 use serde::Deserialize;
 use sqlx::{Row, SqlitePool};
@@ -37,7 +38,7 @@ use crate::project_rbac::{
 use crate::scheduler::Scheduler;
 use crate::session::SessionInfo;
 use crate::token::hash_token;
-use crate::util::{api_err, now_unix};
+use crate::util::now_unix;
 
 /// How often the watcher scans for changes while clients are connected.
 const WATCH_INTERVAL: Duration = Duration::from_millis(500);
@@ -521,27 +522,22 @@ pub async fn stream_events(
     auth: AuthUser,
     Query(query): Query<EventStreamQuery>,
     headers: axum::http::HeaderMap,
-) -> Result<Response, (StatusCode, Json<ApiError>)> {
+) -> Result<Response, ApiFailure> {
     let session = auth.0;
-    let credential_hash = hash_token(crate::util::extract_bearer(&headers).ok_or_else(|| {
-        api_err(
-            StatusCode::UNAUTHORIZED,
-            "missing_auth",
-            "Authentication required",
-        )
-    })?);
+    let credential_hash = hash_token(
+        crate::util::extract_bearer(&headers)
+            .ok_or_else(|| unauthorized("missing_auth", "Authentication required"))?,
+    );
     let project_id = query.project_id.filter(|id| !id.trim().is_empty());
 
     if let Some(project_id) = &project_id {
-        let effective = resolve_effective_project_role(
+        crate::project_rbac::require_project_access(
             &state.db,
-            &session.user_id,
-            &session.role,
+            &session,
             project_id,
-            &session.auth_source,
+            ProjectPermission::Read,
         )
         .await?;
-        require_project_permission(&effective, ProjectPermission::Read)?;
     }
 
     let Some(admission) = state.events.acquire(&session.user_id, &session.limit_key()) else {

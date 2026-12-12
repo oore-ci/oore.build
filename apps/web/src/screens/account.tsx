@@ -1,11 +1,15 @@
 // The signed-in person's own page: what reaches them, and signing out.
-import type { NotificationPreferencesResponse, User } from '@oore/client/models'
+import type {
+  NotificationPreferences,
+  NotificationPreferencesResponse,
+  User,
+} from '@oore/client/models'
 import {
   getMeOptions,
   getNotificationPreferencesOptions,
 } from '@oore/client/solid-query'
 import { useQuery } from '@tanstack/solid-query'
-import { createSignal, Show } from 'solid-js'
+import { action, createOptimistic, createSignal, Show } from 'solid-js'
 import {
   accountLine,
   BUILD_EVENTS,
@@ -15,7 +19,7 @@ import {
 } from '../data/account'
 import { useAccountActions } from '../data/account-actions'
 import { answer } from '../data/answer'
-import { scoped, spared } from '../data/cache'
+import { optional, scoped } from '../data/cache'
 import { client } from '../data/client'
 import { refusal } from '../data/refusal'
 import { session } from '../data/session'
@@ -27,7 +31,7 @@ import { useOtherOores } from './other-oores'
 export default function Account() {
   const me = useQuery(() => scoped(getMeOptions({ client: client() })))
   const reaches = useQuery(() =>
-    spared(scoped(getNotificationPreferencesOptions({ client: client() }))),
+    optional(getNotificationPreferencesOptions({ client: client() })),
   )
   return (
     <Show when={me.data?.user}>
@@ -44,20 +48,41 @@ function AccountPage(props: {
   const actions = useAccountActions()
   const [leaving, setLeaving] = createSignal(false)
   const oores = useOtherOores(switchInstance)
+  const [optimistic, setOptimistic] = createOptimistic(
+    () => props.reaches?.preferences,
+  )
+  const preferences = () => optimistic() ?? props.reaches?.preferences
 
   const leave = () => {
     setLeaving(true)
     void signOut()
   }
-  const choose = async (
-    change: Parameters<typeof withChoice>[1],
+  let pending: Promise<void> = Promise.resolve()
+  const send = async (
+    previous: Promise<void>,
+    next: NotificationPreferences,
   ): Promise<void> => {
-    if (!props.reaches) return
     try {
-      await actions.save.mutate(withChoice(props.reaches.preferences, change))
-    } catch (cause) {
-      overlays.notify(refusal(cause, 'Could not save'))
+      await previous
+    } catch {
+      // Earlier save already reported its refusal; still send the newest choice.
     }
+    await actions.save.mutate(next)
+  }
+  const choose = (change: Parameters<typeof withChoice>[1]): void => {
+    const base = preferences()
+    if (!base) return
+    const next = withChoice(base, change)
+    const run = send(pending, next)
+    pending = run
+    void action(function* () {
+      setOptimistic(next)
+      try {
+        yield run
+      } catch (cause) {
+        overlays.notify(refusal(cause, 'Could not save'))
+      }
+    })()
   }
 
   return (
@@ -82,26 +107,31 @@ function AccountPage(props: {
               <Field
                 kind="select"
                 label="Builds I start"
-                value={reaches().preferences.my_builds}
+                value={
+                  preferences()?.my_builds ?? reaches().preferences.my_builds
+                }
                 options={BUILD_EVENTS}
                 onChange={(id) => {
                   const my_builds = buildEvents(id)
-                  if (my_builds) void choose({ my_builds })
+                  if (my_builds) choose({ my_builds })
                 }}
               />
               <Field
                 kind="toggle"
                 label="Builds waiting for my approval"
-                value={reaches().preferences.approvals}
-                onChange={(approvals) => void choose({ approvals })}
+                value={
+                  preferences()?.approvals ?? reaches().preferences.approvals
+                }
+                onChange={(approvals) => choose({ approvals })}
               />
               <Field
                 kind="toggle"
                 label="Releases of apps I follow"
-                value={reaches().preferences.followed_releases}
-                onChange={(followed_releases) =>
-                  void choose({ followed_releases })
+                value={
+                  preferences()?.followed_releases ??
+                  reaches().preferences.followed_releases
                 }
+                onChange={(followed_releases) => choose({ followed_releases })}
               />
             </Section>
             <Show when={reaches().email_available}>
@@ -109,14 +139,17 @@ function AccountPage(props: {
                 <Field
                   kind="toggle"
                   label="Each of these"
-                  value={reaches().preferences.email}
-                  onChange={(email) => void choose({ email })}
+                  value={preferences()?.email ?? reaches().preferences.email}
+                  onChange={(email) => choose({ email })}
                 />
                 <Field
                   kind="toggle"
                   label="A summary every Monday"
-                  value={reaches().preferences.weekly_digest}
-                  onChange={(weekly_digest) => void choose({ weekly_digest })}
+                  value={
+                    preferences()?.weekly_digest ??
+                    reaches().preferences.weekly_digest
+                  }
+                  onChange={(weekly_digest) => choose({ weekly_digest })}
                 />
               </Section>
             </Show>

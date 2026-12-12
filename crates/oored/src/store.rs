@@ -403,6 +403,22 @@ pub async fn write_audit_log(
     Ok(())
 }
 
+/// Fire-and-forget wrapper around [`write_audit_log`] that logs a warning on failure.
+pub async fn audit_event(
+    pool: &SqlitePool,
+    actor_id: Option<&str>,
+    action: &str,
+    resource_type: &str,
+    resource_id: Option<&str>,
+    details: Option<&str>,
+) {
+    if let Err(e) =
+        write_audit_log(pool, actor_id, action, resource_type, resource_id, details).await
+    {
+        tracing::warn!(error = %e, action, resource_type, "failed to write audit log");
+    }
+}
+
 fn row_to_state_file(row: &sqlx::sqlite::SqliteRow) -> anyhow::Result<SetupStateFile> {
     let schema_version: i64 = row.try_get("schema_version")?;
     let instance_id: String = row.try_get("instance_id")?;
@@ -664,6 +680,91 @@ pub(crate) mod test_db {
             .unwrap();
         });
         base
+    }
+
+    /// Reusable live-router test harness backed by a temporary SQLite store.
+    pub(crate) struct TestDaemon {
+        pub(crate) base: String,
+        pub(crate) pool: SqlitePool,
+        pub(crate) client: reqwest::Client,
+        pub(crate) _dir: tempfile::TempDir,
+    }
+
+    impl TestDaemon {
+        /// Starts a daemon with `seed_sql` executed before the router starts.
+        pub(crate) async fn start(seed_sql: &[&'static str]) -> Self {
+            Self::start_with_setup(seed_sql, None).await
+        }
+
+        /// Starts a daemon after initializing setup state (optionally overriding it) and running `seed_sql`.
+        pub(crate) async fn start_with_setup(
+            seed_sql: &[&'static str],
+            setup_state: Option<Option<oore_contract::SetupState>>,
+        ) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let store = super::SetupStore::connect(dir.path().join("data/oore.db"))
+                .await
+                .unwrap();
+            if let Some(override_state) = setup_state {
+                let mut setup = store.init_if_missing().await.unwrap();
+                if let Some(state) = override_state {
+                    setup.setup_state = state;
+                    store.save(&setup).await.unwrap();
+                }
+            }
+            let pool = store.pool().clone();
+            for &statement in seed_sql {
+                sqlx::query(statement).execute(&pool).await.unwrap();
+            }
+            let base = spawn_router(store, vec![7u8; 32]).await;
+            Self {
+                base,
+                pool,
+                client: reqwest::Client::new(),
+                _dir: dir,
+            }
+        }
+
+        pub(crate) async fn session(&self, user_id: &str) -> String {
+            crate::session::SessionStore::new(self.pool.clone())
+                .create_session(user_id, 3600)
+                .await
+                .unwrap()
+        }
+
+        pub(crate) async fn request(
+            &self,
+            method: &str,
+            token: Option<&str>,
+            path: &str,
+            body: Option<serde_json::Value>,
+        ) -> (u16, serde_json::Value) {
+            let url = format!("{}{path}", self.base);
+            let mut req = match method {
+                "GET" => self.client.get(url),
+                "POST" => self.client.post(url),
+                "PUT" => self.client.put(url),
+                "PATCH" => self.client.patch(url),
+                "DELETE" => self.client.delete(url),
+                other => panic!("unsupported method {other}"),
+            };
+            if let Some(token) = token {
+                req = req.bearer_auth(token);
+            }
+            if let Some(body) = body {
+                req = req.json(&body);
+            }
+            let response = req.send().await.unwrap();
+            let status = response.status().as_u16();
+            (
+                status,
+                response.json().await.unwrap_or(serde_json::Value::Null),
+            )
+        }
+
+        pub(crate) async fn get(&self, token: &str, path: &str) -> (u16, serde_json::Value) {
+            self.request("GET", Some(token), path, None).await
+        }
     }
 
     #[tokio::test]

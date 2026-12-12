@@ -162,12 +162,8 @@ pub(crate) fn plan_image(
     };
     let base = config.base.clone().unwrap_or_else(|| base.to_string());
     let platforms = if android_only { "android" } else { "all" };
-    let mut hasher = <sha2::Sha256 as sha2::Digest>::new();
-    for part in [project_id, base.as_str(), flutter_version, platforms, raw] {
-        sha2::Digest::update(&mut hasher, part.as_bytes());
-        sha2::Digest::update(&mut hasher, [0]);
-    }
-    let digest = hex::encode(sha2::Digest::finalize(hasher));
+    let digest =
+        crate::sha256_null_separated(&[project_id, base.as_str(), flutter_version, platforms, raw]);
     Ok(ImagePlan {
         name: format!("oore-flutter-{flutter_version}-{}", &digest[..12]),
         base,
@@ -214,13 +210,9 @@ pub(crate) fn image_registry() -> Option<String> {
 /// build the image differently (another base, or a newer Oore that changed
 /// the script) never pulls an image it would not have built itself.
 pub(crate) fn registry_reference(registry: &str, plan: &ImagePlan) -> String {
-    let mut hasher = <sha2::Sha256 as sha2::Digest>::new();
-    for part in [plan.base.as_str(), provision_script(plan).as_str()] {
-        sha2::Digest::update(&mut hasher, part.as_bytes());
-        sha2::Digest::update(&mut hasher, [0]);
-    }
-    let digest = hex::encode(sha2::Digest::finalize(hasher));
-    let name = plan
+    let digest =
+        crate::sha256_null_separated(&[plan.base.as_str(), provision_script(plan).as_str()]);
+    let name: String = plan
         .name
         .chars()
         .map(|c| {
@@ -230,8 +222,27 @@ pub(crate) fn registry_reference(registry: &str, plan: &ImagePlan) -> String {
                 '-'
             }
         })
-        .collect::<String>();
+        .collect();
     format!("{registry}/{name}:{}", &digest[..16])
+}
+
+/// Starts a streaming `tart` subcommand (`pull` / `push`). `CI` makes Tart
+/// print its percentage on a new line about once a second instead of redrawing
+/// one line, so the progress streams into a build log.
+fn spawn_tart_streamed(
+    tart: &Path,
+    args: &[&str],
+    context: &str,
+) -> anyhow::Result<tokio::process::Child> {
+    tokio::process::Command::new(tart)
+        .args(args)
+        .env("CI", "true")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .with_context(|| format!("failed to start {context}"))
 }
 
 /// Starts `tart push` of a local image to a registry, with progress lines
@@ -241,15 +252,12 @@ pub(crate) fn spawn_push(
     image: &str,
     reference: &str,
 ) -> anyhow::Result<tokio::process::Child> {
-    tokio::process::Command::new(tart)
-        .args(["push", image, reference])
-        .env("CI", "true")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .context("failed to start tart push")
+    spawn_tart_streamed(tart, &["push", image, reference], "tart push")
+}
+
+/// Starts `tart pull` for a registry image.
+pub(crate) fn spawn_pull(tart: &Path, reference: &str) -> anyhow::Result<tokio::process::Child> {
+    spawn_tart_streamed(tart, &["pull", reference], "tart pull")
 }
 
 /// Makes the pulled registry image a local image named `image`, then drops
@@ -299,21 +307,21 @@ yes | flutter doctor --android-licenses > /dev/null || true
 "#
     ));
     if let Some(config) = &plan.config {
-        if !config.brew.is_empty() {
-            let packages = config
-                .brew
+        let quote_joined = |items: &[String]| {
+            items
                 .iter()
                 .map(|p| shell_quote(p))
-                .collect::<Vec<_>>();
-            script.push_str(&format!("brew install {}\n", packages.join(" ")));
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        if !config.brew.is_empty() {
+            script.push_str(&format!("brew install {}\n", quote_joined(&config.brew)));
         }
         if !config.android_packages.is_empty() {
-            let packages = config
-                .android_packages
-                .iter()
-                .map(|p| shell_quote(p))
-                .collect::<Vec<_>>();
-            script.push_str(&format!("yes | sdkmanager {}\n", packages.join(" ")));
+            script.push_str(&format!(
+                "yes | sdkmanager {}\n",
+                quote_joined(&config.android_packages)
+            ));
         }
         for command in &config.setup {
             script.push_str(&format!("/bin/sh -c {}\n", shell_quote(command)));
@@ -323,10 +331,10 @@ yes | flutter doctor --android-licenses > /dev/null || true
     script
 }
 
-async fn local_vms(tart: &Path) -> anyhow::Result<Vec<String>> {
+async fn list_vms(tart: &Path, source: &str) -> anyhow::Result<Vec<String>> {
     let listing = run_tart(
         tart,
-        &["list", "--source", "local", "--quiet"],
+        &["list", "--source", source, "--quiet"],
         TART_QUERY_TIMEOUT,
     )
     .await?;
@@ -337,46 +345,27 @@ async fn local_vms(tart: &Path) -> anyhow::Result<Vec<String>> {
 }
 
 pub(crate) async fn local_image_exists(tart: &Path, name: &str) -> anyhow::Result<bool> {
-    Ok(local_vms(tart).await?.iter().any(|line| line == name))
+    Ok(list_vms(tart, "local")
+        .await?
+        .iter()
+        .any(|line| line == name))
 }
 
 /// Whether Tart's OCI cache already holds the registry image `reference`.
 pub(crate) async fn registry_image_cached(tart: &Path, reference: &str) -> anyhow::Result<bool> {
-    let listing = run_tart(
-        tart,
-        &["list", "--source", "oci", "--quiet"],
-        TART_QUERY_TIMEOUT,
-    )
-    .await?;
-    Ok(listing.lines().any(|line| line.trim() == reference))
+    Ok(list_vms(tart, "oci")
+        .await?
+        .iter()
+        .any(|line| line == reference))
 }
 
-/// Starts `tart pull` for a registry image. `CI` makes Tart print its
-/// percentage on a new line about once a second instead of redrawing one
-/// line, so the progress streams into a build log.
-pub(crate) fn spawn_pull(tart: &Path, reference: &str) -> anyhow::Result<tokio::process::Child> {
-    tokio::process::Command::new(tart)
-        .args(["pull", reference])
-        .env("CI", "true")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .context("failed to start tart pull")
-}
-
-/// Serialises image builds across this host's runners, so two builds that need
-/// the same missing image build it once.
-pub(crate) fn try_lock_image(dir: &Path, image: &str) -> anyhow::Result<Option<fs::File>> {
-    fs::create_dir_all(dir)?;
-    let path = dir.join(format!("image-{}.lock", name_component(image)));
+fn try_lock_file(path: &Path, open_label: &str) -> anyhow::Result<Option<fs::File>> {
     let file = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(&path)
-        .with_context(|| format!("failed to open {}", path.display()))?;
+        .open(path)
+        .with_context(|| format!("failed to open {open_label}{}", path.display()))?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(fs::TryLockError::WouldBlock) => Ok(None),
@@ -384,6 +373,16 @@ pub(crate) fn try_lock_image(dir: &Path, image: &str) -> anyhow::Result<Option<f
             Err(error).with_context(|| format!("failed to lock {}", path.display()))
         }
     }
+}
+
+/// Serialises image builds across this host's runners, so two builds that need
+/// the same missing image build it once.
+pub(crate) fn try_lock_image(dir: &Path, image: &str) -> anyhow::Result<Option<fs::File>> {
+    fs::create_dir_all(dir)?;
+    try_lock_file(
+        &dir.join(format!("image-{}.lock", name_component(image))),
+        "",
+    )
 }
 
 /// Maps the build's Flutter version to a Tart image through the template.
@@ -451,19 +450,8 @@ pub(crate) fn try_acquire_slot(dir: &Path, slots: usize) -> anyhow::Result<Optio
     fs::create_dir_all(dir)
         .with_context(|| format!("failed to create VM slot directory {}", dir.display()))?;
     for index in 0..slots {
-        let path = dir.join(format!("macos-{index}.lock"));
-        let file = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .with_context(|| format!("failed to open VM slot {}", path.display()))?;
-        match file.try_lock() {
-            Ok(()) => return Ok(Some(VmSlot { _lock: file, index })),
-            Err(fs::TryLockError::WouldBlock) => continue,
-            Err(fs::TryLockError::Error(error)) => {
-                return Err(error).with_context(|| format!("failed to lock {}", path.display()));
-            }
+        if let Some(lock) = try_lock_file(&dir.join(format!("macos-{index}.lock")), "VM slot ")? {
+            return Ok(Some(VmSlot { _lock: lock, index }));
         }
     }
     Ok(None)
@@ -565,21 +553,19 @@ fn mount_script(mounts: &[(String, String)]) -> String {
         .join(" && ")
 }
 
+/// rsync partial-transfer statuses (23 when an attribute could not be set, 24
+/// when a file vanished mid-copy) are accepted across virtiofs and active tools.
+const RSYNC_OK: &str = "s=$?; [ $s -eq 0 ] || [ $s -eq 23 ] || [ $s -eq 24 ]";
+
 /// Copies the tree at `from` into `to`, creating `to` if needed. Files that
-/// only exist in `to` are kept. rsync's partial-transfer statuses (23 when an
-/// attribute could not be set, 24 when a file vanished mid-copy) are accepted:
-/// the share cannot take every attribute, and a build tool's daemon may still
-/// be writing. A missing artifact is caught by whoever reads the copy.
+/// only exist in `to` are kept.
 fn copy_tree_script(from: &str, to: &str, excludes: &[&str]) -> String {
-    let excludes = excludes
+    let excludes: String = excludes
         .iter()
         .map(|pattern| format!(" --exclude {}", shell_quote(pattern)))
-        .collect::<String>();
-    let from = shell_quote(from);
-    let to = shell_quote(to);
-    format!(
-        "mkdir -p {to} && {{ /usr/bin/rsync -a{excludes} {from}/ {to}/; s=$?; [ $s -eq 0 ] || [ $s -eq 23 ] || [ $s -eq 24 ]; }}"
-    )
+        .collect();
+    let (from, to) = (shell_quote(from), shell_quote(to));
+    format!("mkdir -p {to} && {{ /usr/bin/rsync -a{excludes} {from}/ {to}/; {RSYNC_OK}; }}")
 }
 
 /// Copies the host workspace share into the guest build directory.
@@ -613,14 +599,7 @@ fn workspace_out_script(workspace: &str, share: &str) -> String {
 
 /// Gradle reads its temp and binary store files back in ways virtiofs does not
 /// keep consistent ("Problems reading data from Binary store"), so a VM build
-/// runs Gradle from a home on the guest disk. The parts of the home that only
-/// ever gain complete entries are copied in from the share and back out after:
-/// downloaded dependencies, transformed artifacts, the build cache and wrapper
-/// distributions. Under the Gradle version's own directory that means the
-/// generated Gradle API jars, compiled build scripts and Kotlin DSL accessors,
-/// and transforms: without them every VM build compiles its `.gradle.kts`
-/// scripts again. The version directory's file hash and metadata stores stay
-/// behind.
+/// runs Gradle from a home on the guest disk.
 const GRADLE_SHARE: &str = "gradle";
 const GUEST_GRADLE_HOME: &str = ".gradle";
 
@@ -632,13 +611,8 @@ const GRADLE_MERGED_DIRS: [&str; 3] = [
     "caches/[0-9]*/generated-gradle-jars",
 ];
 
-/// Gradle directories whose entries are immutable workspaces: Gradle creates
-/// each one in a temporary folder, moves it into place whole, and checks its
-/// files against the hashes in its `metadata.bin` on every use. Merging two
-/// builds' copies of an entry, or leaving a cut-off copy behind, fails every
-/// later build with "The contents of the immutable workspace ... have been
-/// modified". So an entry is copied only when the other side lacks it, into a
-/// hidden staging folder first and then moved into place.
+/// Gradle directories whose entries are immutable workspaces: copied into a
+/// hidden staging folder first and moved into place only when absent.
 const GRADLE_WORKSPACE_DIRS: [&str; 6] = [
     "caches/transforms-*",
     "caches/jars-*",
@@ -652,10 +626,7 @@ const GRADLE_WORKSPACE_DIRS: [&str; 6] = [
 /// place. Copies skip them, so a save in progress or cut off is never read.
 const GRADLE_STAGING_PREFIX: &str = ".oore-incoming-";
 
-/// Copies the reusable parts of the Gradle home at `from` into `to`. The
-/// directory names are globs, as Gradle versions its cache directories. A
-/// workspace directory `to` lacks altogether, as in a fresh VM, is copied and
-/// moved into place as one.
+/// Copies the reusable parts of the Gradle home at `from` into `to`.
 fn gradle_sync_script(from: &str, to: &str) -> String {
     let to = shell_quote(to);
     let rsync = format!(
@@ -663,7 +634,7 @@ fn gradle_sync_script(from: &str, to: &str) -> String {
     );
     format!(
         "cd {from} 2>/dev/null || exit 0; for dir in {merged}; do [ -d \"$dir\" ] || continue; \
-mkdir -p {to}/\"$dir\" && {{ {rsync} \"$dir\"/ {to}/\"$dir\"/; s=$?; [ $s -eq 0 ] || [ $s -eq 23 ] || [ $s -eq 24 ]; }} || exit 1; done; \
+mkdir -p {to}/\"$dir\" && {{ {rsync} \"$dir\"/ {to}/\"$dir\"/; {RSYNC_OK}; }} || exit 1; done; \
 for dir in {workspaces}; do [ -d \"$dir\" ] || continue; target={to}/\"$dir\"; \
 if [ ! -e \"$target\" ]; then mkdir -p \"${{target%/*}}\" && tmp=$(mktemp -d \"${{target%/*}}/{GRADLE_STAGING_PREFIX}XXXXXX\") || exit 1; \
 if {rsync} \"$dir\"/ \"$tmp\"/ && [ ! -e \"$target\" ]; then mv \"$tmp\" \"$target\"; fi; rm -rf \"$tmp\" \"$target/${{tmp##*/}}\"; continue; fi; \
@@ -679,8 +650,6 @@ rm -rf \"$tmp\" {to}/\"$entry\"/\"${{tmp##*/}}\"; done; done",
 
 /// Gives the guest Gradle home the host's `gradle.properties`, as a host
 /// build gets, and turns Gradle's build cache on unless that file decides.
-/// Every build starts from a fresh checkout, so task outputs are only reused
-/// through the build cache.
 fn gradle_properties_script(shared: &str, local: &str) -> String {
     let source = shell_quote(&format!("{shared}/gradle.properties"));
     let target = shell_quote(&format!("{local}/gradle.properties"));
@@ -690,29 +659,18 @@ fn gradle_properties_script(shared: &str, local: &str) -> String {
     )
 }
 
-/// Xcode's DerivedData, kept per project on the host. Its build database is
-/// SQLite, which needs locking the share does not give, so Xcode works in its
-/// default folder on the guest disk and the folder is copied in and back out.
-/// Swift packages Xcode resolved (`SourcePackages`) come back with it, so a
-/// build does not clone them again.
+/// Xcode's DerivedData, kept per project on the host.
 const DERIVED_DATA_SHARE: &str = "derived-data";
 const GUEST_DERIVED_DATA: &str = "Library/Developer/Xcode/DerivedData";
-
-/// The saved DerivedData lives in one of two folders under the share, and
-/// `current` names the complete one. A save mirrors the guest's folder into
-/// the other one and only then switches `current`, so a save that is cut off
-/// leaves the last complete copy in place. Mirroring over the older copy
-/// keeps a save incremental.
 const DERIVED_DATA_CURRENT: &str = "current";
 
 /// Saves the guest's DerivedData at `from` to the share at `to`. Also drops
 /// what the share held before it had two folders.
 fn derived_data_save_script(from: &str, to: &str) -> String {
-    let from = shell_quote(from);
-    let to = shell_quote(to);
+    let (from, to) = (shell_quote(from), shell_quote(to));
     format!(
         "[ -d {from} ] || exit 0; cur=$(cat {to}/{DERIVED_DATA_CURRENT} 2>/dev/null); if [ \"$cur\" = a ]; then next=b; else next=a; fi; \
-mkdir -p {to}/\"$next\" && {{ /usr/bin/rsync -a --delete {from}/ {to}/\"$next\"/; s=$?; [ $s -eq 0 ] || [ $s -eq 23 ] || [ $s -eq 24 ]; }} || exit 1; \
+mkdir -p {to}/\"$next\" && {{ /usr/bin/rsync -a --delete {from}/ {to}/\"$next\"/; {RSYNC_OK}; }} || exit 1; \
 printf %s \"$next\" > {to}/.{DERIVED_DATA_CURRENT}.tmp && mv {to}/.{DERIVED_DATA_CURRENT}.tmp {to}/{DERIVED_DATA_CURRENT} || exit 1; \
 for entry in {to}/* {to}/.[!.]*; do case \"${{entry##*/}}\" in a|b|{DERIVED_DATA_CURRENT}|'.[!.]*'|'*') ;; *) rm -rf \"$entry\";; esac; done"
     )
@@ -721,20 +679,13 @@ for entry in {to}/* {to}/.[!.]*; do case \"${{entry##*/}}\" in a|b|{DERIVED_DATA
 /// Copies the complete saved DerivedData at `from` to the guest folder `to`,
 /// printing `restored` when there was one.
 fn derived_data_restore_script(from: &str, to: &str) -> String {
-    let from = shell_quote(from);
-    let to = shell_quote(to);
+    let (from, to) = (shell_quote(from), shell_quote(to));
     format!(
         "cur=$(cat {from}/{DERIVED_DATA_CURRENT} 2>/dev/null); case \"$cur\" in a|b) ;; *) exit 0;; esac; [ -d {from}/\"$cur\" ] || exit 0; \
-mkdir -p {to} && {{ /usr/bin/rsync -a --delete {from}/\"$cur\"/ {to}/; s=$?; [ $s -eq 0 ] || [ $s -eq 23 ] || [ $s -eq 24 ]; }} && echo restored"
+mkdir -p {to} && {{ /usr/bin/rsync -a --delete {from}/\"$cur\"/ {to}/; {RSYNC_OK}; }} && echo restored"
     )
 }
 
-/// Android SDK packages a build installs (Gradle fetches the platforms, build
-/// tools, NDK and CMake a project asks for) would land on the guest disk and
-/// be downloaded again by the next build. Packages the image does not have are
-/// saved to the share by `sdkmanager` path, such as `platforms/android-34`,
-/// and copied into later VMs. Each package is copied under a hidden name and
-/// renamed when complete, so an interrupted copy is never taken for a package.
 const ANDROID_SDK_SHARE: &str = "android-sdk";
 const ANDROID_SDK_PARENTS: &str = "platforms build-tools ndk cmake";
 /// Lists the image's own packages, so only packages a build added are saved.
@@ -743,36 +694,32 @@ const ANDROID_SDK_BASELINE: &str = ".oore-android-sdk-image";
 /// Copies `$src` to `$parent/$name` under `dest_root` atomically.
 fn android_package_copy(dest_root: &str) -> String {
     format!(
-        "tmp={dest_root}/\"$parent/.$name.partial\"; rm -rf \"$tmp\" && mkdir -p {dest_root}/\"$parent\" && {{ /usr/bin/rsync -a \"$src\"/ \"$tmp\"/; s=$?; [ $s -eq 0 ] || [ $s -eq 23 ] || [ $s -eq 24 ]; }} && mv \"$tmp\" {dest_root}/\"$parent/$name\""
+        "tmp={dest_root}/\"$parent/.$name.partial\"; rm -rf \"$tmp\" && mkdir -p {dest_root}/\"$parent\" && {{ /usr/bin/rsync -a \"$src\"/ \"$tmp\"/; {RSYNC_OK}; }} && mv \"$tmp\" {dest_root}/\"$parent/$name\""
     )
 }
 
 /// Records the image's packages, then copies in every saved package the image
 /// lacks. Prints the `sdkmanager` name of each restored package.
 fn android_sdk_in_script(share: &str, sdk: &str, baseline: &str) -> String {
-    let share = shell_quote(share);
-    let sdk = shell_quote(sdk);
+    let (share, sdk, baseline) = (shell_quote(share), shell_quote(sdk), shell_quote(baseline));
     format!(
         "cd {sdk} || exit 0; : > {baseline}; for parent in {ANDROID_SDK_PARENTS}; do for p in \"$parent\"/*; do [ -d \"$p\" ] && echo \"$p\" >> {baseline}; done; for src in {share}/\"$parent\"/*; do [ -d \"$src\" ] || continue; name=\"${{src##*/}}\"; [ -e \"$parent/$name\" ] && continue; {} && echo \"$parent;$name\"; done; done; exit 0",
         android_package_copy(&sdk),
-        baseline = shell_quote(baseline),
     )
 }
 
 /// Saves every package the image did not have and the share does not hold yet.
 fn android_sdk_out_script(sdk: &str, share: &str, baseline: &str) -> String {
-    let share = shell_quote(share);
-    let sdk = shell_quote(sdk);
+    let (share, sdk, baseline) = (shell_quote(share), shell_quote(sdk), shell_quote(baseline));
     format!(
         "cd {sdk} && [ -f {baseline} ] || exit 0; for parent in {ANDROID_SDK_PARENTS}; do for src in \"$parent\"/*; do [ -d \"$src\" ] || continue; name=\"${{src##*/}}\"; grep -qxF \"$src\" {baseline} && continue; [ -e {share}/\"$src\" ] && continue; {} || exit 1; done; done",
         android_package_copy(&share),
-        baseline = shell_quote(baseline),
     )
 }
 
 /// Formats VM start phases as `  vm start: 1m 12s (clone 2s, boot 31s, ...)`.
 fn setup_note(times: &[(&str, Duration)]) -> String {
-    let total = times.iter().map(|(_, took)| *took).sum::<Duration>();
+    let total: Duration = times.iter().map(|(_, took)| *took).sum();
     let parts = times
         .iter()
         .map(|(what, took)| format!("{what} {}", format_seconds(*took)))
@@ -803,7 +750,7 @@ pub(crate) struct VmSweep {
 pub(crate) async fn delete_stale_vms(tart: &Path, runner_id: &str) -> anyhow::Result<VmSweep> {
     let prefix = runner_vm_prefix(runner_id);
     let mut sweep = VmSweep::default();
-    for name in local_vms(tart).await? {
+    for name in list_vms(tart, "local").await? {
         if !name.starts_with(&prefix) {
             continue;
         }
@@ -821,65 +768,61 @@ const BUILT_IMAGE_PREFIX: &str = "oore-flutter-";
 /// Days an image the runner built may go unused before it is deleted.
 pub(crate) const IMAGE_MAX_AGE_ENV: &str = "OORE_TART_IMAGE_MAX_AGE_DAYS";
 const DEFAULT_IMAGE_MAX_AGE_DAYS: u64 = 30;
-
-/// How long a built image may go unused; `None` turns pruning off.
-pub(crate) fn image_max_age() -> Option<Duration> {
-    let days = std::env::var(IMAGE_MAX_AGE_ENV)
-        .ok()
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_IMAGE_MAX_AGE_DAYS);
-    (days > 0).then(|| Duration::from_secs(days * 24 * 60 * 60))
-}
-
-/// Days a project's warm image is reused before the next build starts from
-/// the plain image again, which bounds how far its caches grow. 0 turns warm
-/// images off.
+/// Days a project's warm image is reused before starting from the plain image again.
 pub(crate) const WARM_IMAGE_MAX_AGE_ENV: &str = "OORE_TART_WARM_IMAGE_MAX_AGE_DAYS";
 const DEFAULT_WARM_IMAGE_MAX_AGE_DAYS: u64 = 7;
 
-/// How long a warm image is reused; `None` turns warm images off.
-pub(crate) fn warm_image_max_age() -> Option<Duration> {
-    let days = std::env::var(WARM_IMAGE_MAX_AGE_ENV)
+fn env_days_duration(var: &str, default_days: u64) -> Option<Duration> {
+    let days = std::env::var(var)
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_WARM_IMAGE_MAX_AGE_DAYS);
+        .unwrap_or(default_days);
     (days > 0).then(|| Duration::from_secs(days * 24 * 60 * 60))
 }
 
-/// The warm image for `project_id` built on `image`: the VM of the project's
-/// last good build, with its Gradle home, DerivedData and Android SDK packages
-/// left on the VM disk, so the next build clones them instead of copying them
-/// in over virtiofs. The name carries the built-image prefix, so unused warm
-/// images are pruned like any other.
+/// How long a built image may go unused; `None` turns pruning off.
+pub(crate) fn image_max_age() -> Option<Duration> {
+    env_days_duration(IMAGE_MAX_AGE_ENV, DEFAULT_IMAGE_MAX_AGE_DAYS)
+}
+
+/// How long a warm image is reused; `None` turns warm images off.
+pub(crate) fn warm_image_max_age() -> Option<Duration> {
+    env_days_duration(WARM_IMAGE_MAX_AGE_ENV, DEFAULT_WARM_IMAGE_MAX_AGE_DAYS)
+}
+
+/// The warm image for `project_id` built on `image`.
 pub(crate) fn warm_image_name(image: &str, project_id: &str) -> String {
-    let mut hasher = <sha2::Sha256 as sha2::Digest>::new();
-    for part in [image, project_id] {
-        sha2::Digest::update(&mut hasher, part.as_bytes());
-        sha2::Digest::update(&mut hasher, [0]);
-    }
-    let digest = hex::encode(sha2::Digest::finalize(hasher));
+    let digest = crate::sha256_null_separated(&[image, project_id]);
     format!("{BUILT_IMAGE_PREFIX}warm-{}", &digest[..16])
 }
 
-fn warm_created_path(dir: &Path, image: &str) -> PathBuf {
-    dir.join(format!("image-{}.created", name_component(image)))
+fn image_stamp_path(dir: &Path, image: &str, ext: &str) -> PathBuf {
+    dir.join(format!("image-{}.{ext}", name_component(image)))
 }
 
-/// When the warm image's line began: the build that started from the plain
-/// image. A warm image passed on from build to build keeps that time.
-pub(crate) fn read_warm_created(dir: &Path, image: &str) -> Option<i64> {
-    fs::read_to_string(warm_created_path(dir, image))
+fn read_image_stamp(dir: &Path, image: &str, ext: &str) -> Option<i64> {
+    fs::read_to_string(image_stamp_path(dir, image, ext))
         .ok()?
         .trim()
         .parse()
         .ok()
 }
 
-pub(crate) fn write_warm_created(dir: &Path, image: &str, created: i64) -> anyhow::Result<()> {
+fn write_image_stamp(dir: &Path, image: &str, ext: &str, value: i64) -> anyhow::Result<()> {
     fs::create_dir_all(dir)?;
-    let path = warm_created_path(dir, image);
-    fs::write(&path, created.to_string())
+    let path = image_stamp_path(dir, image, ext);
+    fs::write(&path, value.to_string())
         .with_context(|| format!("failed to write {}", path.display()))
+}
+
+/// When the warm image's line began: the build that started from the plain
+/// image. A warm image passed on from build to build keeps that time.
+pub(crate) fn read_warm_created(dir: &Path, image: &str) -> Option<i64> {
+    read_image_stamp(dir, image, "created")
+}
+
+pub(crate) fn write_warm_created(dir: &Path, image: &str, created: i64) -> anyhow::Result<()> {
+    write_image_stamp(dir, image, "created", created)
 }
 
 /// Whether a build may start from the warm image: it exists, and its line is
@@ -894,33 +837,18 @@ pub(crate) async fn delete_warm_image(tart: &Path, dir: &Path, image: &str) -> a
         return Ok(());
     };
     run_tart(tart, &["delete", image], TART_QUERY_TIMEOUT).await?;
-    let _ = fs::remove_file(warm_created_path(dir, image));
+    let _ = fs::remove_file(image_stamp_path(dir, image, "created"));
     Ok(())
 }
 
-fn image_use_path(dir: &Path, image: &str) -> PathBuf {
-    dir.join(format!("image-{}.used", name_component(image)))
-}
-
-fn read_image_use(dir: &Path, image: &str) -> Option<i64> {
-    fs::read_to_string(image_use_path(dir, image))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
-}
-
 pub(crate) fn write_image_use(dir: &Path, image: &str, now: i64) -> anyhow::Result<()> {
-    fs::create_dir_all(dir)?;
-    let path = image_use_path(dir, image);
-    fs::write(&path, now.to_string()).with_context(|| format!("failed to write {}", path.display()))
+    write_image_stamp(dir, image, "used", now)
 }
 
 /// Records that a build is about to use `image`, so pruning keeps it. Waits
 /// briefly for the image's lock, so a prune that is deleting the image right
 /// now finishes first and the build then finds the image missing and builds
-/// it again. An image build holds the same lock for much longer; then the
-/// image does not exist yet and there is nothing to prune.
+/// it again.
 pub(crate) async fn record_image_use(dir: &Path, image: &str, now: i64) -> anyhow::Result<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let _lock = loop {
@@ -956,7 +884,7 @@ pub(crate) async fn prune_unused_images(
     now: i64,
 ) -> anyhow::Result<ImagePrune> {
     let mut prune = ImagePrune::default();
-    for image in local_vms(tart).await? {
+    for image in list_vms(tart, "local").await? {
         if !image.starts_with(BUILT_IMAGE_PREFIX) {
             continue;
         }
@@ -964,17 +892,16 @@ pub(crate) async fn prune_unused_images(
         if let Some(max_age) = max_age
             && let Some(_lock) = try_lock_image(dir, &image)?
         {
-            match read_image_use(dir, &image) {
-                Some(used) => {
-                    delete = now.saturating_sub(used) > max_age.as_secs() as i64;
-                }
+            match read_image_stamp(dir, &image, "used") {
+                Some(used) => delete = now.saturating_sub(used) > max_age.as_secs() as i64,
                 None => write_image_use(dir, &image, now)?,
             }
             if delete {
                 match run_tart(tart, &["delete", &image], TART_QUERY_TIMEOUT).await {
                     Ok(_) => {
-                        let _ = fs::remove_file(image_use_path(dir, &image));
-                        let _ = fs::remove_file(warm_created_path(dir, &image));
+                        for ext in ["used", "created"] {
+                            let _ = fs::remove_file(image_stamp_path(dir, &image, ext));
+                        }
                         prune.deleted.push(image.clone());
                     }
                     Err(error) => {
@@ -1647,6 +1574,63 @@ impl Drop for TartVm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TempDir;
+
+    fn run_sh(script: &str) -> std::process::Output {
+        Command::new("/bin/sh")
+            .args(["-c", script])
+            .output()
+            .unwrap()
+    }
+
+    fn run_sh_ok(script: &str) -> String {
+        let output = run_sh(script);
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    /// A stand-in `tart` that logs its arguments, lists `vms`, fails to
+    /// delete `stuck` and hangs on `exec`.
+    fn fake_tart(dir: &TempDir, vms: &[&str], stuck: &str) -> PathBuf {
+        let log = dir.join("calls.log");
+        dir.write_exec(
+            "tart",
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> {log}\ncase \"$1\" in\n  list) printf '%s\\n' {vms} ;;\n  delete) [ \"$2\" = {stuck} ] && {{ echo locked >&2; exit 1; }} ;;\n  exec) exec sleep 600 ;;\nesac\nexit 0\n",
+                log = shell_quote(log.to_str().unwrap()),
+                vms = vms.iter().map(|vm| shell_quote(vm)).collect::<Vec<_>>().join(" "),
+                stuck = shell_quote(stuck),
+            ),
+        )
+    }
+
+    fn fake_tart_calls(dir: &TempDir) -> Vec<String> {
+        fs::read_to_string(dir.join("calls.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn test_vm(tart: PathBuf, caches_on_disk: bool) -> TartVm {
+        TartVm {
+            tart,
+            name: "oore-r1-build".to_string(),
+            run: None,
+            run_stderr: Arc::new(Mutex::new(String::new())),
+            guest_workspace: String::new(),
+            guest_share: String::new(),
+            guest_env: Vec::new(),
+            gradle_sync: None,
+            derived_data_sync: None,
+            android_sdk_sync: None,
+            cache_notes: Vec::new(),
+            setup_times: Vec::new(),
+            released: false,
+            copy_timeout: Duration::from_secs(1),
+            caches_on_disk,
+        }
+    }
 
     #[test]
     fn shared_images_are_tagged_by_how_they_are_built() {
@@ -1675,30 +1659,33 @@ mod tests {
 
     #[test]
     fn resolves_image_from_flutter_version() {
-        assert_eq!(
-            resolve_image(DEFAULT_IMAGE_TEMPLATE, "3.47.7").unwrap(),
-            "oore-flutter-3.47.7"
-        );
-        assert_eq!(
-            resolve_image("ghcr.io/acme/flutter:{flutter}-xcode26", "3.47.7").unwrap(),
-            "ghcr.io/acme/flutter:3.47.7-xcode26"
-        );
-        assert_eq!(
-            resolve_image("fixed-image", "stable").unwrap(),
-            "fixed-image"
-        );
+        for (template, version, expected) in [
+            (DEFAULT_IMAGE_TEMPLATE, "3.47.7", "oore-flutter-3.47.7"),
+            (
+                "ghcr.io/acme/flutter:{flutter}-xcode26",
+                "3.47.7",
+                "ghcr.io/acme/flutter:3.47.7-xcode26",
+            ),
+            ("fixed-image", "stable", "fixed-image"),
+        ] {
+            assert_eq!(resolve_image(template, version).unwrap(), expected);
+        }
         assert!(resolve_image(DEFAULT_IMAGE_TEMPLATE, "3.47.7; rm -rf /").is_err());
         assert!(resolve_image(DEFAULT_IMAGE_TEMPLATE, "").is_err());
     }
 
     #[test]
     fn accepts_pinned_tart_release_or_newer() {
-        assert!(version_is_supported("2.41.1"));
-        assert!(version_is_supported("2.42.0"));
-        assert!(version_is_supported("3.0.0"));
-        assert!(!version_is_supported("2.41.0"));
-        assert!(!version_is_supported("2.9.9"));
-        assert!(!version_is_supported("garbage"));
+        for (version, supported) in [
+            ("2.41.1", true),
+            ("2.42.0", true),
+            ("3.0.0", true),
+            ("2.41.0", false),
+            ("2.9.9", false),
+            ("garbage", false),
+        ] {
+            assert_eq!(version_is_supported(version), supported, "{version}");
+        }
     }
 
     #[test]
@@ -1745,63 +1732,43 @@ mod tests {
 
     #[test]
     fn repository_image_config_gets_a_project_scoped_image() {
-        let shared = plan_image(
-            DEFAULT_IMAGE_TEMPLATE,
-            "base:1",
-            "3.47.7",
-            false,
-            "p1",
-            None,
-        )
-        .unwrap();
+        let plan = |android_only, project, cfg| {
+            plan_image(
+                DEFAULT_IMAGE_TEMPLATE,
+                "base:1",
+                "3.47.7",
+                android_only,
+                project,
+                cfg,
+            )
+            .unwrap()
+        };
+        let shared = plan(false, "p1", None);
         assert_eq!(shared.name, "oore-flutter-3.47.7");
         assert_eq!(shared.base, "base:1");
 
         let raw = "version: 1\nbrew: [jq]\n";
         let config = oore_contract::parse_vm_image_yaml(raw).unwrap();
-        let own = plan_image(
-            DEFAULT_IMAGE_TEMPLATE,
-            "base:1",
-            "3.47.7",
-            false,
-            "p1",
-            Some((raw, config.clone())),
-        )
-        .unwrap();
+        let own = plan(false, "p1", Some((raw, config.clone())));
         assert!(own.name.starts_with("oore-flutter-3.47.7-"));
         assert_eq!(own.name.len(), "oore-flutter-3.47.7-".len() + 12);
-        let other_project = plan_image(
-            DEFAULT_IMAGE_TEMPLATE,
-            "base:1",
-            "3.47.7",
-            false,
-            "p2",
-            Some((raw, config.clone())),
-        )
-        .unwrap();
-        assert_ne!(own.name, other_project.name);
-        let android = plan_image(
-            DEFAULT_IMAGE_TEMPLATE,
-            "base:1",
-            "3.47.7",
-            true,
-            "p1",
-            Some((raw, config)),
-        )
-        .unwrap();
-        assert_ne!(own.name, android.name);
+        assert_ne!(
+            own.name,
+            plan(false, "p2", Some((raw, config.clone()))).name
+        );
+        assert_ne!(own.name, plan(true, "p1", Some((raw, config))).name);
     }
 
     #[test]
     fn mounts_use_the_full_mount_virtiofs_path() {
         let script = mount_script(&[
             (
-                "oore-workspace".to_string(),
-                "/Users/admin/oore-workspace".to_string(),
+                "oore-workspace".into(),
+                "/Users/admin/oore-workspace".into(),
             ),
             (
-                "oore-cache-pub".to_string(),
-                "/Users/admin/oore-cache/pub".to_string(),
+                "oore-cache-pub".into(),
+                "/Users/admin/oore-cache/pub".into(),
             ),
         ]);
         assert_eq!(
@@ -1838,13 +1805,6 @@ mod tests {
         assert!(properties.contains("echo 'org.gradle.caching=true' >> '/l/gradle.properties'"));
     }
 
-    fn run_sh(script: &str) -> std::process::Output {
-        Command::new("/bin/sh")
-            .args(["-c", script])
-            .output()
-            .unwrap()
-    }
-
     /// Runs the copy scripts against temp directories where rsync sits at the
     /// macOS path the scripts call.
     #[test]
@@ -1852,30 +1812,28 @@ mod tests {
         if !Path::new("/usr/bin/rsync").is_file() {
             return;
         }
-        let root = std::env::temp_dir().join(format!("oore-tart-cache-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = TempDir::new("oore-tart-cache");
         let path = |rel: &str| root.join(rel).to_str().unwrap().to_string();
-        let write = |rel: &str, body: &str| {
-            let file = root.join(rel);
-            fs::create_dir_all(file.parent().unwrap()).unwrap();
-            fs::write(file, body).unwrap();
+        let names = |dir: &Path| -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
         };
 
         // Gradle: complete entries go both ways, locks and per-version stores do not.
-        write("gradle-share/caches/modules-2/files-2.1/a.jar", "a");
-        write("gradle-share/caches/modules-2/modules-2.lock", "");
-        write(
+        root.write("gradle-share/caches/modules-2/files-2.1/a.jar", "a");
+        root.write("gradle-share/caches/modules-2/modules-2.lock", "");
+        root.write(
             "gradle-share/gradle.properties",
             "systemProp.https.proxyHost=proxy\n",
         );
-        assert!(
-            run_sh(&gradle_sync_script(
-                &path("gradle-share"),
-                &path("gradle-local")
-            ))
-            .status
-            .success()
-        );
+        run_sh_ok(&gradle_sync_script(
+            &path("gradle-share"),
+            &path("gradle-local"),
+        ));
         assert!(
             root.join("gradle-local/caches/modules-2/files-2.1/a.jar")
                 .is_file()
@@ -1885,88 +1843,76 @@ mod tests {
                 .join("gradle-local/caches/modules-2/modules-2.lock")
                 .exists()
         );
-        assert!(
-            run_sh(&gradle_properties_script(
-                &path("gradle-share"),
-                &path("gradle-local")
-            ))
-            .status
-            .success()
-        );
+        run_sh_ok(&gradle_properties_script(
+            &path("gradle-share"),
+            &path("gradle-local"),
+        ));
         assert_eq!(
             fs::read_to_string(root.join("gradle-local/gradle.properties")).unwrap(),
             "systemProp.https.proxyHost=proxy\norg.gradle.caching=true\n"
         );
-        write("gradle-local/caches/transforms-4/abc/result.jar", "t");
-        write("gradle-local/caches/build-cache-1/0123", "c");
-        write("gradle-local/caches/8.14/fileHashes/fileHashes.bin", "h");
-        write(
-            "gradle-local/caches/8.14/kotlin-dsl/accessors/abc/a.jar",
-            "k",
-        );
-        write(
-            "gradle-local/caches/8.14/generated-gradle-jars/gradle-api-8.14.jar",
-            "g",
-        );
-        assert!(
-            run_sh(&gradle_sync_script(
-                &path("gradle-local"),
-                &path("gradle-share")
-            ))
-            .status
-            .success()
-        );
-        assert!(
-            root.join("gradle-share/caches/transforms-4/abc/result.jar")
-                .is_file()
-        );
-        assert!(
-            root.join("gradle-share/caches/build-cache-1/0123")
-                .is_file()
-        );
-        assert!(
-            root.join("gradle-share/caches/8.14/kotlin-dsl/accessors/abc/a.jar")
-                .is_file()
-        );
-        assert!(
-            root.join("gradle-share/caches/8.14/generated-gradle-jars/gradle-api-8.14.jar")
-                .is_file()
-        );
+        for (rel, body) in [
+            ("gradle-local/caches/transforms-4/abc/result.jar", "t"),
+            ("gradle-local/caches/build-cache-1/0123", "c"),
+            ("gradle-local/caches/8.14/fileHashes/fileHashes.bin", "h"),
+            (
+                "gradle-local/caches/8.14/kotlin-dsl/accessors/abc/a.jar",
+                "k",
+            ),
+            (
+                "gradle-local/caches/8.14/generated-gradle-jars/gradle-api-8.14.jar",
+                "g",
+            ),
+        ] {
+            root.write(rel, body);
+        }
+        run_sh_ok(&gradle_sync_script(
+            &path("gradle-local"),
+            &path("gradle-share"),
+        ));
+        for kept in [
+            "gradle-share/caches/transforms-4/abc/result.jar",
+            "gradle-share/caches/build-cache-1/0123",
+            "gradle-share/caches/8.14/kotlin-dsl/accessors/abc/a.jar",
+            "gradle-share/caches/8.14/generated-gradle-jars/gradle-api-8.14.jar",
+        ] {
+            assert!(root.join(kept).is_file(), "{kept}");
+        }
         assert!(!root.join("gradle-share/caches/8.14/fileHashes").exists());
 
         // Immutable workspaces are copied whole, never merged into an entry
         // the other side already has, and staging folders are never read.
-        write("gradle-share/caches/9.3.1/transforms/w1/metadata.bin", "A");
-        write(
-            "gradle-share/caches/9.3.1/transforms/w1/transformed/out",
-            "A",
-        );
-        write("gradle-local/caches/9.3.1/transforms/w1/metadata.bin", "B");
-        write(
-            "gradle-local/caches/9.3.1/transforms/w1/transformed/out",
-            "B",
-        );
-        write(
-            "gradle-local/caches/9.3.1/transforms/w1/transformed/extra",
-            "B",
-        );
-        write("gradle-local/caches/9.3.1/transforms/w2/metadata.bin", "C");
-        write(
-            "gradle-local/caches/9.3.1/transforms/w2/transformed/out",
-            "C",
-        );
-        write(
-            "gradle-local/caches/9.3.1/transforms/.oore-incoming-cut/partial",
-            "",
-        );
-        assert!(
-            run_sh(&gradle_sync_script(
-                &path("gradle-local"),
-                &path("gradle-share")
-            ))
-            .status
-            .success()
-        );
+        for (rel, body) in [
+            ("gradle-share/caches/9.3.1/transforms/w1/metadata.bin", "A"),
+            (
+                "gradle-share/caches/9.3.1/transforms/w1/transformed/out",
+                "A",
+            ),
+            ("gradle-local/caches/9.3.1/transforms/w1/metadata.bin", "B"),
+            (
+                "gradle-local/caches/9.3.1/transforms/w1/transformed/out",
+                "B",
+            ),
+            (
+                "gradle-local/caches/9.3.1/transforms/w1/transformed/extra",
+                "B",
+            ),
+            ("gradle-local/caches/9.3.1/transforms/w2/metadata.bin", "C"),
+            (
+                "gradle-local/caches/9.3.1/transforms/w2/transformed/out",
+                "C",
+            ),
+            (
+                "gradle-local/caches/9.3.1/transforms/.oore-incoming-cut/partial",
+                "",
+            ),
+        ] {
+            root.write(rel, body);
+        }
+        run_sh_ok(&gradle_sync_script(
+            &path("gradle-local"),
+            &path("gradle-share"),
+        ));
         let shared = root.join("gradle-share/caches/9.3.1/transforms");
         assert_eq!(
             fs::read_to_string(shared.join("w1/metadata.bin")).unwrap(),
@@ -1977,31 +1923,19 @@ mod tests {
             fs::read_to_string(shared.join("w2/transformed/out")).unwrap(),
             "C"
         );
-        let names = |dir: &Path| -> Vec<String> {
-            let mut names: Vec<String> = fs::read_dir(dir)
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-                .collect();
-            names.sort();
-            names
-        };
         assert_eq!(names(&shared), ["w1", "w2"]);
         assert_eq!(names(&shared.join("w2")), ["metadata.bin", "transformed"]);
 
         // A fresh home takes a workspace directory whole, without staging
         // folders a save left in the share.
-        write(
+        root.write(
             "gradle-share/caches/9.3.1/transforms/.oore-incoming-cut/partial",
             "",
         );
-        assert!(
-            run_sh(&gradle_sync_script(
-                &path("gradle-share"),
-                &path("gradle-fresh")
-            ))
-            .status
-            .success()
-        );
+        run_sh_ok(&gradle_sync_script(
+            &path("gradle-share"),
+            &path("gradle-fresh"),
+        ));
         let fresh = root.join("gradle-fresh/caches/9.3.1");
         assert_eq!(names(&fresh), ["transforms"]);
         assert_eq!(names(&fresh.join("transforms")), ["w1", "w2"]);
@@ -2011,44 +1945,35 @@ mod tests {
         );
 
         // A project that turns the build cache off keeps it off.
-        write(
+        root.write(
             "gradle-share/gradle.properties",
             "org.gradle.caching=false\n",
         );
-        assert!(
-            run_sh(&gradle_properties_script(
-                &path("gradle-share"),
-                &path("gradle-local")
-            ))
-            .status
-            .success()
-        );
+        run_sh_ok(&gradle_properties_script(
+            &path("gradle-share"),
+            &path("gradle-local"),
+        ));
         assert_eq!(
             fs::read_to_string(root.join("gradle-local/gradle.properties")).unwrap(),
             "org.gradle.caching=false\n"
         );
 
         // Android SDK: only packages the image lacked are saved, and restored later.
-        write("sdk/platforms/android-36/package.xml", "image");
+        root.write("sdk/platforms/android-36/package.xml", "image");
         let baseline = path("baseline");
-        let first = run_sh(&android_sdk_in_script(
+        let first = run_sh_ok(&android_sdk_in_script(
             &path("sdk-share"),
             &path("sdk"),
             &baseline,
         ));
-        assert!(first.status.success());
-        assert!(String::from_utf8_lossy(&first.stdout).trim().is_empty());
-        write("sdk/platforms/android-34/package.xml", "34");
-        write("sdk/cmake/3.22.1/bin/cmake", "cmake");
-        assert!(
-            run_sh(&android_sdk_out_script(
-                &path("sdk"),
-                &path("sdk-share"),
-                &baseline
-            ))
-            .status
-            .success()
-        );
+        assert!(first.trim().is_empty());
+        root.write("sdk/platforms/android-34/package.xml", "34");
+        root.write("sdk/cmake/3.22.1/bin/cmake", "cmake");
+        run_sh_ok(&android_sdk_out_script(
+            &path("sdk"),
+            &path("sdk-share"),
+            &baseline,
+        ));
         assert!(
             root.join("sdk-share/platforms/android-34/package.xml")
                 .is_file()
@@ -2057,18 +1982,14 @@ mod tests {
         assert!(!root.join("sdk-share/platforms/android-36").exists());
 
         fs::remove_dir_all(root.join("sdk")).unwrap();
-        write("sdk/platforms/android-36/package.xml", "image");
-        write("sdk-share/ndk/.27.0.partial/half", "x");
-        let second = run_sh(&android_sdk_in_script(
+        root.write("sdk/platforms/android-36/package.xml", "image");
+        root.write("sdk-share/ndk/.27.0.partial/half", "x");
+        let second = run_sh_ok(&android_sdk_in_script(
             &path("sdk-share"),
             &path("sdk"),
             &baseline,
         ));
-        assert!(second.status.success());
-        let mut restored = String::from_utf8_lossy(&second.stdout)
-            .lines()
-            .map(str::to_string)
-            .collect::<Vec<_>>();
+        let mut restored: Vec<&str> = second.lines().collect();
         restored.sort();
         assert_eq!(restored, ["cmake;3.22.1", "platforms;android-34"]);
         assert!(root.join("sdk/platforms/android-34/package.xml").is_file());
@@ -2081,15 +2002,15 @@ mod tests {
         );
 
         // DerivedData mirrors, so files Xcode dropped leave the saved copy too.
-        write("dd-share/Runner-old/legacy", "l");
-        write("dd-local/Runner-abc/Build/old.o", "o");
-        write(
+        root.write("dd-share/Runner-old/legacy", "l");
+        root.write("dd-local/Runner-abc/Build/old.o", "o");
+        root.write(
             "dd-local/Runner-abc/SourcePackages/checkouts/firebase/x",
             "f",
         );
         let save = derived_data_save_script(&path("dd-local"), &path("dd-share"));
         let restore = derived_data_restore_script(&path("dd-share"), &path("dd-restored"));
-        assert!(run_sh(&save).status.success());
+        run_sh_ok(&save);
         assert_eq!(
             fs::read_to_string(root.join("dd-share/current")).unwrap(),
             "a"
@@ -2097,14 +2018,12 @@ mod tests {
         // The copy from before the two folders is dropped.
         assert!(!root.join("dd-share/Runner-old").exists());
         fs::remove_file(root.join("dd-local/Runner-abc/Build/old.o")).unwrap();
-        assert!(run_sh(&save).status.success());
+        run_sh_ok(&save);
         assert_eq!(
             fs::read_to_string(root.join("dd-share/current")).unwrap(),
             "b"
         );
-        let restored = run_sh(&restore);
-        assert!(restored.status.success());
-        assert_eq!(String::from_utf8_lossy(&restored.stdout).trim(), "restored");
+        assert_eq!(run_sh_ok(&restore).trim(), "restored");
         assert!(
             root.join("dd-restored/Runner-abc/SourcePackages/checkouts/firebase/x")
                 .is_file()
@@ -2113,15 +2032,15 @@ mod tests {
 
         // A save that fails part way keeps the last complete copy current.
         fs::remove_dir_all(root.join("dd-share/a")).unwrap();
-        write("dd-share/a", "not a folder");
-        write("dd-local/Runner-abc/Build/new.o", "n");
+        root.write("dd-share/a", "not a folder");
+        root.write("dd-local/Runner-abc/Build/new.o", "n");
         assert!(!run_sh(&save).status.success());
         assert_eq!(
             fs::read_to_string(root.join("dd-share/current")).unwrap(),
             "b"
         );
         fs::remove_dir_all(root.join("dd-restored")).unwrap();
-        assert!(run_sh(&restore).status.success());
+        run_sh_ok(&restore);
         assert!(
             root.join("dd-restored/Runner-abc/SourcePackages/checkouts/firebase/x")
                 .is_file()
@@ -2129,30 +2048,23 @@ mod tests {
         assert!(!root.join("dd-restored/Runner-abc/Build/new.o").exists());
 
         // Nothing saved yet: nothing restored, and a missing folder saves nothing.
-        let empty = run_sh(&derived_data_restore_script(
+        let empty = run_sh_ok(&derived_data_restore_script(
             &path("dd-none"),
             &path("dd-restored-none"),
         ));
-        assert!(empty.status.success());
-        assert!(String::from_utf8_lossy(&empty.stdout).trim().is_empty());
-        assert!(
-            run_sh(&derived_data_save_script(
-                &path("missing"),
-                &path("dd-none")
-            ))
-            .status
-            .success()
-        );
+        assert!(empty.trim().is_empty());
+        run_sh_ok(&derived_data_save_script(
+            &path("missing"),
+            &path("dd-none"),
+        ));
         assert!(!root.join("dd-none").exists());
-
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn stdin_scripts_run_past_commands_that_read_stdin() {
         use std::io::Write as _;
         let script = "set -e\ncat >/dev/null\necho after\nfalse\necho unreachable\n";
-        let mut child = std::process::Command::new("/bin/sh")
+        let mut child = Command::new("/bin/sh")
             .arg("-s")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -2190,8 +2102,7 @@ mod tests {
         if !Path::new("/usr/bin/rsync").is_file() {
             return;
         }
-        let root = std::env::temp_dir().join(format!("oore-tart-out-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = TempDir::new("oore-tart-out");
         let kept = [
             "build/app/outputs/bundle/release/app-release.aab",
             "build/app/outputs/mapping/release/mapping.txt",
@@ -2215,27 +2126,20 @@ mod tests {
             "build/ios/XCBuildData/build.db",
         ];
         for rel in kept.iter().chain(&skipped) {
-            let file = root.join("guest").join(rel);
-            fs::create_dir_all(file.parent().unwrap()).unwrap();
-            fs::write(file, "x").unwrap();
+            root.write(Path::new("guest").join(rel), "x");
         }
         let guest = root.join("guest");
         let share = root.join("share");
-        assert!(
-            run_sh(&workspace_out_script(
-                guest.to_str().unwrap(),
-                share.to_str().unwrap()
-            ))
-            .status
-            .success()
-        );
+        run_sh_ok(&workspace_out_script(
+            guest.to_str().unwrap(),
+            share.to_str().unwrap(),
+        ));
         for rel in kept {
             assert!(share.join(rel).is_file(), "{rel} was not copied back");
         }
         for rel in skipped {
             assert!(!share.join(rel).exists(), "{rel} was copied back");
         }
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -2258,12 +2162,13 @@ mod tests {
         assert!(!warm_image_fresh(Some(now - 8 * day), max_age, now));
         assert!(!warm_image_fresh(None, max_age, now));
 
-        let dir = std::env::temp_dir().join(format!("oore-tart-warm-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        assert_eq!(read_warm_created(&dir, "oore-flutter-warm-x"), None);
-        write_warm_created(&dir, "oore-flutter-warm-x", now).unwrap();
-        assert_eq!(read_warm_created(&dir, "oore-flutter-warm-x"), Some(now));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = TempDir::new("oore-tart-warm");
+        assert_eq!(read_warm_created(dir.path(), "oore-flutter-warm-x"), None);
+        write_warm_created(dir.path(), "oore-flutter-warm-x", now).unwrap();
+        assert_eq!(
+            read_warm_created(dir.path(), "oore-flutter-warm-x"),
+            Some(now)
+        );
     }
 
     #[test]
@@ -2327,44 +2232,13 @@ mod tests {
         assert!(script.contains("/bin/sh -c 'echo hi'\n"));
     }
 
-    /// A stand-in `tart` that logs its arguments, lists `vms`, fails to
-    /// delete `stuck` and hangs on `exec`.
-    fn fake_tart(dir: &Path, vms: &[&str], stuck: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::create_dir_all(dir).unwrap();
-        let tart = dir.join("tart");
-        let log = dir.join("calls.log");
-        fs::write(
-            &tart,
-            format!(
-                "#!/bin/sh\necho \"$*\" >> {log}\ncase \"$1\" in\n  list) printf '%s\\n' {vms} ;;\n  delete) [ \"$2\" = {stuck} ] && {{ echo locked >&2; exit 1; }} ;;\n  exec) exec sleep 600 ;;\nesac\nexit 0\n",
-                log = shell_quote(log.to_str().unwrap()),
-                vms = vms.iter().map(|vm| shell_quote(vm)).collect::<Vec<_>>().join(" "),
-                stuck = shell_quote(stuck),
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&tart, fs::Permissions::from_mode(0o755)).unwrap();
-        tart
-    }
-
-    fn fake_tart_calls(dir: &Path) -> Vec<String> {
-        fs::read_to_string(dir.join("calls.log"))
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_string)
-            .collect()
-    }
-
     #[test]
     fn stopping_daemons_waits_for_them_to_exit() {
         // A name no other process has, so the test stops only its own.
         let name = format!("OoreTestDaemon{}", std::process::id());
         let pattern = format!("[{}]{}", &name[..1], &name[1..]);
         let script = stop_processes_script(&pattern);
-        // A shell whose `$0`, and so its command line, carries the name. A
-        // copied system binary would not do: macOS kills a platform binary
-        // run from outside its install path.
+        // A shell whose `$0`, and so its command line, carries the name.
         let mut child = Command::new("/bin/sh")
             .args(["-c", "sleep 60; :", &name])
             .spawn()
@@ -2377,19 +2251,14 @@ mod tests {
             assert!(Instant::now() < deadline, "the test daemon never showed up");
             std::thread::sleep(Duration::from_millis(50));
         }
-        let stopped = run_sh(&script);
-        assert!(stopped.status.success());
-        assert_eq!(String::from_utf8_lossy(&stopped.stdout).trim(), "1");
+        assert_eq!(run_sh_ok(&script).trim(), "1");
         assert!(!child.wait().unwrap().success());
-        let none = run_sh(&script);
-        assert!(none.status.success());
-        assert_eq!(String::from_utf8_lossy(&none.stdout).trim(), "0");
+        assert_eq!(run_sh_ok(&script).trim(), "0");
     }
 
     #[tokio::test]
     async fn sweep_keeps_deleting_after_one_delete_fails() {
-        let dir = std::env::temp_dir().join(format!("oore-tart-sweep-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = TempDir::new("oore-tart-sweep");
         let tart = fake_tart(
             &dir,
             &[
@@ -2405,10 +2274,10 @@ mod tests {
         assert_eq!(sweep.removed, 2);
         assert_eq!(sweep.errors.len(), 1);
         assert!(sweep.errors[0].starts_with("oore-r1-stuck: "));
-        let deletes = fake_tart_calls(&dir)
+        let deletes: Vec<String> = fake_tart_calls(&dir)
             .into_iter()
             .filter(|call| call.starts_with("delete "))
-            .collect::<Vec<_>>();
+            .collect();
         assert_eq!(
             deletes,
             [
@@ -2417,31 +2286,14 @@ mod tests {
                 "delete oore-r1-b"
             ]
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn teardown_is_bounded_when_the_guest_agent_hangs() {
-        let dir = std::env::temp_dir().join(format!("oore-tart-hang-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = TempDir::new("oore-tart-hang");
         let tart = fake_tart(&dir, &[], "");
-        let mut vm = TartVm {
-            tart,
-            name: "oore-r1-build".to_string(),
-            run: None,
-            run_stderr: Arc::new(Mutex::new(String::new())),
-            guest_workspace: String::new(),
-            guest_share: String::new(),
-            guest_env: Vec::new(),
-            gradle_sync: None,
-            derived_data_sync: Some(("/share".to_string(), "/local".to_string())),
-            android_sdk_sync: None,
-            cache_notes: Vec::new(),
-            setup_times: Vec::new(),
-            released: false,
-            copy_timeout: Duration::from_secs(1),
-            caches_on_disk: false,
-        };
+        let mut vm = test_vm(tart, false);
+        vm.derived_data_sync = Some(("/share".to_string(), "/local".to_string()));
         let started = Instant::now();
         let lines = vm.save_caches().await;
         vm.delete().await.unwrap();
@@ -2454,36 +2306,20 @@ mod tests {
                 .iter()
                 .any(|call| call == "delete oore-r1-build")
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn keeping_a_vm_replaces_the_image_of_that_name() {
-        let dir = std::env::temp_dir().join(format!("oore-tart-keep-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = TempDir::new("oore-tart-keep");
         let tart = fake_tart(&dir, &["oore-flutter-warm-x", "oore-r1-build"], "");
-        let vm = TartVm {
-            tart,
-            name: "oore-r1-build".to_string(),
-            run: None,
-            run_stderr: Arc::new(Mutex::new(String::new())),
-            guest_workspace: String::new(),
-            guest_share: String::new(),
-            guest_env: Vec::new(),
-            gradle_sync: None,
-            derived_data_sync: None,
-            android_sdk_sync: None,
-            cache_notes: Vec::new(),
-            setup_times: Vec::new(),
-            released: false,
-            copy_timeout: Duration::from_secs(1),
-            caches_on_disk: true,
-        };
-        vm.keep_as("oore-flutter-warm-x").await.unwrap();
-        let calls = fake_tart_calls(&dir)
+        test_vm(tart, true)
+            .keep_as("oore-flutter-warm-x")
+            .await
+            .unwrap();
+        let calls: Vec<String> = fake_tart_calls(&dir)
             .into_iter()
             .filter(|call| call.starts_with("delete ") || call.starts_with("rename "))
-            .collect::<Vec<_>>();
+            .collect();
         assert_eq!(
             calls,
             [
@@ -2491,13 +2327,11 @@ mod tests {
                 "rename oore-r1-build oore-flutter-warm-x"
             ]
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn prunes_built_images_unused_for_the_max_age() {
-        let dir = std::env::temp_dir().join(format!("oore-tart-prune-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = TempDir::new("oore-tart-prune");
         let tart = fake_tart(
             &dir,
             &[
@@ -2512,58 +2346,56 @@ mod tests {
         let day = 24 * 60 * 60;
         let now = 100 * day;
         let max_age = Some(Duration::from_secs(30 * day as u64));
-        write_image_use(&dir, "oore-flutter-3.41.0", now - 31 * day).unwrap();
-        write_image_use(&dir, "oore-flutter-3.47.7", now - day).unwrap();
-        write_image_use(&dir, "oore-flutter-3.40.0", now - 90 * day).unwrap();
+        write_image_use(dir.path(), "oore-flutter-3.41.0", now - 31 * day).unwrap();
+        write_image_use(dir.path(), "oore-flutter-3.47.7", now - day).unwrap();
+        write_image_use(dir.path(), "oore-flutter-3.40.0", now - 90 * day).unwrap();
         // A build is creating or using 3.40.0 right now.
-        let _busy = try_lock_image(&dir, "oore-flutter-3.40.0")
+        let _busy = try_lock_image(dir.path(), "oore-flutter-3.40.0")
             .unwrap()
             .unwrap();
 
-        let prune = prune_unused_images(&tart, &dir, None, max_age, now)
+        let prune = prune_unused_images(&tart, dir.path(), None, max_age, now)
             .await
             .unwrap();
         assert_eq!(prune.deleted, ["oore-flutter-3.41.0"]);
         assert_eq!(prune.kept, 3);
-        assert!(read_image_use(&dir, "oore-flutter-3.41.0").is_none());
+        assert!(read_image_stamp(dir.path(), "oore-flutter-3.41.0", "used").is_none());
         // An image with no record starts its clock.
-        assert_eq!(read_image_use(&dir, "oore-flutter-3.44.0"), Some(now));
-        let deletes = fake_tart_calls(&dir)
+        assert_eq!(
+            read_image_stamp(dir.path(), "oore-flutter-3.44.0", "used"),
+            Some(now)
+        );
+        let deletes: Vec<String> = fake_tart_calls(&dir)
             .into_iter()
             .filter(|call| call.starts_with("delete "))
-            .collect::<Vec<_>>();
+            .collect();
         assert_eq!(deletes, ["delete oore-flutter-3.41.0"]);
 
         // A recorded use keeps the image; no max age keeps every image.
-        record_image_use(&dir, "oore-flutter-3.44.0", now + 40 * day)
+        record_image_use(dir.path(), "oore-flutter-3.44.0", now + 40 * day)
             .await
             .unwrap();
-        let later = prune_unused_images(&tart, &dir, None, None, now + 365 * day)
+        let later = prune_unused_images(&tart, dir.path(), None, None, now + 365 * day)
             .await
             .unwrap();
         assert!(later.deleted.is_empty());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn slots_cap_concurrent_vms() {
-        let dir = std::env::temp_dir().join(format!("oore-slot-test-{}", std::process::id()));
-        let first = try_acquire_slot(&dir, 2).unwrap().unwrap();
-        let second = try_acquire_slot(&dir, 2).unwrap().unwrap();
+        let dir = TempDir::new("oore-slot-test");
+        let first = try_acquire_slot(dir.path(), 2).unwrap().unwrap();
+        let second = try_acquire_slot(dir.path(), 2).unwrap().unwrap();
         assert_ne!(first.index, second.index);
-        assert!(try_acquire_slot(&dir, 2).unwrap().is_none());
+        assert!(try_acquire_slot(dir.path(), 2).unwrap().is_none());
         drop(first);
         // A child forked by a concurrent test inherits the lock's descriptor
         // until it execs, so the released slot can stay held for a moment.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while try_acquire_slot(&dir, 2).unwrap().is_none() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the released slot stayed locked"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while try_acquire_slot(dir.path(), 2).unwrap().is_none() {
+            assert!(Instant::now() < deadline, "the released slot stayed locked");
+            std::thread::sleep(Duration::from_millis(10));
         }
         drop(second);
-        let _ = fs::remove_dir_all(&dir);
     }
 }

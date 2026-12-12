@@ -541,7 +541,7 @@ async fn mint_capability(
 
 async fn audit_mint_failure(pool: &SqlitePool, reason: &str) {
     let details = serde_json::json!({ "reason": reason }).to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         None,
         "local_recovery_capability_mint_failed",
@@ -554,7 +554,7 @@ async fn audit_mint_failure(pool: &SqlitePool, reason: &str) {
 
 async fn audit_operator_failure(pool: &SqlitePool, reason: &str) {
     let details = serde_json::json!({ "reason": reason, "channel": "unix_socket" }).to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         None,
         "local_operator_request_failed",

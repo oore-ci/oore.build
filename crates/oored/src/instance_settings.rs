@@ -7,16 +7,15 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header::HeaderName};
 use ipnet::IpNet;
 use oore_contract::{
-    ApiError, ArtifactStorageProvider, ArtifactStorageSettingsResponse,
-    ConfigureExternalAccessOidcRequest, ConfigureExternalAccessOidcResponse,
-    ExternalAccessNetworkSettings, ExternalAccessNetworkSettingsResponse,
-    ExternalAccessNetworkSource, ExternalAccessPreflightCheck, ExternalAccessPreflightResponse,
-    GetExternalAccessOidcResponse, InstancePreferences, InstancePreferencesResponse,
-    KeyStorageMode, OidcConfigRecord, OidcSecretRecord, RemoteAuthMode, RuntimeMode, SetupState,
-    TestOidcConnectionRequest, TestOidcConnectionResponse, TrustedProxySettingsPublic,
-    TrustedProxySettingsResponse, UpdateArtifactStorageSettingsRequest,
-    UpdateExternalAccessNetworkSettingsRequest, UpdateInstancePreferencesRequest,
-    UpdateTrustedProxySettingsRequest, WarpgateTicketSource,
+    ArtifactStorageProvider, ArtifactStorageSettingsResponse, ConfigureExternalAccessOidcRequest,
+    ConfigureExternalAccessOidcResponse, ExternalAccessNetworkSettings,
+    ExternalAccessNetworkSettingsResponse, ExternalAccessNetworkSource,
+    ExternalAccessPreflightCheck, ExternalAccessPreflightResponse, GetExternalAccessOidcResponse,
+    InstancePreferences, InstancePreferencesResponse, KeyStorageMode, OidcConfigRecord,
+    OidcSecretRecord, RemoteAuthMode, RuntimeMode, SetupState, TestOidcConnectionRequest,
+    TestOidcConnectionResponse, TrustedProxySettingsPublic, TrustedProxySettingsResponse,
+    UpdateArtifactStorageSettingsRequest, UpdateExternalAccessNetworkSettingsRequest,
+    UpdateInstancePreferencesRequest, UpdateTrustedProxySettingsRequest, WarpgateTicketSource,
 };
 use sqlx::Row;
 use tracing::info;
@@ -26,25 +25,11 @@ use crate::crypto;
 use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
 use crate::storage;
-use crate::store::write_audit_log;
-use crate::util::{api_err, constant_time_eq, log_api_err, map_store_error, now_unix, trim_opt};
-
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
-
-fn warpgate_ticket_from_env() -> anyhow::Result<Option<String>> {
-    let ticket = std::env::var(WARPGATE_TICKET_ENV)
-        .ok()
-        .and_then(|value| trim_opt(Some(value)));
-    if ticket
-        .as_ref()
-        .is_some_and(|value| value.len() > MAX_WARPGATE_TICKET_LEN)
-    {
-        anyhow::bail!(
-            "{WARPGATE_TICKET_ENV} must be {MAX_WARPGATE_TICKET_LEN} characters or fewer"
-        );
-    }
-    Ok(ticket)
-}
+use crate::util::{
+    ApiFailure, ApiResult, SqliteRowExt, api_err, bad_request, conflict, constant_time_eq,
+    forbidden, internal_err, log_bad_request, log_internal_err, map_store_error, not_found,
+    now_unix, trim_opt, unauthorized,
+};
 
 pub const DEFAULT_ALLOWED_ORIGINS: [&str; 4] = [
     "http://localhost:3000",
@@ -57,6 +42,23 @@ pub const TRUSTED_PROXY_SHARED_SECRET_HEADER: &str = "x-oore-trusted-proxy-secre
 pub const WARPGATE_USER_EMAIL_HEADER: &str = "x-warpgate-username";
 const WARPGATE_TICKET_ENV: &str = "OORE_WARPGATE_TICKET";
 const MAX_WARPGATE_TICKET_LEN: usize = 1024;
+
+fn env_trimmed(key: &str) -> Option<String> {
+    trim_opt(std::env::var(key).ok())
+}
+
+fn warpgate_ticket_from_env() -> anyhow::Result<Option<String>> {
+    let ticket = env_trimmed(WARPGATE_TICKET_ENV);
+    if ticket
+        .as_ref()
+        .is_some_and(|value| value.len() > MAX_WARPGATE_TICKET_LEN)
+    {
+        anyhow::bail!(
+            "{WARPGATE_TICKET_ENV} must be {MAX_WARPGATE_TICKET_LEN} characters or fewer"
+        );
+    }
+    Ok(ticket)
+}
 
 #[derive(Debug, Clone)]
 pub struct EffectiveExternalAccessNetworkSettings {
@@ -82,17 +84,38 @@ pub struct EffectiveTrustedProxySettings {
     pub updated_at: Option<i64>,
 }
 
+#[derive(Debug, Clone)]
+struct StoredPreferences {
+    runtime_mode: RuntimeMode,
+    remote_auth_mode: RemoteAuthMode,
+    direct_macos_runner_paused: bool,
+    mcp_enabled: bool,
+    updated_at: Option<i64>,
+}
+
+impl Default for StoredPreferences {
+    fn default() -> Self {
+        Self {
+            runtime_mode: RuntimeMode::Local,
+            remote_auth_mode: RemoteAuthMode::Oidc,
+            direct_macos_runner_paused: false,
+            mcp_enabled: false,
+            updated_at: None,
+        }
+    }
+}
+
 pub fn default_allowed_origins() -> Vec<String> {
     DEFAULT_ALLOWED_ORIGINS
         .iter()
-        .map(|value| value.to_string())
+        .map(|value| (*value).to_string())
         .collect()
 }
 
-fn dedupe_preserve_order(values: Vec<String>) -> Vec<String> {
+fn dedupe_preserve_order(values: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut deduped = Vec::new();
     for value in values {
-        if !deduped.iter().any(|existing| existing == &value) {
+        if !deduped.contains(&value) {
             deduped.push(value);
         }
     }
@@ -104,40 +127,27 @@ fn normalize_origin_value(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-
     let parsed = url::Url::parse(trimmed).ok()?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return None;
     }
-
-    let scheme = parsed.scheme();
-    if scheme != "http" && scheme != "https" {
+    if !matches!(parsed.scheme(), "http" | "https") {
         return None;
     }
-
     let origin = parsed.origin().ascii_serialization();
-    if origin == "null" {
-        return None;
-    }
-
-    Some(origin)
+    (origin != "null").then_some(origin)
 }
 
 fn parse_allowed_origins_raw(raw: &str) -> Vec<String> {
-    dedupe_preserve_order(
-        raw.split([',', '\n'])
-            .filter_map(normalize_origin_value)
-            .collect(),
-    )
+    dedupe_preserve_order(raw.split([',', '\n']).filter_map(normalize_origin_value))
 }
 
-fn with_local_defaults(mut origins: Vec<String>) -> Vec<String> {
-    for default_origin in DEFAULT_ALLOWED_ORIGINS {
-        if !origins.iter().any(|existing| existing == default_origin) {
-            origins.push(default_origin.to_string());
-        }
-    }
-    dedupe_preserve_order(origins)
+fn with_local_defaults(origins: Vec<String>) -> Vec<String> {
+    dedupe_preserve_order(
+        origins
+            .into_iter()
+            .chain(DEFAULT_ALLOWED_ORIGINS.iter().map(|s| (*s).to_string())),
+    )
 }
 
 fn parse_db_allowed_origins(raw_json: &str) -> Vec<String> {
@@ -145,20 +155,13 @@ fn parse_db_allowed_origins(raw_json: &str) -> Vec<String> {
     dedupe_preserve_order(
         parsed
             .into_iter()
-            .filter_map(|value| normalize_origin_value(&value))
-            .collect(),
+            .filter_map(|v| normalize_origin_value(&v)),
     )
 }
 
 fn parse_db_trusted_proxy_cidrs(raw_json: &str) -> Vec<String> {
     let parsed: Vec<String> = serde_json::from_str(raw_json).unwrap_or_default();
-    dedupe_preserve_order(
-        parsed
-            .into_iter()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-            .collect(),
-    )
+    dedupe_preserve_order(parsed.into_iter().filter_map(|v| trim_opt(Some(v))))
 }
 
 pub(crate) fn normalize_header_name(raw: &str) -> Option<String> {
@@ -173,10 +176,7 @@ pub(crate) fn normalize_header_name(raw: &str) -> Option<String> {
 
 pub(crate) fn normalize_email_value(raw: &str) -> Option<String> {
     let trimmed = raw.trim().to_lowercase();
-    if trimmed.is_empty() || trimmed.len() > 256 || !trimmed.contains('@') {
-        return None;
-    }
-    Some(trimmed)
+    (!trimmed.is_empty() && trimmed.len() <= 256 && trimmed.contains('@')).then_some(trimmed)
 }
 
 fn parse_cidr_list(cidr_strings: &[String]) -> Vec<IpNet> {
@@ -188,7 +188,7 @@ fn parse_cidr_list(cidr_strings: &[String]) -> Vec<IpNet> {
 
 pub(crate) fn normalize_requested_trusted_proxy_cidrs(
     values: Vec<String>,
-) -> Result<Vec<String>, (StatusCode, Json<ApiError>)> {
+) -> Result<Vec<String>, ApiFailure> {
     let mut normalized = Vec::new();
     for value in values {
         let trimmed = value.trim();
@@ -196,29 +196,21 @@ pub(crate) fn normalize_requested_trusted_proxy_cidrs(
             continue;
         }
         let cidr = trimmed.parse::<IpNet>().map_err(|_| {
-            api_err(
-                StatusCode::BAD_REQUEST,
+            bad_request(
                 "invalid_input",
-                format!("invalid trusted proxy CIDR: {}", trimmed),
+                format!("invalid trusted proxy CIDR: {trimmed}"),
             )
         })?;
-        let canonical = cidr.to_string();
-        if !normalized.iter().any(|existing| existing == &canonical) {
-            normalized.push(canonical);
-        }
+        normalized.push(cidr.to_string());
     }
-    Ok(normalized)
+    Ok(dedupe_preserve_order(normalized))
 }
 
 pub async fn load_effective_external_access_network_settings(
     pool: &sqlx::SqlitePool,
 ) -> anyhow::Result<EffectiveExternalAccessNetworkSettings> {
-    let env_public_url = std::env::var("OORE_PUBLIC_URL")
-        .ok()
-        .and_then(|value| trim_opt(Some(value)));
-    let env_artifact_delivery_url = std::env::var("OORE_ARTIFACT_DELIVERY_URL")
-        .ok()
-        .and_then(|value| trim_opt(Some(value)));
+    let env_public_url = env_trimmed("OORE_PUBLIC_URL");
+    let env_artifact_delivery_url = env_trimmed("OORE_ARTIFACT_DELIVERY_URL");
     let row = sqlx::query(
         "SELECT public_url, artifact_delivery_url, allowed_origins_json, updated_at \
          FROM external_access_network_settings WHERE id = 1",
@@ -227,17 +219,9 @@ pub async fn load_effective_external_access_network_settings(
     .await?;
 
     if let Some(row) = row {
-        let public_url = row
-            .try_get::<Option<String>, _>("public_url")
-            .ok()
-            .flatten()
-            .and_then(|value| trim_opt(Some(value)));
-        let artifact_delivery_url = row
-            .try_get::<Option<String>, _>("artifact_delivery_url")
-            .ok()
-            .flatten()
-            .and_then(|value| trim_opt(Some(value)))
-            .or_else(|| env_artifact_delivery_url.clone());
+        let public_url = trim_opt(row.opt::<String>("public_url"));
+        let artifact_delivery_url =
+            trim_opt(row.opt::<String>("artifact_delivery_url")).or(env_artifact_delivery_url);
         let allowed_origins = row
             .try_get::<String, _>("allowed_origins_json")
             .ok()
@@ -248,31 +232,28 @@ pub async fn load_effective_external_access_network_settings(
             artifact_delivery_url,
             allowed_origins: with_local_defaults(allowed_origins),
             source: ExternalAccessNetworkSource::Database,
-            updated_at: row.try_get::<Option<i64>, _>("updated_at").ok().flatten(),
+            updated_at: row.opt::<i64>("updated_at"),
         });
     }
 
-    let env_origins_raw = std::env::var("OORE_CORS_ORIGINS")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| std::env::var("OORE_CORS_ORIGIN").ok());
-
-    if let Some(raw) = env_origins_raw {
-        let parsed = parse_allowed_origins_raw(&raw);
-        return Ok(EffectiveExternalAccessNetworkSettings {
-            public_url: env_public_url,
-            artifact_delivery_url: env_artifact_delivery_url,
-            allowed_origins: with_local_defaults(parsed),
-            source: ExternalAccessNetworkSource::Environment,
-            updated_at: None,
-        });
-    }
+    let env_origins_raw =
+        env_trimmed("OORE_CORS_ORIGINS").or_else(|| std::env::var("OORE_CORS_ORIGIN").ok());
+    let (allowed_origins, source) = match env_origins_raw {
+        Some(raw) => (
+            with_local_defaults(parse_allowed_origins_raw(&raw)),
+            ExternalAccessNetworkSource::Environment,
+        ),
+        None => (
+            default_allowed_origins(),
+            ExternalAccessNetworkSource::Default,
+        ),
+    };
 
     Ok(EffectiveExternalAccessNetworkSettings {
         public_url: env_public_url,
         artifact_delivery_url: env_artifact_delivery_url,
-        allowed_origins: default_allowed_origins(),
-        source: ExternalAccessNetworkSource::Default,
+        allowed_origins,
+        source,
         updated_at: None,
     })
 }
@@ -287,72 +268,61 @@ pub async fn load_effective_trusted_proxy_settings(
     .fetch_optional(pool)
     .await?;
 
-    if let Some(row) = row {
-        let user_email_header = row
-            .try_get::<String, _>("user_email_header")
-            .ok()
-            .and_then(|value| normalize_header_name(&value))
-            .unwrap_or_else(|| DEFAULT_TRUSTED_PROXY_EMAIL_HEADER.to_string());
-        let environment_warpgate_ticket = if user_email_header == WARPGATE_USER_EMAIL_HEADER {
-            warpgate_ticket_from_env()?
-        } else {
-            None
-        };
-        let trusted_proxy_cidrs = row
-            .try_get::<String, _>("trusted_proxy_cidrs_json")
-            .ok()
-            .map_or_default(|value| parse_db_trusted_proxy_cidrs(&value));
-        let setup_owner_email = row
-            .try_get::<Option<String>, _>("setup_owner_email")
-            .ok()
-            .flatten()
-            .and_then(|value| normalize_email_value(&value));
-        let trusted_proxy_networks = parse_cidr_list(&trusted_proxy_cidrs);
-        let encrypted_shared_secret = row
-            .try_get::<Option<String>, _>("encrypted_shared_secret")
-            .ok()
-            .flatten();
-        let has_shared_secret = encrypted_shared_secret.is_some();
-        let encrypted_warpgate_ticket = row
-            .try_get::<Option<String>, _>("encrypted_warpgate_ticket")
-            .ok()
-            .flatten();
-        let warpgate_ticket_source = if encrypted_warpgate_ticket.is_some() {
-            Some(WarpgateTicketSource::Database)
-        } else if environment_warpgate_ticket.is_some() {
-            Some(WarpgateTicketSource::Environment)
-        } else {
-            None
-        };
-
+    let Some(row) = row else {
         return Ok(EffectiveTrustedProxySettings {
-            user_email_header,
-            setup_owner_email,
-            trusted_proxy_cidrs,
-            trusted_proxy_networks,
-            has_shared_secret,
-            encrypted_shared_secret,
-            has_warpgate_ticket: warpgate_ticket_source.is_some(),
-            warpgate_ticket_source,
-            encrypted_warpgate_ticket,
-            configured: true,
-            updated_at: row.try_get::<Option<i64>, _>("updated_at").ok().flatten(),
+            user_email_header: DEFAULT_TRUSTED_PROXY_EMAIL_HEADER.to_string(),
+            setup_owner_email: None,
+            trusted_proxy_cidrs: Vec::new(),
+            trusted_proxy_networks: Vec::new(),
+            has_shared_secret: false,
+            encrypted_shared_secret: None,
+            has_warpgate_ticket: false,
+            warpgate_ticket_source: None,
+            encrypted_warpgate_ticket: None,
+            configured: false,
+            updated_at: None,
         });
-    }
+    };
 
-    let trusted_proxy_cidrs = Vec::new();
+    let user_email_header = row
+        .opt::<String>("user_email_header")
+        .and_then(|value| normalize_header_name(&value))
+        .unwrap_or_else(|| DEFAULT_TRUSTED_PROXY_EMAIL_HEADER.to_string());
+    let environment_warpgate_ticket = if user_email_header == WARPGATE_USER_EMAIL_HEADER {
+        warpgate_ticket_from_env()?
+    } else {
+        None
+    };
+    let trusted_proxy_cidrs = row
+        .try_get::<String, _>("trusted_proxy_cidrs_json")
+        .ok()
+        .map_or_default(|value| parse_db_trusted_proxy_cidrs(&value));
+    let setup_owner_email = row
+        .opt::<String>("setup_owner_email")
+        .and_then(|value| normalize_email_value(&value));
+    let trusted_proxy_networks = parse_cidr_list(&trusted_proxy_cidrs);
+    let encrypted_shared_secret = row.opt::<String>("encrypted_shared_secret");
+    let encrypted_warpgate_ticket = row.opt::<String>("encrypted_warpgate_ticket");
+    let warpgate_ticket_source = if encrypted_warpgate_ticket.is_some() {
+        Some(WarpgateTicketSource::Database)
+    } else if environment_warpgate_ticket.is_some() {
+        Some(WarpgateTicketSource::Environment)
+    } else {
+        None
+    };
+
     Ok(EffectiveTrustedProxySettings {
-        user_email_header: DEFAULT_TRUSTED_PROXY_EMAIL_HEADER.to_string(),
-        setup_owner_email: None,
-        trusted_proxy_networks: parse_cidr_list(&trusted_proxy_cidrs),
+        user_email_header,
+        setup_owner_email,
         trusted_proxy_cidrs,
-        has_shared_secret: false,
-        encrypted_shared_secret: None,
-        has_warpgate_ticket: false,
-        warpgate_ticket_source: None,
-        encrypted_warpgate_ticket: None,
-        configured: false,
-        updated_at: None,
+        trusted_proxy_networks,
+        has_shared_secret: encrypted_shared_secret.is_some(),
+        encrypted_shared_secret,
+        has_warpgate_ticket: warpgate_ticket_source.is_some(),
+        warpgate_ticket_source,
+        encrypted_warpgate_ticket,
+        configured: true,
+        updated_at: row.opt::<i64>("updated_at"),
     })
 }
 
@@ -361,7 +331,6 @@ pub fn validate_external_access_public_url(raw: &str) -> Result<url::Url, &'stat
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("invalid_url");
     }
-
     let host = parsed.host_str().unwrap_or_default();
     if host.is_empty() || crate::is_loopback_host(host) {
         return Err("loopback_host");
@@ -369,17 +338,14 @@ pub fn validate_external_access_public_url(raw: &str) -> Result<url::Url, &'stat
     if parsed.scheme() != "https" {
         return Err("https_required");
     }
-
     Ok(parsed)
 }
 
 async fn runtime_network_settings(state: &Arc<AppState>) -> EffectiveExternalAccessNetworkSettings {
-    let public_url = state.public_url.read().await.clone();
-    let allowed_origins = state.allowed_origins.read().await.clone();
     EffectiveExternalAccessNetworkSettings {
-        public_url,
+        public_url: state.public_url.read().await.clone(),
         artifact_delivery_url: None,
-        allowed_origins,
+        allowed_origins: state.allowed_origins.read().await.clone(),
         source: ExternalAccessNetworkSource::Database,
         updated_at: None,
     }
@@ -399,93 +365,74 @@ fn network_settings_response(
     }
 }
 
-fn normalize_requested_allowed_origins(
-    values: Vec<String>,
-) -> Result<Vec<String>, (StatusCode, Json<ApiError>)> {
-    let mut normalized = Vec::new();
+fn normalize_requested_allowed_origins(values: Vec<String>) -> Result<Vec<String>, ApiFailure> {
+    let mut normalized = Vec::with_capacity(values.len());
     for value in values {
         let Some(origin) = normalize_origin_value(&value) else {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_input",
                 format!("invalid allowed origin: {}", value.trim()),
             ));
         };
-        if !normalized.iter().any(|existing| existing == &origin) {
-            normalized.push(origin);
-        }
+        normalized.push(origin);
     }
-
     Ok(with_local_defaults(normalized))
 }
 
-pub async fn load_key_storage_mode(pool: &sqlx::SqlitePool) -> anyhow::Result<KeyStorageMode> {
-    let _ = pool;
+async fn load_stored_preferences(pool: &sqlx::SqlitePool) -> anyhow::Result<StoredPreferences> {
+    let row = sqlx::query(
+        "SELECT runtime_mode, remote_auth_mode, direct_macos_runner_paused, mcp_enabled, updated_at \
+         FROM instance_preferences WHERE id = 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(match row {
+        Some(row) => StoredPreferences {
+            runtime_mode: row.opt_parsed("runtime_mode").unwrap_or(RuntimeMode::Local),
+            remote_auth_mode: row
+                .opt_parsed("remote_auth_mode")
+                .unwrap_or(RemoteAuthMode::Oidc),
+            direct_macos_runner_paused: row
+                .try_get::<i32, _>("direct_macos_runner_paused")
+                .unwrap_or(0)
+                != 0,
+            mcp_enabled: row.try_get::<i32, _>("mcp_enabled").unwrap_or(0) != 0,
+            updated_at: row.opt::<i64>("updated_at"),
+        },
+        None => StoredPreferences::default(),
+    })
+}
+
+pub async fn load_key_storage_mode(_pool: &sqlx::SqlitePool) -> anyhow::Result<KeyStorageMode> {
     Ok(KeyStorageMode::File)
 }
 
 pub async fn load_runtime_mode(pool: &sqlx::SqlitePool) -> anyhow::Result<RuntimeMode> {
-    let row = sqlx::query("SELECT runtime_mode FROM instance_preferences WHERE id = 1")
-        .fetch_optional(pool)
-        .await?;
-
-    let mode = match row {
-        Some(row) => {
-            let raw: Option<String> = row.try_get("runtime_mode").ok();
-            raw.and_then(|value| value.parse::<RuntimeMode>().ok())
-                .unwrap_or(RuntimeMode::Local)
-        }
-        None => RuntimeMode::Local,
-    };
-
-    Ok(mode)
+    Ok(load_stored_preferences(pool).await?.runtime_mode)
 }
 
 pub async fn load_remote_auth_mode(pool: &sqlx::SqlitePool) -> anyhow::Result<RemoteAuthMode> {
-    let row = sqlx::query("SELECT remote_auth_mode FROM instance_preferences WHERE id = 1")
-        .fetch_optional(pool)
-        .await?;
-
-    let mode = match row {
-        Some(row) => {
-            let raw: Option<String> = row.try_get("remote_auth_mode").ok();
-            raw.and_then(|value| value.parse::<RemoteAuthMode>().ok())
-                .unwrap_or(RemoteAuthMode::Oidc)
-        }
-        None => RemoteAuthMode::Oidc,
-    };
-
-    Ok(mode)
+    Ok(load_stored_preferences(pool).await?.remote_auth_mode)
 }
 
 pub async fn load_direct_macos_runner_paused(pool: &sqlx::SqlitePool) -> anyhow::Result<bool> {
-    let row =
-        sqlx::query("SELECT direct_macos_runner_paused FROM instance_preferences WHERE id = 1")
-            .fetch_optional(pool)
-            .await?;
-
-    Ok(row
-        .and_then(|row| row.try_get::<i32, _>("direct_macos_runner_paused").ok())
-        .is_some_and(|paused| paused != 0))
+    Ok(load_stored_preferences(pool)
+        .await?
+        .direct_macos_runner_paused)
 }
 
 /// Whether an owner turned on the MCP server at `/mcp`. Off when unset.
 pub async fn load_mcp_enabled(pool: &sqlx::SqlitePool) -> anyhow::Result<bool> {
-    let row = sqlx::query("SELECT mcp_enabled FROM instance_preferences WHERE id = 1")
-        .fetch_optional(pool)
-        .await?;
-
-    Ok(row
-        .and_then(|row| row.try_get::<i32, _>("mcp_enabled").ok())
-        .is_some_and(|enabled| enabled != 0))
+    Ok(load_stored_preferences(pool).await?.mcp_enabled)
 }
 
 pub async fn load_warpgate_install_ticket(
     pool: &sqlx::SqlitePool,
     encryption_key: &[u8],
 ) -> anyhow::Result<Option<String>> {
-    if load_runtime_mode(pool).await? != RuntimeMode::Remote
-        || load_remote_auth_mode(pool).await? != RemoteAuthMode::TrustedProxy
+    let prefs = load_stored_preferences(pool).await?;
+    if prefs.runtime_mode != RuntimeMode::Remote
+        || prefs.remote_auth_mode != RemoteAuthMode::TrustedProxy
     {
         return Ok(None);
     }
@@ -506,23 +453,16 @@ pub async fn load_warpgate_install_ticket(
     }
 }
 
-fn preferences_response(
-    mode: KeyStorageMode,
-    runtime_mode: RuntimeMode,
-    remote_auth_mode: RemoteAuthMode,
-    direct_macos_runner_paused: bool,
-    mcp_enabled: bool,
-    updated_at: Option<i64>,
-) -> InstancePreferencesResponse {
+fn preferences_response(prefs: StoredPreferences) -> InstancePreferencesResponse {
     InstancePreferencesResponse {
         preferences: InstancePreferences {
-            key_storage_mode: mode,
-            runtime_mode,
-            remote_auth_mode,
-            direct_macos_runner_paused,
-            mcp_enabled,
+            key_storage_mode: KeyStorageMode::File,
+            runtime_mode: prefs.runtime_mode,
+            remote_auth_mode: prefs.remote_auth_mode,
+            direct_macos_runner_paused: prefs.direct_macos_runner_paused,
+            mcp_enabled: prefs.mcp_enabled,
             restart_required: false,
-            updated_at,
+            updated_at: prefs.updated_at,
         },
     }
 }
@@ -554,7 +494,7 @@ pub fn verify_trusted_proxy_shared_secret(
     headers: &HeaderMap,
     settings: &EffectiveTrustedProxySettings,
     encryption_key: &[u8],
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+) -> Result<(), ApiFailure> {
     let Some(encrypted_shared_secret) = settings.encrypted_shared_secret.as_deref() else {
         return Err(api_err(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -563,12 +503,11 @@ pub fn verify_trusted_proxy_shared_secret(
         ));
     };
 
-    let expected =
-        crypto::decrypt(encrypted_shared_secret, encryption_key).map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "decryption_error",
-            "Failed to verify trusted proxy shared secret",
-        ))?;
+    let expected = crypto::decrypt_api(
+        encrypted_shared_secret,
+        encryption_key,
+        "Failed to verify trusted proxy shared secret",
+    )?;
 
     let provided = headers
         .get(TRUSTED_PROXY_SHARED_SECRET_HEADER)
@@ -576,16 +515,14 @@ pub fn verify_trusted_proxy_shared_secret(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
-            api_err(
-                StatusCode::UNAUTHORIZED,
+            unauthorized(
                 "trusted_proxy_shared_secret_missing",
                 "Trusted proxy shared secret header is missing",
             )
         })?;
 
     if !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
-        return Err(api_err(
-            StatusCode::UNAUTHORIZED,
+        return Err(unauthorized(
             "trusted_proxy_shared_secret_invalid",
             "Trusted proxy shared secret header is invalid",
         ));
@@ -597,11 +534,10 @@ pub fn verify_trusted_proxy_shared_secret(
 pub fn extract_trusted_proxy_email(
     headers: &HeaderMap,
     settings: &EffectiveTrustedProxySettings,
-) -> Result<String, (StatusCode, Json<ApiError>)> {
+) -> Result<String, ApiFailure> {
     let header_name =
         HeaderName::from_bytes(settings.user_email_header.as_bytes()).map_err(|_| {
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
+            internal_err(
                 "trusted_proxy_config_invalid",
                 "Trusted proxy email header configuration is invalid",
             )
@@ -611,16 +547,14 @@ pub fn extract_trusted_proxy_email(
         .get(header_name)
         .and_then(|value| value.to_str().ok())
         .ok_or_else(|| {
-            api_err(
-                StatusCode::UNAUTHORIZED,
+            unauthorized(
                 "trusted_proxy_identity_missing",
                 "Trusted proxy identity header is missing. Configure the upstream proxy to forward user identity.",
             )
         })?;
 
     normalize_email_value(raw_identity).ok_or_else(|| {
-        api_err(
-            StatusCode::UNAUTHORIZED,
+        unauthorized(
             "trusted_proxy_identity_invalid",
             "Trusted proxy identity must be an email address. Configure the upstream proxy to forward an email identity.",
         )
@@ -664,27 +598,23 @@ fn preflight_failure_summary(result: &ExternalAccessPreflightResponse) -> Vec<St
 async fn evaluate_external_access_preflight(
     state: &Arc<AppState>,
     remote_auth_mode_override: Option<RemoteAuthMode>,
-) -> Result<ExternalAccessPreflightResponse, (StatusCode, Json<ApiError>)> {
+) -> Result<ExternalAccessPreflightResponse, ApiFailure> {
     let setup_state = {
         let store = state.store.lock().await;
-        let sf = store
+        store
             .load()
             .await
-            .map_err(map_store_error("Failed to load setup state"))?;
-        sf.setup_state
+            .map_err(map_store_error("Failed to load setup state"))?
+            .setup_state
     };
-
-    let remote_auth_mode = if let Some(mode) = remote_auth_mode_override {
-        mode
-    } else {
-        load_remote_auth_mode(&state.db)
+    let remote_auth_mode = match remote_auth_mode_override {
+        Some(mode) => mode,
+        None => load_remote_auth_mode(&state.db)
             .await
-            .map_err(map_store_error("Failed to load External Access auth mode"))?
+            .map_err(map_store_error("Failed to load External Access auth mode"))?,
     };
 
-    let mut checks = Vec::new();
-
-    checks.push(build_external_access_check(
+    let mut checks = vec![build_external_access_check(
         "setup_ready",
         "Setup state is ready",
         setup_state == SetupState::Ready,
@@ -694,33 +624,32 @@ async fn evaluate_external_access_preflight(
             "Complete setup before enabling External Access."
         },
         None,
-    ));
+    )];
 
     match remote_auth_mode {
         RemoteAuthMode::Oidc => {
-            let oidc_check = match crate::auth::load_oidc_config_for_setup(state).await {
-                Ok(_) => build_external_access_check(
-                    "oidc_configured",
-                    "OIDC configuration is valid",
+            let (ok, msg) = match crate::auth::load_oidc_config_for_setup(state).await {
+                Ok(_) => (
                     true,
-                    "OIDC configuration is present and valid for runtime auth.",
-                    None,
+                    "OIDC configuration is present and valid for runtime auth.".to_string(),
                 ),
-                Err((_, Json(err))) => build_external_access_check(
-                    "oidc_configured",
-                    "OIDC configuration is valid",
+                Err((_, Json(err))) => (
                     false,
                     format!("OIDC is not ready for External Access: {}", err.error),
-                    None,
                 ),
             };
-            checks.push(oidc_check);
+            checks.push(build_external_access_check(
+                "oidc_configured",
+                "OIDC configuration is valid",
+                ok,
+                msg,
+                None,
+            ));
         }
         RemoteAuthMode::TrustedProxy => {
             let proxy_settings = load_effective_trusted_proxy_settings(&state.db)
                 .await
                 .map_err(map_store_error("Failed to load trusted proxy settings"))?;
-
             let configured = proxy_settings.configured
                 && proxy_settings.has_shared_secret
                 && normalize_header_name(&proxy_settings.user_email_header).is_some();
@@ -733,133 +662,215 @@ async fn evaluate_external_access_preflight(
                 } else {
                     "Configure Trusted Proxy settings before enabling External Access."
                 },
-                if configured {
-                    None
-                } else {
-                    Some("external_access_trusted_proxy_not_configured")
-                },
+                (!configured).then_some("external_access_trusted_proxy_not_configured"),
             ));
         }
     }
 
     let network_settings = runtime_network_settings(state).await;
-    let public_url_raw = network_settings.public_url.clone();
-
     let mut parsed_public_url: Option<url::Url> = None;
-    checks.push(match public_url_raw {
-        None => build_external_access_check(
-            "public_url_https",
-            "Public URL is configured with HTTPS",
+    let (url_ok, url_msg, url_code) = match network_settings.public_url.as_deref() {
+        None => (
             false,
             "Set External Access public URL to a non-loopback HTTPS URL before enabling External Access.",
             Some("external_access_public_url_missing"),
         ),
-        Some(raw) => match validate_external_access_public_url(&raw) {
+        Some(raw) => match validate_external_access_public_url(raw) {
             Ok(parsed) => {
                 parsed_public_url = Some(parsed);
-                build_external_access_check(
-                    "public_url_https",
-                    "Public URL is configured with HTTPS",
-                    true,
-                    "Public URL is HTTPS and non-loopback.",
-                    None,
-                )
+                (true, "Public URL is HTTPS and non-loopback.", None)
             }
-            Err("loopback_host") => build_external_access_check(
-                "public_url_https",
-                "Public URL is configured with HTTPS",
+            Err("loopback_host") => (
                 false,
                 "Public URL must resolve to a non-loopback host for External Access.",
                 Some("external_access_public_url_missing"),
             ),
-            Err("https_required") => build_external_access_check(
-                "public_url_https",
-                "Public URL is configured with HTTPS",
+            Err("https_required") => (
                 false,
                 "Public URL must use https for External Access.",
                 Some("external_access_https_required"),
             ),
-            Err(_) => build_external_access_check(
-                "public_url_https",
-                "Public URL is configured with HTTPS",
+            Err(_) => (
                 false,
                 "Public URL must be a valid URL.",
                 Some("external_access_public_url_missing"),
             ),
         },
-    });
+    };
+    checks.push(build_external_access_check(
+        "public_url_https",
+        "Public URL is configured with HTTPS",
+        url_ok,
+        url_msg,
+        url_code,
+    ));
 
-    checks.push(if let Some(public_url) = parsed_public_url.as_ref() {
-        let origin = public_url.origin().ascii_serialization();
-        if network_settings
-            .allowed_origins
-            .iter()
-            .any(|allowed| allowed == &origin)
-        {
-            build_external_access_check(
-                "public_origin_allowed",
-                "Public URL origin is allowlisted in CORS",
-                true,
-                "Public origin is present in allowed CORS origins.",
-                None,
-            )
-        } else {
-            build_external_access_check(
-                "public_origin_allowed",
-                "Public URL origin is allowlisted in CORS",
-                false,
-                format!(
-                    "Add {} to allowed origins before enabling External Access.",
-                    origin
-                ),
-                Some("external_access_origin_not_allowed"),
-            )
+    let (origin_ok, origin_msg, origin_code) = match parsed_public_url.as_ref() {
+        Some(public_url) => {
+            let origin = public_url.origin().ascii_serialization();
+            if network_settings.allowed_origins.contains(&origin) {
+                (
+                    true,
+                    "Public origin is present in allowed CORS origins.".to_string(),
+                    None,
+                )
+            } else {
+                (
+                    false,
+                    format!("Add {origin} to allowed origins before enabling External Access."),
+                    Some("external_access_origin_not_allowed"),
+                )
+            }
         }
-    } else {
-        build_external_access_check(
-            "public_origin_allowed",
-            "Public URL origin is allowlisted in CORS",
+        None => (
             false,
-            "Public URL check must pass before origin allowlist validation can run.",
+            "Public URL check must pass before origin allowlist validation can run.".to_string(),
             None,
-        )
-    });
+        ),
+    };
+    checks.push(build_external_access_check(
+        "public_origin_allowed",
+        "Public URL origin is allowlisted in CORS",
+        origin_ok,
+        origin_msg,
+        origin_code,
+    ));
 
     if remote_auth_mode == RemoteAuthMode::Oidc {
-        checks.push(if let Some(public_url) = parsed_public_url {
-            let redirect_uri = format!(
-                "{}/auth/callback",
-                public_url.origin().ascii_serialization()
-            );
-            match crate::validate_redirect_uri(&redirect_uri, &network_settings.allowed_origins) {
-                Ok(()) => build_external_access_check(
-                    "redirect_policy_consistent",
-                    "Redirect policy is consistent with allowed origins",
-                    true,
-                    "Redirect URI policy is consistent with current origin rules.",
-                    None,
-                ),
-                Err((_, Json(err))) => build_external_access_check(
-                    "redirect_policy_consistent",
-                    "Redirect policy is consistent with allowed origins",
-                    false,
-                    format!("Redirect/origin policy validation failed: {}", err.error),
-                    None,
-                ),
+        let (redir_ok, redir_msg) = match parsed_public_url {
+            Some(public_url) => {
+                let redirect_uri = format!(
+                    "{}/auth/callback",
+                    public_url.origin().ascii_serialization()
+                );
+                match crate::validate_redirect_uri(&redirect_uri, &network_settings.allowed_origins)
+                {
+                    Ok(()) => (
+                        true,
+                        "Redirect URI policy is consistent with current origin rules.".to_string(),
+                    ),
+                    Err((_, Json(err))) => (
+                        false,
+                        format!("Redirect/origin policy validation failed: {}", err.error),
+                    ),
+                }
             }
-        } else {
-            build_external_access_check(
-                "redirect_policy_consistent",
-                "Redirect policy is consistent with allowed origins",
+            None => (
                 false,
-                "Public URL check must pass before redirect/origin consistency can be validated.",
-                None,
-            )
-        });
+                "Public URL check must pass before redirect/origin consistency can be validated."
+                    .to_string(),
+            ),
+        };
+        checks.push(build_external_access_check(
+            "redirect_policy_consistent",
+            "Redirect policy is consistent with allowed origins",
+            redir_ok,
+            redir_msg,
+            None,
+        ));
     }
 
     let ready = checks.iter().all(|check| check.ok);
     Ok(ExternalAccessPreflightResponse { ready, checks })
+}
+
+async fn audit_settings_event(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+    action: &str,
+    target: &str,
+    details: serde_json::Value,
+) {
+    let serialized = details.to_string();
+    crate::store::audit_event(
+        pool,
+        Some(user_id),
+        action,
+        "instance_settings",
+        Some(target),
+        Some(&serialized),
+    )
+    .await;
+}
+
+fn require_owner(auth: &AuthUser, on_err: impl FnOnce() -> ApiFailure) -> Result<(), ApiFailure> {
+    if auth.0.role != "owner" {
+        return Err(on_err());
+    }
+    Ok(())
+}
+
+async fn require_owner_loopback_if_local(
+    pool: &sqlx::SqlitePool,
+    auth: &AuthUser,
+    peer_addr: SocketAddr,
+    headers: &HeaderMap,
+    owner_msg: &str,
+    loopback_msg: &str,
+) -> Result<RuntimeMode, ApiFailure> {
+    require_owner(auth, || {
+        forbidden("external_access_owner_required", owner_msg)
+    })?;
+    let runtime_mode = load_runtime_mode(pool)
+        .await
+        .map_err(map_store_error("Failed to determine runtime mode"))?;
+    let effective_ip = crate::effective_client_ip(peer_addr, headers);
+    if runtime_mode == RuntimeMode::Local && !effective_ip.is_loopback() {
+        return Err(forbidden("external_access_loopback_required", loopback_msg));
+    }
+    Ok(runtime_mode)
+}
+
+fn update_optional_secret(
+    requested: Option<String>,
+    existing: Option<String>,
+    max_len: usize,
+    field: &str,
+    encryption_key: &[u8],
+    persist_err_msg: &'static str,
+) -> Result<Option<String>, ApiFailure> {
+    match requested {
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else if trimmed.len() > max_len {
+                Err(bad_request(
+                    "invalid_input",
+                    format!("{field} must be {max_len} characters or fewer"),
+                ))
+            } else {
+                Ok(Some(crypto::encrypt_api(
+                    trimmed,
+                    encryption_key,
+                    persist_err_msg,
+                )?))
+            }
+        }
+        None => Ok(existing),
+    }
+}
+
+fn validate_oidc_issuer_url(raw: &str) -> Result<&str, ApiFailure> {
+    let issuer_url = raw.trim();
+    if issuer_url.is_empty() || issuer_url.len() > 2048 {
+        return Err(bad_request(
+            "invalid_input",
+            "issuer_url must be between 1 and 2048 characters",
+        ));
+    }
+    if url::Url::parse(issuer_url).is_err() {
+        return Err(bad_request(
+            "invalid_input",
+            "issuer_url is not a valid URL",
+        ));
+    }
+    Ok(issuer_url)
+}
+
+async fn reload_storage_backend(state: &Arc<AppState>, public_url: Option<String>) {
+    let backend = storage::load_backend(&state.db, &state.encryption_key, public_url).await;
+    *state.storage.write().await = backend;
 }
 
 pub async fn get_artifact_storage_settings(
@@ -867,13 +878,9 @@ pub async fn get_artifact_storage_settings(
     auth: AuthUser,
 ) -> ApiResult<ArtifactStorageSettingsResponse> {
     check_permission(&state.enforcer, &auth.0.role, "instance_settings", "read").await?;
-
-    let pool = state.db.clone();
-
-    let cfg = storage::load_effective_config(&pool, &state.encryption_key)
+    let cfg = storage::load_effective_config(&state.db, &state.encryption_key)
         .await
         .map_err(map_store_error("Failed to load artifact storage settings"))?;
-
     Ok(Json(ArtifactStorageSettingsResponse {
         settings: cfg.to_public_settings(),
     }))
@@ -888,20 +895,17 @@ pub async fn update_artifact_storage_settings(
 
     let now = now_unix();
     let provider = req.provider;
-
     let local_base_dir = trim_opt(req.local_base_dir);
     let s3_bucket = trim_opt(req.s3_bucket);
-    let s3_region = trim_opt(req.s3_region).or(Some("us-east-1".to_string()));
+    let s3_region = trim_opt(req.s3_region).or_else(|| Some("us-east-1".to_string()));
     let s3_endpoint = trim_opt(req.s3_endpoint);
     let access_key_id = trim_opt(req.access_key_id);
     let secret_access_key = trim_opt(req.secret_access_key);
 
-    let pool = state.db.clone();
-
     let existing = sqlx::query(
         "SELECT s3_access_key_encrypted, s3_secret_key_encrypted FROM artifact_storage_settings WHERE id = 1",
     )
-    .fetch_optional(&pool)
+    .fetch_optional(&state.db)
     .await
     .map_err(map_store_error("Failed to update artifact storage settings"))?;
 
@@ -923,72 +927,54 @@ pub async fn update_artifact_storage_settings(
         ArtifactStorageProvider::Disabled => (None, None, None, None, None, None),
         ArtifactStorageProvider::Local => {
             let Some(dir) = local_base_dir else {
-                return Err(api_err(
-                    StatusCode::BAD_REQUEST,
+                return Err(bad_request(
                     "invalid_local_base_dir",
                     "local_base_dir is required when provider is local",
                 ));
             };
-
             if !Path::new(&dir).is_absolute() {
-                return Err(api_err(
-                    StatusCode::BAD_REQUEST,
+                return Err(bad_request(
                     "invalid_local_base_dir",
                     "local_base_dir must be an absolute path",
                 ));
             }
-
             (Some(dir), None, None, None, None, None)
         }
         ArtifactStorageProvider::S3 | ArtifactStorageProvider::R2 => {
             let Some(bucket) = s3_bucket else {
-                return Err(api_err(
-                    StatusCode::BAD_REQUEST,
+                return Err(bad_request(
                     "invalid_s3_bucket",
                     "s3_bucket is required for s3/r2 providers",
                 ));
             };
-
             if provider == ArtifactStorageProvider::R2 && s3_endpoint.is_none() {
-                return Err(api_err(
-                    StatusCode::BAD_REQUEST,
+                return Err(bad_request(
                     "invalid_s3_endpoint",
                     "s3_endpoint is required for r2 provider",
                 ));
             }
-
-            let access_encrypted = if let Some(value) = access_key_id {
-                Some(
-                    crypto::encrypt(&value, &state.encryption_key).map_err(log_api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "encryption_error",
-                        "Failed to encrypt access key",
-                    ))?,
-                )
-            } else {
-                existing_access_encrypted
+            let access_encrypted = match access_key_id {
+                Some(value) => Some(crypto::encrypt_api(
+                    &value,
+                    &state.encryption_key,
+                    "Failed to encrypt access key",
+                )?),
+                None => existing_access_encrypted,
             };
-
-            let secret_encrypted = if let Some(value) = secret_access_key {
-                Some(
-                    crypto::encrypt(&value, &state.encryption_key).map_err(log_api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "encryption_error",
-                        "Failed to encrypt secret key",
-                    ))?,
-                )
-            } else {
-                existing_secret_encrypted
+            let secret_encrypted = match secret_access_key {
+                Some(value) => Some(crypto::encrypt_api(
+                    &value,
+                    &state.encryption_key,
+                    "Failed to encrypt secret key",
+                )?),
+                None => existing_secret_encrypted,
             };
-
             if access_encrypted.is_none() || secret_encrypted.is_none() {
-                return Err(api_err(
-                    StatusCode::BAD_REQUEST,
+                return Err(bad_request(
                     "missing_s3_credentials",
                     "access_key_id and secret_access_key are required for s3/r2 providers",
                 ));
             }
-
             (
                 None,
                 Some(bucket),
@@ -1005,11 +991,7 @@ pub async fn update_artifact_storage_settings(
             id, provider, local_base_dir, s3_bucket, s3_region, s3_endpoint,
             s3_access_key_encrypted, s3_secret_key_encrypted,
             updated_by, created_at, updated_at
-         ) VALUES (
-            1, ?1, ?2, ?3, ?4, ?5,
-            ?6, ?7,
-            ?8, ?9, ?9
-         )
+         ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
          ON CONFLICT(id) DO UPDATE SET
             provider = excluded.provider,
             local_base_dir = excluded.local_base_dir,
@@ -1030,43 +1012,31 @@ pub async fn update_artifact_storage_settings(
     .bind(persist_secret_encrypted)
     .bind(&auth.0.user_id)
     .bind(now)
-    .execute(&pool)
+    .execute(&state.db)
     .await
     .map_err(map_store_error(
         "Failed to update artifact storage settings",
     ))?;
 
-    let details = serde_json::json!({
-        "provider": provider.to_string(),
-    })
-    .to_string();
-
-    let _ = write_audit_log(
-        &pool,
-        Some(&auth.0.user_id),
+    audit_settings_event(
+        &state.db,
+        &auth.0.user_id,
         "artifact_storage_updated",
-        "instance_settings",
-        Some("artifact_storage"),
-        Some(&details),
+        "artifact_storage",
+        serde_json::json!({ "provider": provider.to_string() }),
     )
     .await;
 
     // Hot-reload backend so changes apply without daemon restart.
     let runtime_public_url = state.public_url.read().await.clone();
-    let backend = storage::load_backend(&pool, &state.encryption_key, runtime_public_url).await;
-    {
-        let mut guard = state.storage.write().await;
-        *guard = backend;
-    }
+    reload_storage_backend(&state, runtime_public_url).await;
 
-    let cfg = storage::load_effective_config(&pool, &state.encryption_key)
+    let cfg = storage::load_effective_config(&state.db, &state.encryption_key)
         .await
         .map_err(map_store_error(
             "Failed to update artifact storage settings",
         ))?;
-
     info!(provider = %provider, user_id = %auth.0.user_id, "artifact storage settings updated");
-
     Ok(Json(ArtifactStorageSettingsResponse {
         settings: cfg.to_public_settings(),
     }))
@@ -1077,54 +1047,10 @@ pub async fn get_instance_preferences(
     auth: AuthUser,
 ) -> ApiResult<InstancePreferencesResponse> {
     check_permission(&state.enforcer, &auth.0.role, "instance_settings", "read").await?;
-
-    let pool = state.db.clone();
-
-    let row = sqlx::query(
-        "SELECT runtime_mode, remote_auth_mode, direct_macos_runner_paused, mcp_enabled, updated_at \
-         FROM instance_preferences WHERE id = 1",
-    )
-    .fetch_optional(&pool)
-    .await
-    .map_err(map_store_error("Failed to load instance preferences"))?;
-
-    if let Some(row) = row {
-        let runtime_mode = row
-            .try_get::<Option<String>, _>("runtime_mode")
-            .ok()
-            .flatten()
-            .and_then(|raw| raw.parse::<RuntimeMode>().ok())
-            .unwrap_or(RuntimeMode::Local);
-        let remote_auth_mode = row
-            .try_get::<Option<String>, _>("remote_auth_mode")
-            .ok()
-            .flatten()
-            .and_then(|raw| raw.parse::<RemoteAuthMode>().ok())
-            .unwrap_or(RemoteAuthMode::Oidc);
-        let direct_macos_runner_paused = row
-            .try_get::<i32, _>("direct_macos_runner_paused")
-            .unwrap_or(0)
-            != 0;
-        let mcp_enabled = row.try_get::<i32, _>("mcp_enabled").unwrap_or(0) != 0;
-        let updated_at: Option<i64> = row.get("updated_at");
-        return Ok(Json(preferences_response(
-            KeyStorageMode::File,
-            runtime_mode,
-            remote_auth_mode,
-            direct_macos_runner_paused,
-            mcp_enabled,
-            updated_at,
-        )));
-    }
-
-    Ok(Json(preferences_response(
-        KeyStorageMode::File,
-        RuntimeMode::Local,
-        RemoteAuthMode::Oidc,
-        false,
-        false,
-        None,
-    )))
+    let prefs = load_stored_preferences(&state.db)
+        .await
+        .map_err(map_store_error("Failed to load instance preferences"))?;
+    Ok(Json(preferences_response(prefs)))
 }
 
 pub async fn get_external_access_network_settings(
@@ -1132,15 +1058,11 @@ pub async fn get_external_access_network_settings(
     auth: AuthUser,
 ) -> ApiResult<ExternalAccessNetworkSettingsResponse> {
     check_permission(&state.enforcer, &auth.0.role, "instance_settings", "read").await?;
-
-    let pool = state.db.clone();
-
-    let settings = load_effective_external_access_network_settings(&pool)
+    let settings = load_effective_external_access_network_settings(&state.db)
         .await
         .map_err(map_store_error(
             "Failed to load External Access network settings",
         ))?;
-
     Ok(Json(network_settings_response(settings)))
 }
 
@@ -1149,13 +1071,9 @@ pub async fn get_external_access_trusted_proxy_settings(
     auth: AuthUser,
 ) -> ApiResult<TrustedProxySettingsResponse> {
     check_permission(&state.enforcer, &auth.0.role, "instance_settings", "read").await?;
-
-    let pool = state.db.clone();
-
-    let settings = load_effective_trusted_proxy_settings(&pool)
+    let settings = load_effective_trusted_proxy_settings(&state.db)
         .await
         .map_err(map_store_error("Failed to load trusted proxy settings"))?;
-
     Ok(Json(trusted_proxy_settings_response(settings)))
 }
 
@@ -1167,120 +1085,67 @@ pub async fn update_external_access_trusted_proxy_settings(
     Json(req): Json<UpdateTrustedProxySettingsRequest>,
 ) -> ApiResult<TrustedProxySettingsResponse> {
     check_permission(&state.enforcer, &auth.0.role, "instance_settings", "write").await?;
+    let runtime_mode = require_owner_loopback_if_local(
+        &state.db,
+        &auth,
+        peer_addr,
+        &headers,
+        "Only the owner can update Trusted Proxy settings",
+        "Trusted Proxy settings can only be changed from loopback while in Local Only mode",
+    )
+    .await?;
 
-    if auth.0.role != "owner" {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
-            "external_access_owner_required",
-            "Only the owner can update Trusted Proxy settings",
-        ));
-    }
-
-    let pool = state.db.clone();
-
-    let runtime_mode = load_runtime_mode(&pool)
-        .await
-        .map_err(map_store_error("Failed to determine runtime mode"))?;
-    let effective_ip = crate::effective_client_ip(peer_addr, &headers);
-    if runtime_mode == RuntimeMode::Local && !effective_ip.is_loopback() {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
-            "external_access_loopback_required",
-            "Trusted Proxy settings can only be changed from loopback while in Local Only mode",
-        ));
-    }
-
-    let existing_row =
-        sqlx::query("SELECT encrypted_shared_secret, encrypted_warpgate_ticket FROM trusted_proxy_settings WHERE id = 1")
-            .fetch_optional(&pool)
-            .await
-            .map_err(map_store_error("Failed to load existing trusted proxy settings"))?;
+    let existing_row = sqlx::query(
+        "SELECT encrypted_shared_secret, encrypted_warpgate_ticket FROM trusted_proxy_settings WHERE id = 1",
+    )
+    .fetch_optional(&state.db)
+    .await
+    .map_err(map_store_error("Failed to load existing trusted proxy settings"))?;
 
     let user_email_header = req
         .user_email_header
         .as_deref()
         .and_then(normalize_header_name)
         .unwrap_or_else(|| DEFAULT_TRUSTED_PROXY_EMAIL_HEADER.to_string());
-
     let trusted_proxy_cidrs = normalize_requested_trusted_proxy_cidrs(req.trusted_proxy_cidrs)?;
     let trusted_proxy_cidrs_json = serde_json::to_string(&trusted_proxy_cidrs)
         .map_err(map_store_error("Failed to persist trusted proxy CIDRs"))?;
 
-    let encrypted_shared_secret = match req.shared_secret {
-        Some(value) => {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                if trimmed.len() > 1024 {
-                    return Err(api_err(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_input",
-                        "shared_secret must be 1024 characters or fewer",
-                    ));
-                }
-                Some(
-                    crypto::encrypt(trimmed, &state.encryption_key).map_err(log_api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "encryption_error",
-                        "Failed to persist trusted proxy shared secret",
-                    ))?,
-                )
-            }
-        }
-        None => existing_row.as_ref().and_then(|row| {
-            row.try_get::<Option<String>, _>("encrypted_shared_secret")
-                .ok()
-                .flatten()
-        }),
-    };
+    let encrypted_shared_secret = update_optional_secret(
+        req.shared_secret,
+        existing_row
+            .as_ref()
+            .and_then(|row| row.opt::<String>("encrypted_shared_secret")),
+        1024,
+        "shared_secret",
+        &state.encryption_key,
+        "Failed to persist trusted proxy shared secret",
+    )?;
 
     if runtime_mode == RuntimeMode::Remote
-        && load_remote_auth_mode(&pool)
+        && load_remote_auth_mode(&state.db)
             .await
             .map_err(map_store_error("Failed to determine remote auth mode"))?
             == RemoteAuthMode::TrustedProxy
         && encrypted_shared_secret.is_none()
     {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "trusted_proxy_shared_secret_required",
             "A shared secret is required while Trusted Proxy authentication is active",
         ));
     }
 
-    let encrypted_warpgate_ticket = match req.warpgate_ticket {
-        Some(value) => {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                if trimmed.len() > MAX_WARPGATE_TICKET_LEN {
-                    return Err(api_err(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_input",
-                        format!(
-                            "warpgate_ticket must be {MAX_WARPGATE_TICKET_LEN} characters or fewer"
-                        ),
-                    ));
-                }
-                Some(
-                    crypto::encrypt(trimmed, &state.encryption_key).map_err(log_api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "encryption_error",
-                        "Failed to persist Warpgate install ticket",
-                    ))?,
-                )
-            }
-        }
-        None => existing_row.as_ref().and_then(|row| {
-            row.try_get::<Option<String>, _>("encrypted_warpgate_ticket")
-                .ok()
-                .flatten()
-        }),
-    };
+    let encrypted_warpgate_ticket = update_optional_secret(
+        req.warpgate_ticket,
+        existing_row
+            .as_ref()
+            .and_then(|row| row.opt::<String>("encrypted_warpgate_ticket")),
+        MAX_WARPGATE_TICKET_LEN,
+        "warpgate_ticket",
+        &state.encryption_key,
+        "Failed to persist Warpgate install ticket",
+    )?;
 
-    let now = now_unix();
     sqlx::query(
         "INSERT INTO trusted_proxy_settings (id, user_email_header, trusted_proxy_cidrs_json, encrypted_shared_secret, encrypted_warpgate_ticket, updated_by, created_at, updated_at)
          VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?6)
@@ -1294,40 +1159,36 @@ pub async fn update_external_access_trusted_proxy_settings(
     )
     .bind(&user_email_header)
     .bind(&trusted_proxy_cidrs_json)
-    .bind(encrypted_shared_secret.clone())
-    .bind(encrypted_warpgate_ticket.clone())
+    .bind(&encrypted_shared_secret)
+    .bind(&encrypted_warpgate_ticket)
     .bind(&auth.0.user_id)
-    .bind(now)
-    .execute(&pool)
+    .bind(now_unix())
+    .execute(&state.db)
     .await
     .map_err(map_store_error("Failed to update trusted proxy settings"))?;
 
-    let details = serde_json::json!({
-        "user_email_header": user_email_header,
-        "trusted_proxy_cidrs": trusted_proxy_cidrs,
-        "has_shared_secret": encrypted_shared_secret.is_some(),
-        "has_warpgate_ticket": encrypted_warpgate_ticket.is_some()
-            || (user_email_header == WARPGATE_USER_EMAIL_HEADER
-                && warpgate_ticket_from_env().ok().flatten().is_some()),
-    })
-    .to_string();
-    let _ = write_audit_log(
-        &pool,
-        Some(&auth.0.user_id),
+    audit_settings_event(
+        &state.db,
+        &auth.0.user_id,
         "external_access_trusted_proxy_settings_updated",
-        "instance_settings",
-        Some("external_access"),
-        Some(&details),
+        "external_access",
+        serde_json::json!({
+            "user_email_header": user_email_header,
+            "trusted_proxy_cidrs": trusted_proxy_cidrs,
+            "has_shared_secret": encrypted_shared_secret.is_some(),
+            "has_warpgate_ticket": encrypted_warpgate_ticket.is_some()
+                || (user_email_header == WARPGATE_USER_EMAIL_HEADER
+                    && warpgate_ticket_from_env().ok().flatten().is_some()),
+        }),
     )
     .await;
 
-    let settings = load_effective_trusted_proxy_settings(&pool)
+    let settings = load_effective_trusted_proxy_settings(&state.db)
         .await
         .map_err(map_store_error(
             "Failed to load updated trusted proxy settings",
         ))?;
     state.recovery_capabilities.clear().await;
-
     Ok(Json(trusted_proxy_settings_response(settings)))
 }
 
@@ -1339,83 +1200,52 @@ pub async fn update_external_access_network_settings(
     Json(req): Json<UpdateExternalAccessNetworkSettingsRequest>,
 ) -> ApiResult<ExternalAccessNetworkSettingsResponse> {
     check_permission(&state.enforcer, &auth.0.role, "instance_settings", "write").await?;
-
-    if auth.0.role != "owner" {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
-            "external_access_owner_required",
-            "Only the owner can update External Access network settings",
-        ));
-    }
-
-    let pool = state.db.clone();
-
-    let runtime_mode = load_runtime_mode(&pool)
-        .await
-        .map_err(map_store_error("Failed to determine runtime mode"))?;
-    let effective_ip = crate::effective_client_ip(peer_addr, &headers);
-    if runtime_mode == RuntimeMode::Local && !effective_ip.is_loopback() {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
-            "external_access_loopback_required",
-            "External Access network settings can only be changed from loopback while in Local Only mode",
-        ));
-    }
+    require_owner_loopback_if_local(
+        &state.db,
+        &auth,
+        peer_addr,
+        &headers,
+        "Only the owner can update External Access network settings",
+        "External Access network settings can only be changed from loopback while in Local Only mode",
+    )
+    .await?;
 
     let mut public_url = trim_opt(req.public_url);
     let mut artifact_delivery_url = trim_opt(req.artifact_delivery_url);
     let allowed_origins = normalize_requested_allowed_origins(req.allowed_origins)?;
     if let Some(raw) = public_url.as_ref() {
         let parsed = validate_external_access_public_url(raw).map_err(|reason| match reason {
-            "https_required" => api_err(
-                StatusCode::BAD_REQUEST,
+            "https_required" => bad_request(
                 "external_access_https_required",
                 "Public URL must use https for External Access",
             ),
-            "loopback_host" => api_err(
-                StatusCode::BAD_REQUEST,
+            "loopback_host" => bad_request(
                 "external_access_public_url_missing",
                 "Public URL must resolve to a non-loopback host",
             ),
-            _ => api_err(
-                StatusCode::BAD_REQUEST,
-                "invalid_input",
-                "Public URL is not valid",
-            ),
+            _ => bad_request("invalid_input", "Public URL is not valid"),
         })?;
-
         let public_origin = parsed.origin().ascii_serialization();
-        if !allowed_origins
-            .iter()
-            .any(|allowed| allowed == &public_origin)
-        {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+        if !allowed_origins.contains(&public_origin) {
+            return Err(bad_request(
                 "external_access_origin_not_allowed",
-                format!(
-                    "Public URL origin {} must be included in allowed origins",
-                    public_origin
-                ),
+                format!("Public URL origin {public_origin} must be included in allowed origins"),
             ));
         }
-
         public_url = Some(raw.trim_end_matches('/').to_string());
     }
 
     if let Some(raw) = artifact_delivery_url.as_ref() {
         validate_external_access_public_url(raw).map_err(|reason| match reason {
-            "https_required" => api_err(
-                StatusCode::BAD_REQUEST,
+            "https_required" => bad_request(
                 "artifact_delivery_https_required",
                 "Artifact delivery URL must use https",
             ),
-            "loopback_host" => api_err(
-                StatusCode::BAD_REQUEST,
+            "loopback_host" => bad_request(
                 "artifact_delivery_public_url_required",
                 "Artifact delivery URL must resolve to a non-loopback host",
             ),
-            _ => api_err(
-                StatusCode::BAD_REQUEST,
+            _ => bad_request(
                 "artifact_delivery_url_invalid",
                 "Artifact delivery URL is not valid",
             ),
@@ -1437,44 +1267,31 @@ pub async fn update_external_access_network_settings(
             updated_by = excluded.updated_by,
             updated_at = excluded.updated_at",
     )
-    .bind(public_url.clone())
-    .bind(artifact_delivery_url.clone())
+    .bind(&public_url)
+    .bind(&artifact_delivery_url)
     .bind(allowed_origins_json)
     .bind(&auth.0.user_id)
     .bind(now)
-    .execute(&pool)
+    .execute(&state.db)
     .await
     .map_err(map_store_error("Failed to update External Access network settings"))?;
 
-    {
-        let mut runtime_public_url = state.public_url.write().await;
-        *runtime_public_url = public_url.clone();
-    }
-    {
-        let mut runtime_allowed_origins = state.allowed_origins.write().await;
-        *runtime_allowed_origins = allowed_origins.clone();
-    }
+    *state.public_url.write().await = public_url.clone();
+    *state.allowed_origins.write().await = allowed_origins.clone();
     state.recovery_capabilities.clear().await;
     // Hot-reload storage backend because local artifact links depend on public_base_url.
-    let backend = storage::load_backend(&pool, &state.encryption_key, public_url.clone()).await;
-    {
-        let mut guard = state.storage.write().await;
-        *guard = backend;
-    }
+    reload_storage_backend(&state, public_url.clone()).await;
 
-    let details = serde_json::json!({
-        "public_url": public_url,
-        "artifact_delivery_url": artifact_delivery_url,
-        "allowed_origins": allowed_origins,
-    })
-    .to_string();
-    let _ = write_audit_log(
-        &pool,
-        Some(&auth.0.user_id),
+    audit_settings_event(
+        &state.db,
+        &auth.0.user_id,
         "external_access_network_settings_updated",
-        "instance_settings",
-        Some("external_access"),
-        Some(&details),
+        "external_access",
+        serde_json::json!({
+            "public_url": public_url,
+            "artifact_delivery_url": artifact_delivery_url,
+            "allowed_origins": allowed_origins,
+        }),
     )
     .await;
 
@@ -1494,25 +1311,18 @@ pub async fn get_external_access_preflight(
     auth: AuthUser,
 ) -> ApiResult<ExternalAccessPreflightResponse> {
     check_permission(&state.enforcer, &auth.0.role, "instance_settings", "read").await?;
-
     let result = evaluate_external_access_preflight(&state, None).await?;
-
-    let pool = state.db.clone();
-    let details = serde_json::json!({
-        "ready": result.ready,
-        "failed_checks": preflight_failure_summary(&result),
-    })
-    .to_string();
-    let _ = write_audit_log(
-        &pool,
-        Some(&auth.0.user_id),
+    audit_settings_event(
+        &state.db,
+        &auth.0.user_id,
         "external_access_preflight_checked",
-        "instance_settings",
-        Some("external_access"),
-        Some(&details),
+        "external_access",
+        serde_json::json!({
+            "ready": result.ready,
+            "failed_checks": preflight_failure_summary(&result),
+        }),
     )
     .await;
-
     Ok(Json(result))
 }
 
@@ -1521,7 +1331,6 @@ pub async fn get_external_access_oidc(
     auth: AuthUser,
 ) -> ApiResult<GetExternalAccessOidcResponse> {
     check_permission(&state.enforcer, &auth.0.role, "instance_settings", "read").await?;
-
     let sf = {
         let store = state.store.lock().await;
         store
@@ -1529,23 +1338,15 @@ pub async fn get_external_access_oidc(
             .await
             .map_err(map_store_error("Failed to load setup state"))?
     };
-
     if sf.setup_state != SetupState::Ready {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "invalid_state",
             "External Access OIDC settings are only available after setup is ready",
         ));
     }
-
-    let oidc = sf.oidc_config.ok_or_else(|| {
-        api_err(
-            StatusCode::NOT_FOUND,
-            "oidc_not_configured",
-            "No OIDC provider is configured",
-        )
-    })?;
-
+    let oidc = sf
+        .oidc_config
+        .ok_or_else(|| not_found("oidc_not_configured", "No OIDC provider is configured"))?;
     Ok(Json(GetExternalAccessOidcResponse {
         issuer_url: oidc.issuer_url,
         client_id: oidc.client_id,
@@ -1564,39 +1365,19 @@ pub async fn test_oidc_connection(
     Json(req): Json<TestOidcConnectionRequest>,
 ) -> ApiResult<TestOidcConnectionResponse> {
     check_permission(&state.enforcer, &auth.0.role, "instance_settings", "write").await?;
-
-    if auth.0.role != "owner" {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+    require_owner(&auth, || {
+        forbidden(
             "external_access_owner_required",
             "Only the owner can test OIDC connections",
-        ));
-    }
-
-    let issuer_url = req.issuer_url.trim();
-    if issuer_url.is_empty() || issuer_url.len() > 2048 {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "issuer_url must be between 1 and 2048 characters",
-        ));
-    }
-    if url::Url::parse(issuer_url).is_err() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "issuer_url is not a valid URL",
-        ));
-    }
-
+        )
+    })?;
+    let issuer_url = validate_oidc_issuer_url(&req.issuer_url)?;
     let discovered = crate::oidc::discover_provider(issuer_url)
         .await
-        .map_err(log_api_err(
-            StatusCode::BAD_REQUEST,
+        .map_err(log_bad_request(
             "oidc_discovery_failed",
             "Failed to discover OIDC provider",
         ))?;
-
     Ok(Json(TestOidcConnectionResponse {
         success: true,
         discovered_issuer: discovered.issuer,
@@ -1614,78 +1395,36 @@ pub async fn configure_external_access_oidc(
     Json(req): Json<ConfigureExternalAccessOidcRequest>,
 ) -> ApiResult<ConfigureExternalAccessOidcResponse> {
     check_permission(&state.enforcer, &auth.0.role, "instance_settings", "write").await?;
-
-    if auth.0.role != "owner" {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+    require_owner(&auth, || {
+        forbidden(
             "external_access_owner_required",
             "Only the owner can configure External Access OIDC settings",
-        ));
-    }
+        )
+    })?;
 
-    let issuer_url = req.issuer_url.trim();
-    if issuer_url.is_empty() || issuer_url.len() > 2048 {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "issuer_url must be between 1 and 2048 characters",
-        ));
-    }
-    if url::Url::parse(issuer_url).is_err() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "issuer_url is not a valid URL",
-        ));
-    }
-
+    let issuer_url = validate_oidc_issuer_url(&req.issuer_url)?;
     let client_id = req.client_id.trim();
     if client_id.is_empty() || client_id.len() > 256 {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "client_id must be between 1 and 256 characters",
         ));
     }
-
     let client_secret = trim_opt(req.client_secret);
-    if let Some(secret) = client_secret.as_ref()
-        && secret.len() > 1024
-    {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+    if client_secret.as_ref().is_some_and(|s| s.len() > 1024) {
+        return Err(bad_request(
             "invalid_input",
             "client_secret must be 1024 characters or fewer",
         ));
     }
 
     let now = now_unix();
-
-    #[derive(Debug)]
-    struct OidcConfigFromDiscovery {
-        issuer: String,
-        authorization_endpoint: String,
-        token_endpoint: String,
-        userinfo_endpoint: Option<String>,
-        jwks_uri: String,
-    }
-
-    let provider = crate::oidc::discover_provider(issuer_url)
+    let discovered = crate::oidc::discover_provider(issuer_url)
         .await
-        .map_err(log_api_err(
-            StatusCode::BAD_REQUEST,
+        .map_err(log_bad_request(
             "oidc_discovery_failed",
             "Failed to discover OIDC provider",
         ))?;
-    let discovered = OidcConfigFromDiscovery {
-        issuer: provider.issuer,
-        authorization_endpoint: provider.authorization_endpoint,
-        token_endpoint: provider.token_endpoint,
-        userinfo_endpoint: provider.userinfo_endpoint,
-        jwks_uri: provider.jwks_uri,
-    };
-
-    let pool = state.db.clone();
 
     let has_client_secret;
     {
@@ -1696,8 +1435,7 @@ pub async fn configure_external_access_oidc(
             .map_err(map_store_error("Failed to load setup state"))?;
 
         if sf.setup_state != SetupState::Ready {
-            return Err(api_err(
-                StatusCode::CONFLICT,
+            return Err(conflict(
                 "invalid_state",
                 "External Access OIDC can only be configured after setup is ready",
             ));
@@ -1707,8 +1445,7 @@ pub async fn configure_external_access_oidc(
             current.issuer_url != discovered.issuer || current.client_id != client_id
         });
         if credential_identity_changed && client_secret.is_none() && sf.oidc_secret.is_some() {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "oidc_secret_reentry_required",
                 "Re-enter the OIDC client secret when changing issuer or client ID",
             ));
@@ -1716,34 +1453,29 @@ pub async fn configure_external_access_oidc(
 
         // Update secret: if provided, encrypt and store; if omitted, preserve existing
         if let Some(secret) = client_secret {
-            let encrypted =
-                crypto::encrypt(&secret, &state.encryption_key).map_err(log_api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "encryption_error",
-                    "Failed to encrypt OIDC client secret",
-                ))?;
+            let encrypted = crypto::encrypt_api(
+                &secret,
+                &state.encryption_key,
+                "Failed to encrypt OIDC client secret",
+            )?;
             sf.oidc_secret = Some(OidcSecretRecord {
                 encrypted_client_secret: encrypted,
                 stored_at: now,
             });
         }
-        // When client_secret is None, sf.oidc_secret retains whatever was loaded
-
         has_client_secret = sf.oidc_secret.is_some();
 
         sf.oidc_config = Some(OidcConfigRecord {
             issuer_url: discovered.issuer.clone(),
             client_id: client_id.to_string(),
             has_client_secret,
-            authorization_endpoint: discovered.authorization_endpoint.clone(),
-            token_endpoint: discovered.token_endpoint.clone(),
-            userinfo_endpoint: discovered.userinfo_endpoint.clone(),
-            jwks_uri: discovered.jwks_uri.clone(),
+            authorization_endpoint: discovered.authorization_endpoint,
+            token_endpoint: discovered.token_endpoint,
+            userinfo_endpoint: discovered.userinfo_endpoint,
+            jwks_uri: discovered.jwks_uri,
             configured_at: now,
         });
-
         sf.updated_at = now;
-
         store
             .save(&sf)
             .await
@@ -1752,24 +1484,18 @@ pub async fn configure_external_access_oidc(
 
     // Clear pending OIDC auth entries — any in-flight auth flows are now invalid
     // because the provider config just changed.
-    {
-        let mut pending = state.pending_auth.lock().await;
-        pending.clear();
-    }
+    state.pending_auth.lock().await.clear();
     state.recovery_capabilities.clear().await;
 
-    let details = serde_json::json!({
-        "issuer_url": discovered.issuer.clone(),
-        "has_client_secret": has_client_secret,
-    })
-    .to_string();
-    let _ = write_audit_log(
-        &pool,
-        Some(&auth.0.user_id),
+    audit_settings_event(
+        &state.db,
+        &auth.0.user_id,
         "external_access_oidc_configured",
-        "instance_settings",
-        Some("external_access"),
-        Some(&details),
+        "external_access",
+        serde_json::json!({
+            "issuer_url": discovered.issuer,
+            "has_client_secret": has_client_secret,
+        }),
     )
     .await;
 
@@ -1787,110 +1513,85 @@ pub async fn update_instance_preferences(
 ) -> ApiResult<InstancePreferencesResponse> {
     check_permission(&state.enforcer, &auth.0.role, "instance_settings", "write").await?;
 
-    let pool = state.db.clone();
     let now = now_unix();
-
     if req.key_storage_mode != KeyStorageMode::File {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "unsupported_key_storage_mode",
             "Keychain mode is disabled in this release. Use file mode.",
         ));
     }
 
-    let existing_mode = load_runtime_mode(&pool)
-        .await
-        .map_err(map_store_error("Failed to update instance preferences"))?;
-    let existing_remote_auth_mode = load_remote_auth_mode(&pool)
-        .await
-        .map_err(map_store_error("Failed to update instance preferences"))?;
-    let existing_direct_macos_runner_paused = load_direct_macos_runner_paused(&pool)
+    let existing = load_stored_preferences(&state.db)
         .await
         .map_err(map_store_error("Failed to update instance preferences"))?;
 
-    let runtime_mode = req.runtime_mode.unwrap_or(existing_mode);
-    let remote_auth_mode = req.remote_auth_mode.unwrap_or(existing_remote_auth_mode);
+    let runtime_mode = req.runtime_mode.unwrap_or(existing.runtime_mode);
+    let remote_auth_mode = req.remote_auth_mode.unwrap_or(existing.remote_auth_mode);
     let direct_macos_runner_paused = req
         .direct_macos_runner_paused
-        .unwrap_or(existing_direct_macos_runner_paused);
-    let runtime_mode_supplied = req.runtime_mode.is_some();
-    let remote_auth_mode_supplied = req.remote_auth_mode.is_some();
-    let direct_macos_runner_paused_supplied = req.direct_macos_runner_paused.is_some();
-    let runtime_mode_changed = runtime_mode != existing_mode;
-    let remote_auth_mode_changed = remote_auth_mode != existing_remote_auth_mode;
+        .unwrap_or(existing.direct_macos_runner_paused);
+    let runtime_mode_changed = runtime_mode != existing.runtime_mode;
+    let remote_auth_mode_changed = remote_auth_mode != existing.remote_auth_mode;
     let direct_macos_runner_policy_changed =
-        direct_macos_runner_paused != existing_direct_macos_runner_paused;
+        direct_macos_runner_paused != existing.direct_macos_runner_paused;
     let auth_policy_changed = runtime_mode_changed || remote_auth_mode_changed;
-
-    let existing_mcp_enabled = load_mcp_enabled(&pool)
-        .await
-        .map_err(map_store_error("Failed to update instance preferences"))?;
     let mcp_enabled_changed = req
         .mcp_enabled
-        .is_some_and(|enabled| enabled != existing_mcp_enabled);
-    if mcp_enabled_changed && auth.0.role != "owner" {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
-            "mcp_owner_required",
-            "Only the owner can turn the MCP server on or off",
-        ));
-    }
+        .is_some_and(|enabled| enabled != existing.mcp_enabled);
 
-    if auth_policy_changed && auth.0.role != "owner" {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
-            "external_access_owner_required",
-            "Only the owner can change External Access authentication settings",
-        ));
+    if mcp_enabled_changed {
+        require_owner(&auth, || {
+            forbidden(
+                "mcp_owner_required",
+                "Only the owner can turn the MCP server on or off",
+            )
+        })?;
+    }
+    if auth_policy_changed {
+        require_owner(&auth, || {
+            forbidden(
+                "external_access_owner_required",
+                "Only the owner can change External Access authentication settings",
+            )
+        })?;
     }
 
     let mut preflight_result: Option<ExternalAccessPreflightResponse> = None;
     if runtime_mode == RuntimeMode::Remote && auth_policy_changed {
         let result = evaluate_external_access_preflight(&state, Some(remote_auth_mode)).await?;
-        let preflight_details = serde_json::json!({
-            "ready": result.ready,
-            "failed_checks": preflight_failure_summary(&result),
-            "remote_auth_mode": remote_auth_mode.to_string(),
-        })
-        .to_string();
-        let _ = write_audit_log(
-            &pool,
-            Some(&auth.0.user_id),
+        let failed_checks = preflight_failure_summary(&result);
+        audit_settings_event(
+            &state.db,
+            &auth.0.user_id,
             "external_access_preflight_checked",
-            "instance_settings",
-            Some("external_access"),
-            Some(&preflight_details),
+            "external_access",
+            serde_json::json!({
+                "ready": result.ready,
+                "failed_checks": failed_checks,
+                "remote_auth_mode": remote_auth_mode.to_string(),
+            }),
         )
         .await;
 
         if !result.ready {
-            let blocked_details = serde_json::json!({
-                "failed_checks": preflight_failure_summary(&result),
-            })
-            .to_string();
-            let _ = write_audit_log(
-                &pool,
-                Some(&auth.0.user_id),
+            audit_settings_event(
+                &state.db,
+                &auth.0.user_id,
                 "external_access_enable_blocked",
-                "instance_settings",
-                Some("external_access"),
-                Some(&blocked_details),
+                "external_access",
+                serde_json::json!({ "failed_checks": failed_checks }),
             )
             .await;
-
-            let first_failed = result.checks.iter().find(|check| !check.ok);
-            let message = first_failed
+            let message = result
+                .checks
+                .iter()
+                .find(|check| !check.ok)
                 .map(|check| check.message.clone())
                 .unwrap_or_else(|| {
                     "External Access cannot be enabled until all required checks pass.".to_string()
                 });
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
-                first_preflight_failure_code(&result),
-                message,
-            ));
+            return Err(bad_request(first_preflight_failure_code(&result), message));
         }
-
         preflight_result = Some(result);
     }
 
@@ -1919,18 +1620,17 @@ pub async fn update_instance_preferences(
     .bind(direct_macos_runner_paused)
     .bind(&auth.0.user_id)
     .bind(now)
-    .bind(runtime_mode_supplied)
-    .bind(remote_auth_mode_supplied)
-    .bind(direct_macos_runner_paused_supplied)
-    .bind(existing_mode.to_string())
-    .bind(existing_remote_auth_mode.to_string())
-    .bind(existing_direct_macos_runner_paused)
-    .execute(&pool)
+    .bind(req.runtime_mode.is_some())
+    .bind(req.remote_auth_mode.is_some())
+    .bind(req.direct_macos_runner_paused.is_some())
+    .bind(existing.runtime_mode.to_string())
+    .bind(existing.remote_auth_mode.to_string())
+    .bind(existing.direct_macos_runner_paused)
+    .execute(&state.db)
     .await
     .map_err(map_store_error("Failed to update instance preferences"))?;
     if persistence_result.rows_affected() != 1 {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "preferences_changed",
             "Instance preferences changed while you were saving. Review the current settings and try again.",
         ));
@@ -1939,140 +1639,119 @@ pub async fn update_instance_preferences(
     if let Some(enabled) = req.mcp_enabled.filter(|_| mcp_enabled_changed) {
         sqlx::query("UPDATE instance_preferences SET mcp_enabled = ?1 WHERE id = 1")
             .bind(enabled)
-            .execute(&pool)
+            .execute(&state.db)
             .await
             .map_err(map_store_error("Failed to update instance preferences"))?;
-        let details = serde_json::json!({ "mcp_enabled": enabled }).to_string();
-        let _ = write_audit_log(
-            &pool,
-            Some(&auth.0.user_id),
+        audit_settings_event(
+            &state.db,
+            &auth.0.user_id,
             if enabled {
                 "mcp_enabled"
             } else {
                 "mcp_disabled"
             },
-            "instance_settings",
-            Some("mcp"),
-            Some(&details),
+            "mcp",
+            serde_json::json!({ "mcp_enabled": enabled }),
         )
         .await;
     }
-    let persisted_mcp_enabled = load_mcp_enabled(&pool).await.map_err(map_store_error(
-        "Failed to load updated instance preferences",
-    ))?;
 
-    let persisted_runtime_mode = load_runtime_mode(&pool).await.map_err(map_store_error(
-        "Failed to load updated instance preferences",
-    ))?;
-    let persisted_remote_auth_mode = load_remote_auth_mode(&pool).await.map_err(
-        map_store_error("Failed to load updated instance preferences"),
-    )?;
-    let persisted_direct_macos_runner_paused = load_direct_macos_runner_paused(&pool)
+    let mut persisted = load_stored_preferences(&state.db)
         .await
         .map_err(map_store_error(
             "Failed to load updated instance preferences",
         ))?;
+    persisted.updated_at = Some(now);
 
     let mut details_value = serde_json::json!({
         "key_storage_mode": KeyStorageMode::File.to_string(),
-        "runtime_mode": persisted_runtime_mode.to_string(),
-        "remote_auth_mode": persisted_remote_auth_mode.to_string(),
-        "direct_macos_runner_paused": persisted_direct_macos_runner_paused,
+        "runtime_mode": persisted.runtime_mode.to_string(),
+        "remote_auth_mode": persisted.remote_auth_mode.to_string(),
+        "direct_macos_runner_paused": persisted.direct_macos_runner_paused,
         "active_key_source": active_source.as_str(),
     });
     if let Some(result) = preflight_result.as_ref() {
         details_value["external_access_preflight_ready"] = serde_json::json!(result.ready);
     }
-    let details = details_value.to_string();
-    let _ = write_audit_log(
-        &pool,
-        Some(&auth.0.user_id),
+    audit_settings_event(
+        &state.db,
+        &auth.0.user_id,
         "instance_preferences_updated",
-        "instance_settings",
-        Some("preferences"),
-        Some(&details),
+        "preferences",
+        details_value,
     )
     .await;
 
     if direct_macos_runner_policy_changed {
-        let details = serde_json::json!({
-            "previous_direct_macos_runner_paused": existing_direct_macos_runner_paused,
-            "direct_macos_runner_paused": direct_macos_runner_paused,
-            "updated_by": auth.0.email,
-        })
-        .to_string();
-        let _ = write_audit_log(
-            &pool,
-            Some(&auth.0.user_id),
+        audit_settings_event(
+            &state.db,
+            &auth.0.user_id,
             "direct_macos_runner_pause_updated",
-            "instance_settings",
-            Some("direct_macos_runner"),
-            Some(&details),
+            "direct_macos_runner",
+            serde_json::json!({
+                "previous_direct_macos_runner_paused": existing.direct_macos_runner_paused,
+                "direct_macos_runner_paused": direct_macos_runner_paused,
+                "updated_by": auth.0.email,
+            }),
         )
         .await;
     }
 
     if auth_policy_changed {
         state.recovery_capabilities.clear().await;
-        let revoked_sessions = state
-            .sessions
-            .revoke_all_sessions()
-            .await
-            .map_err(log_api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "session_error",
-                "Failed to revoke sessions after auth policy change",
-            ))?;
+        let revoked_sessions =
+            state
+                .sessions
+                .revoke_all_sessions()
+                .await
+                .map_err(log_internal_err(
+                    "session_error",
+                    "Failed to revoke sessions after auth policy change",
+                ))?;
 
         let change_details = serde_json::json!({
-            "from_mode": existing_mode.to_string(),
+            "from_mode": existing.runtime_mode.to_string(),
             "to_mode": runtime_mode.to_string(),
-            "from_remote_auth_mode": existing_remote_auth_mode.to_string(),
+            "from_remote_auth_mode": existing.remote_auth_mode.to_string(),
             "to_remote_auth_mode": remote_auth_mode.to_string(),
             "revoked_sessions": revoked_sessions,
-        })
-        .to_string();
+        });
         if runtime_mode_changed {
-            let _ = write_audit_log(
-                &pool,
-                Some(&auth.0.user_id),
+            audit_settings_event(
+                &state.db,
+                &auth.0.user_id,
                 "runtime_mode_changed",
-                "instance_settings",
-                Some("preferences"),
-                Some(&change_details),
+                "preferences",
+                change_details.clone(),
             )
             .await;
         }
         if remote_auth_mode_changed {
-            let _ = write_audit_log(
-                &pool,
-                Some(&auth.0.user_id),
+            audit_settings_event(
+                &state.db,
+                &auth.0.user_id,
                 "remote_auth_mode_changed",
-                "instance_settings",
-                Some("preferences"),
-                Some(&change_details),
+                "preferences",
+                change_details.clone(),
             )
             .await;
         }
-
-        if runtime_mode == RuntimeMode::Remote && (runtime_mode_changed || remote_auth_mode_changed)
-        {
-            let _ = write_audit_log(
-                &pool,
-                Some(&auth.0.user_id),
+        if runtime_mode == RuntimeMode::Remote {
+            audit_settings_event(
+                &state.db,
+                &auth.0.user_id,
                 "external_access_enabled",
-                "instance_settings",
-                Some("external_access"),
-                Some(&change_details),
+                "external_access",
+                change_details,
             )
             .await;
         }
 
         info!(
             mode = %KeyStorageMode::File,
-            from_mode = %existing_mode,
+            from_mode = %existing.runtime_mode,
             to_mode = %runtime_mode,
-            from_remote_auth_mode = %existing_remote_auth_mode,
+            from_remote_auth_mode = %existing.remote_auth_mode,
             to_remote_auth_mode = %remote_auth_mode,
             source = %active_source.as_str(),
             revoked_sessions,
@@ -2090,12 +1769,5 @@ pub async fn update_instance_preferences(
         );
     }
 
-    Ok(Json(preferences_response(
-        KeyStorageMode::File,
-        persisted_runtime_mode,
-        persisted_remote_auth_mode,
-        persisted_direct_macos_runner_paused,
-        persisted_mcp_enabled,
-        Some(now),
-    )))
+    Ok(Json(preferences_response(persisted)))
 }

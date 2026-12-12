@@ -4,8 +4,8 @@ import type { Pipeline, Project } from '@oore/client/models'
 import { listPipelineWorkflowsOptions } from '@oore/client/solid-query'
 import { useNavigate } from '@solidjs/router'
 import { useQuery } from '@tanstack/solid-query'
-import { createMemo, createSignal, Show } from 'solid-js'
-import { scoped } from '../data/cache'
+import { createEffect, createMemo, createSignal, onFlush, Show } from 'solid-js'
+import { scoped, when } from '../data/cache'
 import { client } from '../data/client'
 import { links } from '../data/links'
 import { startable, useRunBuild } from '../data/run-build'
@@ -29,6 +29,19 @@ export function RunBuild(props: {
   const [typedBranch, setTypedBranch] = createSignal<string>()
   const [pickedWorkflow, setPickedWorkflow] = createSignal<string>()
 
+  const resetDraft = () => {
+    run.reset()
+    setPickedPipeline(undefined)
+    setTypedBranch(undefined)
+    setPickedWorkflow(undefined)
+  }
+  createEffect(
+    () => props.open,
+    (open) => {
+      if (open) resetDraft()
+    },
+  )
+
   const pipeline = () => {
     const wanted = pickedPipeline() ?? props.pipelineId
     return choices().find((choice) => choice.id === wanted) ?? choices()[0]
@@ -40,15 +53,17 @@ export function RunBuild(props: {
     const chosen = pipeline()
     return props.open && chosen && !chosen.workflow ? chosen.id : undefined
   })
-  const listed = useQuery(() => {
-    const options = scoped(
-      listPipelineWorkflowsOptions({
-        client: client(),
-        path: { pipeline_id: asksFor() ?? '' },
-      }),
-    )
-    return { ...options, enabled: options.enabled && asksFor() !== undefined }
-  })
+  const listed = useQuery(() =>
+    when(
+      scoped(
+        listPipelineWorkflowsOptions({
+          client: client(),
+          path: { pipeline_id: asksFor() ?? '' },
+        }),
+      ),
+      asksFor() !== undefined,
+    ),
+  )
   // The workflow is only a question when the file offers a choice.
   const workflows = () =>
     !pipeline()?.workflow && listed.isSuccess ? listed.data.workflows : []
@@ -71,10 +86,9 @@ export function RunBuild(props: {
         branch: branch(),
         workflow: workflow(),
       })
-      props.onClose()
+      onFlush(() => props.onClose())
       overlays.notify(`Queued as #${made.build.build_number}`)
-      const href = links.build(made.build.id)
-      if (href) navigate(href)
+      navigate(links.build(made.build.id))
     } catch {
       // The sheet stays open and says so.
     }
@@ -91,7 +105,10 @@ export function RunBuild(props: {
           ? refusal(run.error, 'Could not start the build')
           : undefined
       }
-      onClose={props.onClose}
+      onClose={() => {
+        resetDraft()
+        props.onClose()
+      }}
       onDone={() => void start()}
     >
       <Show when={choices().length > 1}>

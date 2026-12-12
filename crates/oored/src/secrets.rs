@@ -1,3 +1,5 @@
+use crate::util::ApiFailure;
+use crate::util::{bad_request, conflict, forbidden, internal_err, not_found};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -6,7 +8,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use oore_contract::{
-    ApiError, CreateSecretRequest, ListSecretsResponse, MAX_SECRET_VALUE_BYTES, OkResponse,
+    CreateSecretRequest, ListSecretsResponse, MAX_SECRET_VALUE_BYTES, OkResponse,
     RotateSecretRequest, RunnerJobSecret, RunnerJobSecretsResponse, SecretResponse, SecretScope,
     SecretSummary, validate_secret_name,
 };
@@ -18,17 +20,12 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::crypto;
 use crate::extractors::AuthUser;
-use crate::project_rbac::{
-    ProjectPermission, require_pipeline_project_permission, require_project_permission,
-    resolve_effective_project_role,
-};
+use crate::project_rbac::{ProjectPermission, require_pipeline_project_permission};
 use crate::rbac::check_permission;
 use crate::runners::{RunnerAuth, require_active_job_signing_grant};
-use crate::store::write_audit_log;
-use crate::util::{api_err, is_unique_violation, log_api_err, now_unix};
+use crate::util::{is_unique_violation, now_unix};
 
-type ApiFailure = (StatusCode, Json<ApiError>);
-type ApiResult<T> = Result<Json<T>, ApiFailure>;
+use crate::util::ApiResult;
 
 /// The scope a request addresses, resolved from its route.
 #[derive(Debug, Clone)]
@@ -59,8 +56,7 @@ impl SecretTarget {
 use crate::util::store_error;
 
 fn secret_exists(name: &str) -> ApiFailure {
-    api_err(
-        StatusCode::CONFLICT,
+    conflict(
         "secret_exists",
         format!("Secret '{name}' already exists in this scope; rotate it instead"),
     )
@@ -87,15 +83,13 @@ fn row_to_summary(row: &sqlx::sqlite::SqliteRow) -> SecretSummary {
 
 fn validate_value(value: &str) -> Result<(), ApiFailure> {
     if value.is_empty() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "Secret value must not be empty",
         ));
     }
     if value.len() > MAX_SECRET_VALUE_BYTES {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             format!("Secret value exceeds {MAX_SECRET_VALUE_BYTES} bytes"),
         ));
@@ -156,7 +150,7 @@ async fn audit(
         "actor": &auth.0.email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         action,
@@ -174,24 +168,19 @@ async fn create_for_target(
     req: CreateSecretRequest,
 ) -> Result<(StatusCode, Json<SecretResponse>), ApiFailure> {
     let name = req.name.trim().to_string();
-    validate_secret_name(&name).map_err(|error| {
-        api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            format!("Secret name {error}"),
-        )
-    })?;
+    validate_secret_name(&name)
+        .map_err(|error| bad_request("invalid_input", format!("Secret name {error}")))?;
     validate_value(&req.value)?;
 
     if find_summary(&state.db, &target, &name).await?.is_some() {
         return Err(secret_exists(&name));
     }
 
-    let encrypted = crypto::encrypt(&req.value, &state.encryption_key).map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "encryption_error",
+    let encrypted = crypto::encrypt_api(
+        &req.value,
+        &state.encryption_key,
         "Failed to encrypt secret",
-    ))?;
+    )?;
     insert_secret(&state.db, &target, &name, &encrypted, &auth.0.user_id).await?;
 
     audit(&state.db, auth, "secret_created", &target, &name).await;
@@ -246,11 +235,11 @@ async fn rotate_for_target(
     req: RotateSecretRequest,
 ) -> ApiResult<SecretResponse> {
     validate_value(&req.value)?;
-    let encrypted = crypto::encrypt(&req.value, &state.encryption_key).map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "encryption_error",
+    let encrypted = crypto::encrypt_api(
+        &req.value,
+        &state.encryption_key,
         "Failed to encrypt secret",
-    ))?;
+    )?;
     let result = sqlx::query(
         "UPDATE secrets SET value_encrypted = ?5, updated_by = ?6, updated_at = ?7 \
          WHERE scope = ?1 AND project_id IS ?2 AND pipeline_id IS ?3 AND name = ?4",
@@ -266,11 +255,7 @@ async fn rotate_for_target(
     .await
     .map_err(|e| store_error("Failed to rotate secret", e))?;
     if result.rows_affected() == 0 {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Secret not found",
-        ));
+        return Err(not_found("not_found", "Secret not found"));
     }
 
     audit(&state.db, auth, "secret_rotated", &target, &name).await;
@@ -278,7 +263,7 @@ async fn rotate_for_target(
 
     let secret = find_summary(&state.db, &target, &name)
         .await?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Secret not found"))?;
+        .ok_or_else(|| not_found("not_found", "Secret not found"))?;
     Ok(Json(SecretResponse { secret }))
 }
 
@@ -369,8 +354,7 @@ async fn delete_for_target(
             .await
             .map_err(|e| store_error("Failed to check where the secret is used", e))?;
         if !dependents.is_empty() {
-            return Err(api_err(
-                StatusCode::CONFLICT,
+            return Err(conflict(
                 "secret_in_use",
                 secret_in_use_message(&name, &dependents),
             ));
@@ -387,11 +371,7 @@ async fn delete_for_target(
         .await
         .map_err(|e| store_error("Failed to delete secret", e))?;
     if result.rows_affected() == 0 {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Secret not found",
-        ));
+        return Err(not_found("not_found", "Secret not found"));
     }
 
     audit(&state.db, auth, "secret_deleted", &target, &name).await;
@@ -407,26 +387,15 @@ async fn project_target(
     project_id: String,
     permission: ProjectPermission,
 ) -> Result<SecretTarget, ApiFailure> {
-    let effective = resolve_effective_project_role(
-        &state.db,
-        &auth.0.user_id,
-        &auth.0.role,
-        &project_id,
-        &auth.0.auth_source,
-    )
-    .await?;
-    require_project_permission(&effective, permission)?;
+    crate::project_rbac::require_project_access(&state.db, &auth.0, &project_id, permission)
+        .await?;
     let exists: Option<String> = sqlx::query_scalar("SELECT id FROM projects WHERE id = ?1")
         .bind(&project_id)
         .fetch_optional(&state.db)
         .await
         .map_err(|e| store_error("Failed to load project", e))?;
     if exists.is_none() {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Project not found",
-        ));
+        return Err(not_found("not_found", "Project not found"));
     }
     Ok(SecretTarget {
         scope: SecretScope::Project,
@@ -774,8 +743,7 @@ pub async fn get_job_secrets(
     headers: HeaderMap,
 ) -> ApiResult<RunnerJobSecretsResponse> {
     if runner_auth.runner_id != runner_id {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "runner_mismatch",
             "Runner token does not match the requested runner ID",
         ));
@@ -787,7 +755,7 @@ pub async fn get_job_secrets(
         .fetch_optional(&state.db)
         .await
         .map_err(|e| store_error("Failed to load build secrets", e))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Pipeline not found"))?;
+        .ok_or_else(|| not_found("not_found", "Pipeline not found"))?;
 
     let secrets = resolve_secrets(
         &state.db,
@@ -798,8 +766,7 @@ pub async fn get_job_secrets(
     .await
     .map_err(|e| {
         error!(error = %e, job_id = %job_id, "failed to resolve job secrets");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        internal_err(
             "decryption_error",
             format!("Failed to load build secrets: {e:#}"),
         )

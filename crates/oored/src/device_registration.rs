@@ -4,6 +4,7 @@
 //! registers it with Apple and refreshes the pipeline's profiles, so the
 //! next ad hoc build installs on it.
 
+use crate::util::{bad_request, conflict, not_found};
 use std::sync::Arc;
 
 use axum::Json;
@@ -11,9 +12,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use oore_contract::{
-    ApiError, CreateDeviceRegistrationRequest, DeviceRegistration, DeviceRegistrationState,
-};
+use oore_contract::{CreateDeviceRegistrationRequest, DeviceRegistration, DeviceRegistrationState};
 use sqlx::{Row, SqlitePool};
 use tracing::{error, info, warn};
 use uuid::Uuid;
@@ -21,11 +20,10 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::project_rbac::{ProjectPermission, require_pipeline_project_permission};
-use crate::store::write_audit_log;
 use crate::token::{generate_token, hash_token};
 use crate::util::{api_err, html_escape, map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 const REGISTRATION_TTL_SECS: i64 = 30 * 60;
 const MAX_DEVICE_NAME: usize = 50;
@@ -76,15 +74,13 @@ pub async fn create_registration(
         .as_ref()
         .is_some_and(|name| name.chars().count() > MAX_DEVICE_NAME)
     {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "device_name must be at most 50 characters",
         ));
     }
     if !crate::pipeline_ios_signing::can_register_devices(&state, &pipeline_id).await {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "device_registration_unavailable",
             "This pipeline's iOS signing has no App Store Connect key, so Oore cannot register devices. Ask a maintainer to add your iPhone.",
         ));
@@ -145,13 +141,7 @@ pub async fn get_registration(
     .fetch_optional(&state.db)
     .await
     .map_err(store_error("Failed to load the device registration"))?
-    .ok_or_else(|| {
-        api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Device registration not found",
-        )
-    })?;
+    .ok_or_else(|| not_found("not_found", "Device registration not found"))?;
     let expires_at: i64 = row.get("expires_at");
     let mut registration_state = parse_state(&row.get::<String, _>("state"));
     if registration_state == DeviceRegistrationState::Pending && expires_at <= now_unix() {
@@ -401,7 +391,7 @@ pub async fn callback(
         Ok(_) => {
             info!(registration_id = %id, %pipeline_id, "iPhone registered from the install page");
             finish(&state.db, &id, "registered", Some(&device.udid), None).await;
-            let _ = write_audit_log(
+            crate::store::audit_event(
                 &state.db,
                 Some(&user_id),
                 "ios_device_self_registered",

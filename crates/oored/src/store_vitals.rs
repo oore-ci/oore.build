@@ -7,16 +7,16 @@
 //! the latest result so Home never waits on a store. Only the monitor reads
 //! stores; a manual refresh marks rows due and wakes it.
 
+use crate::util::internal_err;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
 use axum::Json;
 use axum::extract::State;
-use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, ReleaseStore, StoreAppVitals, StoreErrorIssue, StoreVital, StoreVitalKind,
-    StoreVitalPoint, StoreVitalsResponse,
+    ReleaseStore, StoreAppVitals, StoreErrorIssue, StoreVital, StoreVitalKind, StoreVitalPoint,
+    StoreVitalsResponse,
 };
 use oore_google_play::{PlayErrorIssue, PlayVitalsKind, PlayVitalsRate};
 use serde_json::Value;
@@ -29,9 +29,9 @@ use crate::app_store_connect::AppStoreConnect;
 use crate::extractors::AuthUser;
 use crate::pipeline_publish::load_google_play;
 use crate::secrets::resolve_secret_value;
-use crate::util::{api_err, map_store_error, now_unix};
+use crate::util::{map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::ApiResult;
 
 const MONITOR_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const REFRESH_AFTER_SECS: i64 = 6 * 60 * 60;
@@ -86,11 +86,7 @@ pub async fn refresh_store_vitals(
 ) -> ApiResult<StoreVitalsResponse> {
     let store_err = |e: sqlx::Error| {
         error!(error = %e, "failed to refresh store vitals");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to refresh store vitals",
-        )
+        internal_err("store_error", "Failed to refresh store vitals")
     };
     let privileged = auth.0.role == "owner" || auth.0.role == "admin";
     let marked = mark_due(&state.db, privileged, &auth.0.user_id, now_unix())

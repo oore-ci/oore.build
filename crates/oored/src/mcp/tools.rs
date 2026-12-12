@@ -55,521 +55,448 @@ fn object(properties: Value, required: &[&str]) -> Value {
     })
 }
 
+fn release_schema(required: &[&str]) -> Value {
+    object(
+        json!({
+            "release_id": {"type": "string", "description": RELEASE_ID},
+            "reason": {"type": "string", "description": REASON},
+            "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
+        }),
+        required,
+    )
+}
+
+fn build_id_schema() -> Value {
+    object(
+        json!({"build_id": {"type": "string", "description": BUILD_ID}}),
+        &["build_id"],
+    )
+}
+
+macro_rules! tool {
+    ($name:expr, $title:expr, $desc:expr, $kind:expr, $destr:expr, $idem:expr, $schema:expr) => {
+        ToolSpec {
+            name: $name,
+            title: $title,
+            description: $desc,
+            kind: $kind,
+            destructive: $destr,
+            idempotent: $idem,
+            schema: $schema,
+        }
+    };
+}
+
 pub const TOOLS: &[ToolSpec] = &[
-    ToolSpec {
-        name: "list_apps",
-        title: "List apps",
-        description: "Lists the apps (Oore projects) you can see, with their IDs, platforms and repository.",
-        kind: Kind::Read,
-        destructive: false,
-        idempotent: true,
-        schema: || {
-            object(
-                json!({
-                    "search": {"type": "string", "description": "Only apps whose name contains this."},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25},
-                }),
-                &[],
-            )
-        },
-    },
-    ToolSpec {
-        name: "list_pipelines",
-        title: "List pipelines",
-        description: "Lists an app's pipelines: what each builds and whether its .oore.yaml is usable.",
-        kind: Kind::Read,
-        destructive: false,
-        idempotent: true,
-        schema: || {
-            object(
-                json!({
-                    "app": {"type": "string", "description": APP},
-                    "search": {"type": "string", "description": "Only pipelines whose name contains this."},
-                }),
-                &["app"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "list_builds",
-        title: "List builds",
-        description: "Lists recent builds, newest first. Filter by app, pipeline, status, branch or commit.",
-        kind: Kind::Read,
-        destructive: false,
-        idempotent: true,
-        schema: || {
-            object(
-                json!({
-                    "app": {"type": "string", "description": APP},
-                    "pipeline": {"type": "string", "description": PIPELINE},
-                    "status": {"type": "string", "enum": ["queued", "scheduled", "assigned", "running", "succeeded", "failed", "canceled", "timed_out", "expired"]},
-                    "branch": {"type": "string"},
-                    "commit_sha": {"type": "string", "description": "Full commit SHA or a prefix of it."},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
-                }),
-                &[],
-            )
-        },
-    },
-    ToolSpec {
-        name: "get_build",
-        title: "Get a build",
-        description: "One build: status, steps with their results, commit, and store release outcome.",
-        kind: Kind::Read,
-        destructive: false,
-        idempotent: true,
-        schema: || {
-            object(
-                json!({"build_id": {"type": "string", "description": BUILD_ID}}),
-                &["build_id"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "get_build_logs",
-        title: "Read build logs",
-        description: "Reads a build's log. Returns the last lines by default; narrow with step and search. \
-                      Each line starts with its sequence number. Says when lines were left out.",
-        kind: Kind::Read,
-        destructive: false,
-        idempotent: true,
-        schema: || {
-            object(
-                json!({
-                    "build_id": {"type": "string", "description": BUILD_ID},
-                    "step": {"type": "string", "description": "Only this step's lines, by its name as get_build lists it."},
-                    "search": {"type": "string", "description": "Only lines that contain this text, ignoring case."},
-                    "tail": {"type": "integer", "minimum": 1, "maximum": logs::MAX_TAIL, "default": logs::DEFAULT_TAIL, "description": "How many of the last matching lines to return."},
-                    "after_sequence": {"type": "integer", "description": "Only lines after this sequence, to read on from an earlier call."},
-                }),
-                &["build_id"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "diagnose_build",
-        title: "Explain a failed build",
-        description: "Why a build failed: the failed step and exit code, the likely cause and fix, \
-                      the last lines of that step, and failed tests. Start here for any failed build.",
-        kind: Kind::Read,
-        destructive: false,
-        idempotent: true,
-        schema: || {
-            object(
-                json!({
-                    "build_id": {"type": "string", "description": BUILD_ID},
-                    "tail": {"type": "integer", "minimum": 1, "maximum": 200, "default": 40, "description": "How many log lines of the failed step to include."},
-                }),
-                &["build_id"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "list_artifacts",
-        title: "List build artifacts",
-        description: "The files a build produced (APK, AAB, IPA and others), with their IDs and sizes.",
-        kind: Kind::Read,
-        destructive: false,
-        idempotent: true,
-        schema: || {
-            object(
-                json!({"build_id": {"type": "string", "description": BUILD_ID}}),
-                &["build_id"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "get_install_link",
-        title: "Get an install link",
-        description: "A short-lived link that installs an artifact on a phone, and a direct download link.",
-        kind: Kind::Read,
-        destructive: false,
-        idempotent: false,
-        schema: || {
-            object(
-                json!({"artifact_id": {"type": "string", "description": "Artifact ID, from list_artifacts."}}),
-                &["artifact_id"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "list_releases",
-        title: "List store releases",
-        description: "Store releases on Google Play and the App Store: state, track, rollout and what can be done next.",
-        kind: Kind::Read,
-        destructive: false,
-        idempotent: true,
-        schema: || {
-            object(
-                json!({
-                    "app": {"type": "string", "description": APP},
-                    "build_id": {"type": "string"},
-                    "state": {"type": "string", "description": "Only releases in this state, such as rolling_out or in_review."},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
-                }),
-                &[],
-            )
-        },
-    },
-    ToolSpec {
-        name: "get_release",
-        title: "Get a store release",
-        description: "One store release, with its state, the store's last answer, and its allowed actions.",
-        kind: Kind::Read,
-        destructive: false,
-        idempotent: true,
-        schema: || object(json!({"release_id": {"type": "string"}}), &["release_id"]),
-    },
-    ToolSpec {
-        name: "get_store_readiness",
-        title: "Check store readiness",
-        description: "Whether a pipeline is ready to publish to the stores, and what blocks it.",
-        kind: Kind::Read,
-        destructive: false,
-        idempotent: true,
-        schema: || {
-            object(
-                json!({
-                    "pipeline": {"type": "string", "description": PIPELINE},
-                    "app": {"type": "string", "description": "App ID or name. Needed when pipeline is a name."},
-                }),
-                &["pipeline"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "validate_pipeline_file",
-        title: "Check a pipeline file",
-        description: "Checks the text of an .oore.yaml file and lists its errors, without saving anything.",
-        kind: Kind::Read,
-        destructive: false,
-        idempotent: true,
-        schema: || {
-            object(
-                json!({
-                    "yaml": {"type": "string", "description": "The whole .oore.yaml file."},
-                    "workflow": {"type": "string", "description": "Check this workflow of the file."},
-                }),
-                &["yaml"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "list_workflows",
-        title: "List workflows",
-        description: "The workflows a build of this pipeline can run, read from its .oore.yaml at a branch, tag or commit.",
-        kind: Kind::Read,
-        destructive: false,
-        idempotent: true,
-        schema: || {
-            object(
-                json!({
-                    "pipeline": {"type": "string", "description": PIPELINE},
-                    "app": {"type": "string", "description": "App ID or name. Needed when pipeline is a name."},
-                    "ref": {"type": "string", "description": "Branch, tag or commit. Default: the default branch."},
-                }),
-                &["pipeline"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "list_tester_groups",
-        title: "List tester groups",
-        description: "The tester groups a build can be sent to, with their IDs.",
-        kind: Kind::Read,
-        destructive: false,
-        idempotent: true,
-        schema: || object(json!({}), &[]),
-    },
-    ToolSpec {
-        name: "run_build",
-        title: "Start a build",
-        description: "Starts a build of a pipeline. Returns the new build at once; then call wait_for_build.",
-        kind: Kind::Build,
-        destructive: false,
-        idempotent: false,
-        schema: || {
-            object(
-                json!({
-                    "app": {"type": "string", "description": APP},
-                    "pipeline": {"type": "string", "description": PIPELINE},
-                    "branch": {"type": "string", "description": "Default: the app's default branch."},
-                    "commit_sha": {"type": "string"},
-                    "workflow": {"type": "string", "description": "Workflow from the .oore.yaml. Default: the pipeline's."},
-                    "platforms": {"type": "array", "items": {"type": "string", "enum": ["android", "ios"]}, "description": "Build only these platforms."},
-                    "changelog": {"type": "string", "description": "What changed, for testers."},
-                    "store_notes": {"type": "string", "description": "What's new text for the stores."},
-                    "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
-                }),
-                &["app", "pipeline"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "wait_for_build",
-        title: "Wait for a build",
-        description: "Waits up to about 50 seconds for a build to finish, then answers with its status. \
-                      If done is false, call it again after next_check_seconds. Builds take 10 to 40 minutes.",
-        kind: Kind::Read,
-        destructive: false,
-        idempotent: true,
-        schema: || {
-            object(
-                json!({
-                    "build_id": {"type": "string", "description": BUILD_ID},
-                    "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 50, "default": 45},
-                }),
-                &["build_id"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "cancel_build",
-        title: "Cancel a build",
-        description: "Stops a queued or running build.",
-        kind: Kind::Build,
-        destructive: true,
-        idempotent: true,
-        schema: || {
-            object(
-                json!({"build_id": {"type": "string", "description": BUILD_ID}}),
-                &["build_id"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "rerun_build",
-        title: "Re-run a build",
-        description: "Starts a new build with the same commit and settings as an earlier one.",
-        kind: Kind::Build,
-        destructive: false,
-        idempotent: false,
-        schema: || {
-            object(
-                json!({
-                    "build_id": {"type": "string", "description": BUILD_ID},
-                    "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
-                }),
-                &["build_id"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "retry_step",
-        title: "Retry from a step",
-        description: "Starts a new build that reuses an earlier build's results up to a step and runs from that step on, \
-                      such as retrying only a failed store upload.",
-        kind: Kind::Build,
-        destructive: false,
-        idempotent: false,
-        schema: || {
-            object(
-                json!({
-                    "build_id": {"type": "string", "description": BUILD_ID},
-                    "step": {"type": "string", "description": "Step name, from the build's retry_steps."},
-                    "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
-                }),
-                &["build_id", "step"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "set_release_notes",
-        title: "Set release notes",
-        description: "Saves the release notes of an app version (for testers and the stores). Replaces the saved text.",
-        kind: Kind::Build,
-        destructive: false,
-        idempotent: true,
-        schema: || {
-            object(
-                json!({
-                    "app": {"type": "string", "description": APP},
-                    "version_name": {"type": "string", "description": "App version, such as 2.4.0."},
-                    "text": {"type": "string", "maxLength": 4000, "description": "Notes in the default language."},
-                    "locales": {
-                        "type": "array",
-                        "description": "Other languages. Replaces the saved ones.",
-                        "items": {
-                            "type": "object",
-                            "properties": {"locale": {"type": "string"}, "text": {"type": "string"}},
-                            "required": ["locale", "text"],
-                        },
+    tool!(
+        "list_apps",
+        "List apps",
+        "Lists the apps (Oore projects) you can see, with their IDs, platforms and repository.",
+        Kind::Read,
+        false,
+        true,
+        || object(
+            json!({
+                "search": {"type": "string", "description": "Only apps whose name contains this."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25},
+            }),
+            &[],
+        )
+    ),
+    tool!(
+        "list_pipelines",
+        "List pipelines",
+        "Lists an app's pipelines: what each builds and whether its .oore.yaml is usable.",
+        Kind::Read,
+        false,
+        true,
+        || object(
+            json!({
+                "app": {"type": "string", "description": APP},
+                "search": {"type": "string", "description": "Only pipelines whose name contains this."},
+            }),
+            &["app"],
+        )
+    ),
+    tool!(
+        "list_builds",
+        "List builds",
+        "Lists recent builds, newest first. Filter by app, pipeline, status, branch or commit.",
+        Kind::Read,
+        false,
+        true,
+        || object(
+            json!({
+                "app": {"type": "string", "description": APP},
+                "pipeline": {"type": "string", "description": PIPELINE},
+                "status": {"type": "string", "enum": ["queued", "scheduled", "assigned", "running", "succeeded", "failed", "canceled", "timed_out", "expired"]},
+                "branch": {"type": "string"},
+                "commit_sha": {"type": "string", "description": "Full commit SHA or a prefix of it."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
+            }),
+            &[],
+        )
+    ),
+    tool!(
+        "get_build",
+        "Get a build",
+        "One build: status, steps with their results, commit, and store release outcome.",
+        Kind::Read,
+        false,
+        true,
+        build_id_schema
+    ),
+    tool!(
+        "get_build_logs",
+        "Read build logs",
+        "Reads a build's log. Returns the last lines by default; narrow with step and search. \
+         Each line starts with its sequence number. Says when lines were left out.",
+        Kind::Read,
+        false,
+        true,
+        || object(
+            json!({
+                "build_id": {"type": "string", "description": BUILD_ID},
+                "step": {"type": "string", "description": "Only this step's lines, by its name as get_build lists it."},
+                "search": {"type": "string", "description": "Only lines that contain this text, ignoring case."},
+                "tail": {"type": "integer", "minimum": 1, "maximum": logs::MAX_TAIL, "default": logs::DEFAULT_TAIL, "description": "How many of the last matching lines to return."},
+                "after_sequence": {"type": "integer", "description": "Only lines after this sequence, to read on from an earlier call."},
+            }),
+            &["build_id"],
+        )
+    ),
+    tool!(
+        "diagnose_build",
+        "Explain a failed build",
+        "Why a build failed: the failed step and exit code, the likely cause and fix, \
+         the last lines of that step, and failed tests. Start here for any failed build.",
+        Kind::Read,
+        false,
+        true,
+        || object(
+            json!({
+                "build_id": {"type": "string", "description": BUILD_ID},
+                "tail": {"type": "integer", "minimum": 1, "maximum": 200, "default": 40, "description": "How many log lines of the failed step to include."},
+            }),
+            &["build_id"],
+        )
+    ),
+    tool!(
+        "list_artifacts",
+        "List build artifacts",
+        "The files a build produced (APK, AAB, IPA and others), with their IDs and sizes.",
+        Kind::Read,
+        false,
+        true,
+        build_id_schema
+    ),
+    tool!(
+        "get_install_link",
+        "Get an install link",
+        "A short-lived link that installs an artifact on a phone, and a direct download link.",
+        Kind::Read,
+        false,
+        false,
+        || object(
+            json!({"artifact_id": {"type": "string", "description": "Artifact ID, from list_artifacts."}}),
+            &["artifact_id"],
+        )
+    ),
+    tool!(
+        "list_releases",
+        "List store releases",
+        "Store releases on Google Play and the App Store: state, track, rollout and what can be done next.",
+        Kind::Read,
+        false,
+        true,
+        || object(
+            json!({
+                "app": {"type": "string", "description": APP},
+                "build_id": {"type": "string"},
+                "state": {"type": "string", "description": "Only releases in this state, such as rolling_out or in_review."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10},
+            }),
+            &[],
+        )
+    ),
+    tool!(
+        "get_release",
+        "Get a store release",
+        "One store release, with its state, the store's last answer, and its allowed actions.",
+        Kind::Read,
+        false,
+        true,
+        || object(json!({"release_id": {"type": "string"}}), &["release_id"])
+    ),
+    tool!(
+        "get_store_readiness",
+        "Check store readiness",
+        "Whether a pipeline is ready to publish to the stores, and what blocks it.",
+        Kind::Read,
+        false,
+        true,
+        || object(
+            json!({
+                "pipeline": {"type": "string", "description": PIPELINE},
+                "app": {"type": "string", "description": "App ID or name. Needed when pipeline is a name."},
+            }),
+            &["pipeline"],
+        )
+    ),
+    tool!(
+        "validate_pipeline_file",
+        "Check a pipeline file",
+        "Checks the text of an .oore.yaml file and lists its errors, without saving anything.",
+        Kind::Read,
+        false,
+        true,
+        || object(
+            json!({
+                "yaml": {"type": "string", "description": "The whole .oore.yaml file."},
+                "workflow": {"type": "string", "description": "Check this workflow of the file."},
+            }),
+            &["yaml"],
+        )
+    ),
+    tool!(
+        "list_workflows",
+        "List workflows",
+        "The workflows a build of this pipeline can run, read from its .oore.yaml at a branch, tag or commit.",
+        Kind::Read,
+        false,
+        true,
+        || object(
+            json!({
+                "pipeline": {"type": "string", "description": PIPELINE},
+                "app": {"type": "string", "description": "App ID or name. Needed when pipeline is a name."},
+                "ref": {"type": "string", "description": "Branch, tag or commit. Default: the default branch."},
+            }),
+            &["pipeline"],
+        )
+    ),
+    tool!(
+        "list_tester_groups",
+        "List tester groups",
+        "The tester groups a build can be sent to, with their IDs.",
+        Kind::Read,
+        false,
+        true,
+        || object(json!({}), &[])
+    ),
+    tool!(
+        "run_build",
+        "Start a build",
+        "Starts a build of a pipeline. Returns the new build at once; then call wait_for_build.",
+        Kind::Build,
+        false,
+        false,
+        || object(
+            json!({
+                "app": {"type": "string", "description": APP},
+                "pipeline": {"type": "string", "description": PIPELINE},
+                "branch": {"type": "string", "description": "Default: the app's default branch."},
+                "commit_sha": {"type": "string"},
+                "workflow": {"type": "string", "description": "Workflow from the .oore.yaml. Default: the pipeline's."},
+                "platforms": {"type": "array", "items": {"type": "string", "enum": ["android", "ios"]}, "description": "Build only these platforms."},
+                "changelog": {"type": "string", "description": "What changed, for testers."},
+                "store_notes": {"type": "string", "description": "What's new text for the stores."},
+                "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
+            }),
+            &["app", "pipeline"],
+        )
+    ),
+    tool!(
+        "wait_for_build",
+        "Wait for a build",
+        "Waits up to about 50 seconds for a build to finish, then answers with its status. \
+         If done is false, call it again after next_check_seconds. Builds take 10 to 40 minutes.",
+        Kind::Read,
+        false,
+        true,
+        || object(
+            json!({
+                "build_id": {"type": "string", "description": BUILD_ID},
+                "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 50, "default": 45},
+            }),
+            &["build_id"],
+        )
+    ),
+    tool!(
+        "cancel_build",
+        "Cancel a build",
+        "Stops a queued or running build.",
+        Kind::Build,
+        true,
+        true,
+        build_id_schema
+    ),
+    tool!(
+        "rerun_build",
+        "Re-run a build",
+        "Starts a new build with the same commit and settings as an earlier one.",
+        Kind::Build,
+        false,
+        false,
+        || object(
+            json!({
+                "build_id": {"type": "string", "description": BUILD_ID},
+                "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
+            }),
+            &["build_id"],
+        )
+    ),
+    tool!(
+        "retry_step",
+        "Retry from a step",
+        "Starts a new build that reuses an earlier build's results up to a step and runs from that step on, \
+         such as retrying only a failed store upload.",
+        Kind::Build,
+        false,
+        false,
+        || object(
+            json!({
+                "build_id": {"type": "string", "description": BUILD_ID},
+                "step": {"type": "string", "description": "Step name, from the build's retry_steps."},
+                "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
+            }),
+            &["build_id", "step"],
+        )
+    ),
+    tool!(
+        "set_release_notes",
+        "Set release notes",
+        "Saves the release notes of an app version (for testers and the stores). Replaces the saved text.",
+        Kind::Build,
+        false,
+        true,
+        || object(
+            json!({
+                "app": {"type": "string", "description": APP},
+                "version_name": {"type": "string", "description": "App version, such as 2.4.0."},
+                "text": {"type": "string", "maxLength": 4000, "description": "Notes in the default language."},
+                "locales": {
+                    "type": "array",
+                    "description": "Other languages. Replaces the saved ones.",
+                    "items": {
+                        "type": "object",
+                        "properties": {"locale": {"type": "string"}, "text": {"type": "string"}},
+                        "required": ["locale", "text"],
                     },
-                }),
-                &["app", "version_name", "text"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "share_build_with_testers",
-        title: "Send a build to testers",
-        description: "Sends a build to a tester group, who get an install link. Find group IDs with list_tester_groups.",
-        kind: Kind::Build,
-        destructive: false,
-        idempotent: false,
-        schema: || {
-            object(
-                json!({
-                    "build_id": {"type": "string", "description": BUILD_ID},
-                    "group_id": {"type": "string"},
-                    "message": {"type": "string", "description": "A note for the testers."},
-                    "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
-                }),
-                &["build_id", "group_id"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "get_approval_request",
-        title: "Get an approval request",
-        description: "Whether a call that waits for a person's approval was approved, denied or \
-                      expired, and once approved, the call's answer.",
-        kind: Kind::Read,
-        destructive: false,
-        idempotent: true,
-        schema: || {
-            object(
-                json!({"approval_request_id": {"type": "string", "description": "The id a tool returned while waiting for approval."}}),
-                &["approval_request_id"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "pause_release",
-        title: "Pause a store release",
-        description: "Pauses a Google Play staged rollout where it is. Nobody new gets the update until it is resumed. Needs the release_operate ability.",
-        kind: Kind::ReleaseOperate,
-        destructive: true,
-        idempotent: false,
-        schema: || {
-            object(
-                json!({
-                    "release_id": {"type": "string", "description": RELEASE_ID},
-                    "reason": {"type": "string", "description": REASON},
-
-                    "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
-                }),
-                &["release_id"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "halt_release",
-        title: "Halt a store release",
-        description: "Stops a store release for good, for an update that is hurting users. Play stops serving it to anyone new; it cannot be resumed. Needs the release_operate ability.",
-        kind: Kind::ReleaseOperate,
-        destructive: true,
-        idempotent: false,
-        schema: || {
-            object(
-                json!({
-                    "release_id": {"type": "string", "description": RELEASE_ID},
-                    "reason": {"type": "string", "description": REASON},
-
-                    "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
-                }),
-                &["release_id", "reason"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "resume_release",
-        title: "Resume a store release",
-        description: "Resumes a paused staged rollout at its current percentage. Needs the release_manage ability.",
-        kind: Kind::ReleaseManage,
-        destructive: true,
-        idempotent: false,
-        schema: || {
-            object(
-                json!({
-                    "release_id": {"type": "string", "description": RELEASE_ID},
-                    "reason": {"type": "string", "description": REASON},
-
-                    "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
-                }),
-                &["release_id"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "update_rollout",
-        title: "Update a rollout",
-        description: "Sets a Google Play staged rollout to a new share of users, such as 0.2 for 20%. Leave fraction out for the release's next planned step. Needs the release_manage ability.",
-        kind: Kind::ReleaseManage,
-        destructive: true,
-        idempotent: false,
-        schema: || {
-            object(
-                json!({
-                    "release_id": {"type": "string", "description": RELEASE_ID},
-                    "fraction": {"type": "number", "exclusiveMinimum": 0, "maximum": 1, "description": "Share of users, above 0 and at most 1."},
-                    "reason": {"type": "string", "description": REASON},
-
-                    "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
-                }),
-                &["release_id"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "complete_release",
-        title: "Complete a release",
-        description: "Rolls a staged release out to every user. Needs the release_manage ability.",
-        kind: Kind::ReleaseManage,
-        destructive: true,
-        idempotent: false,
-        schema: || {
-            object(
-                json!({
-                    "release_id": {"type": "string", "description": RELEASE_ID},
-                    "reason": {"type": "string", "description": REASON},
-
-                    "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
-                }),
-                &["release_id"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "approve_release",
-        title: "Approve a release",
-        description: "Approves a store release that waits for a person's approval, so it goes to the store. Needs the release_manage ability.",
-        kind: Kind::ReleaseManage,
-        destructive: true,
-        idempotent: false,
-        schema: || {
-            object(
-                json!({
-                    "release_id": {"type": "string", "description": RELEASE_ID},
-                    "reason": {"type": "string", "description": REASON},
-
-                    "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
-                }),
-                &["release_id"],
-            )
-        },
-    },
-    ToolSpec {
-        name: "promote_build",
-        title: "Promote a build",
-        description: "Promotes a build into an app's next environment, such as from internal testing to production, which can publish it to a store. Needs the release_manage ability.",
-        kind: Kind::ReleaseManage,
-        destructive: true,
-        idempotent: false,
-        schema: || {
-            object(
-                json!({
-                    "app": {"type": "string", "description": APP},
-                    "build_id": {"type": "string", "description": BUILD_ID},
-                    "environment": {"type": "string", "description": "Environment ID, key or exact name to promote into."},
-                    "reason": {"type": "string", "description": REASON},
-
-                    "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
-                }),
-                &["app", "build_id", "environment"],
-            )
-        },
-    },
+                },
+            }),
+            &["app", "version_name", "text"],
+        )
+    ),
+    tool!(
+        "share_build_with_testers",
+        "Send a build to testers",
+        "Sends a build to a tester group, who get an install link. Find group IDs with list_tester_groups.",
+        Kind::Build,
+        false,
+        false,
+        || object(
+            json!({
+                "build_id": {"type": "string", "description": BUILD_ID},
+                "group_id": {"type": "string"},
+                "message": {"type": "string", "description": "A note for the testers."},
+                "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
+            }),
+            &["build_id", "group_id"],
+        )
+    ),
+    tool!(
+        "get_approval_request",
+        "Get an approval request",
+        "Whether a call that waits for a person's approval was approved, denied or \
+         expired, and once approved, the call's answer.",
+        Kind::Read,
+        false,
+        true,
+        || object(
+            json!({"approval_request_id": {"type": "string", "description": "The id a tool returned while waiting for approval."}}),
+            &["approval_request_id"],
+        )
+    ),
+    tool!(
+        "pause_release",
+        "Pause a store release",
+        "Pauses a Google Play staged rollout where it is. Nobody new gets the update until it is resumed. Needs the release_operate ability.",
+        Kind::ReleaseOperate,
+        true,
+        false,
+        || release_schema(&["release_id"])
+    ),
+    tool!(
+        "halt_release",
+        "Halt a store release",
+        "Stops a store release for good, for an update that is hurting users. Play stops serving it to anyone new; it cannot be resumed. Needs the release_operate ability.",
+        Kind::ReleaseOperate,
+        true,
+        false,
+        || release_schema(&["release_id", "reason"])
+    ),
+    tool!(
+        "resume_release",
+        "Resume a store release",
+        "Resumes a paused staged rollout at its current percentage. Needs the release_manage ability.",
+        Kind::ReleaseManage,
+        true,
+        false,
+        || release_schema(&["release_id"])
+    ),
+    tool!(
+        "update_rollout",
+        "Update a rollout",
+        "Sets a Google Play staged rollout to a new share of users, such as 0.2 for 20%. Leave fraction out for the release's next planned step. Needs the release_manage ability.",
+        Kind::ReleaseManage,
+        true,
+        false,
+        || object(
+            json!({
+                "release_id": {"type": "string", "description": RELEASE_ID},
+                "fraction": {"type": "number", "exclusiveMinimum": 0, "maximum": 1, "description": "Share of users, above 0 and at most 1."},
+                "reason": {"type": "string", "description": REASON},
+                "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
+            }),
+            &["release_id"],
+        )
+    ),
+    tool!(
+        "complete_release",
+        "Complete a release",
+        "Rolls a staged release out to every user. Needs the release_manage ability.",
+        Kind::ReleaseManage,
+        true,
+        false,
+        || release_schema(&["release_id"])
+    ),
+    tool!(
+        "approve_release",
+        "Approve a release",
+        "Approves a store release that waits for a person's approval, so it goes to the store. Needs the release_manage ability.",
+        Kind::ReleaseManage,
+        true,
+        false,
+        || release_schema(&["release_id"])
+    ),
+    tool!(
+        "promote_build",
+        "Promote a build",
+        "Promotes a build into an app's next environment, such as from internal testing to production, which can publish it to a store. Needs the release_manage ability.",
+        Kind::ReleaseManage,
+        true,
+        false,
+        || object(
+            json!({
+                "app": {"type": "string", "description": APP},
+                "build_id": {"type": "string", "description": BUILD_ID},
+                "environment": {"type": "string", "description": "Environment ID, key or exact name to promote into."},
+                "reason": {"type": "string", "description": REASON},
+                "idempotency_key": {"type": "string", "description": IDEMPOTENCY},
+            }),
+            &["app", "build_id", "environment"],
+        )
+    ),
 ];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
@@ -747,13 +674,30 @@ pub struct ToolError {
 
 impl ToolError {
     pub fn usage(message: impl Into<String>) -> Self {
+        Self::new("invalid_arguments", message, None, None)
+    }
+
+    fn new(
+        code: &str,
+        message: impl Into<String>,
+        status: Option<u16>,
+        hint: Option<&str>,
+    ) -> Self {
         Self {
             message: message.into(),
-            code: "invalid_arguments".into(),
-            status: None,
-            hint: None,
+            code: code.into(),
+            status,
+            hint: hint.map(Into::into),
             approval: None,
         }
+    }
+
+    fn not_found(message: impl Into<String>, hint: &str) -> Self {
+        Self::new("not_found", message, Some(404), Some(hint))
+    }
+
+    fn ambiguous(message: impl Into<String>, hint: &str) -> Self {
+        Self::new("ambiguous", message, None, Some(hint))
     }
 
     pub fn into_result(self) -> CallToolResult {
@@ -874,6 +818,30 @@ fn query(pairs: &[(&str, Option<String>)]) -> String {
     }
 }
 
+fn pick_unique_by_name(
+    found: &Value,
+    list_key: &str,
+    value: &str,
+    missing_msg: String,
+    missing_hint: &str,
+    ambiguous_msg: String,
+    ambiguous_hint: &str,
+) -> Result<Value, ToolError> {
+    let matches: Vec<Value> = list(found, list_key)
+        .into_iter()
+        .filter(|item| {
+            item.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| name.eq_ignore_ascii_case(value))
+        })
+        .collect();
+    match matches.len() {
+        1 => Ok(matches.into_iter().next().unwrap_or_default()),
+        0 => Err(ToolError::not_found(missing_msg, missing_hint)),
+        _ => Err(ToolError::ambiguous(ambiguous_msg, ambiguous_hint)),
+    }
+}
+
 /// Finds an app by ID, or by its exact name.
 async fn resolve_app(api: &ApiClient, value: &str) -> Result<Value, ToolError> {
     match api.get(&format!("/v1/projects/{}", enc(value))).await {
@@ -884,37 +852,15 @@ async fn resolve_app(api: &ApiClient, value: &str) -> Result<Value, ToolError> {
     let found = api
         .get(&format!("/v1/projects?search={}&limit=100", enc(value)))
         .await?;
-    let projects = found
-        .get("projects")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let matches: Vec<Value> = projects
-        .into_iter()
-        .filter(|project| {
-            project
-                .get("name")
-                .and_then(Value::as_str)
-                .is_some_and(|name| name.eq_ignore_ascii_case(value))
-        })
-        .collect();
-    match matches.len() {
-        1 => Ok(matches.into_iter().next().unwrap_or_default()),
-        0 => Err(ToolError {
-            message: format!("No app with the ID or name {value:?}."),
-            code: "not_found".into(),
-            status: Some(404),
-            hint: Some("Call list_apps to see the apps you can reach.".into()),
-            approval: None,
-        }),
-        _ => Err(ToolError {
-            message: format!("More than one app is named {value:?}."),
-            code: "ambiguous".into(),
-            status: None,
-            hint: Some("Pass the app ID from list_apps.".into()),
-            approval: None,
-        }),
-    }
+    pick_unique_by_name(
+        &found,
+        "projects",
+        value,
+        format!("No app with the ID or name {value:?}."),
+        "Call list_apps to see the apps you can reach.",
+        format!("More than one app is named {value:?}."),
+        "Pass the app ID from list_apps.",
+    )
 }
 
 async fn resolve_app_id(api: &ApiClient, value: &str) -> Result<String, ToolError> {
@@ -937,13 +883,10 @@ async fn resolve_pipeline(
             if let Some(app) = app {
                 let app_id = resolve_app_id(api, app).await?;
                 if pipeline.get("project_id").and_then(Value::as_str) != Some(app_id.as_str()) {
-                    return Err(ToolError {
-                        message: format!("Pipeline {value:?} belongs to another app."),
-                        code: "not_found".into(),
-                        status: Some(404),
-                        hint: Some("Call list_pipelines for the app.".into()),
-                        approval: None,
-                    });
+                    return Err(ToolError::not_found(
+                        format!("Pipeline {value:?} belongs to another app."),
+                        "Call list_pipelines for the app.",
+                    ));
                 }
             }
             return Ok(pipeline);
@@ -952,13 +895,10 @@ async fn resolve_pipeline(
         Err(failure) => return Err(failure.into()),
     }
     let Some(app) = app else {
-        return Err(ToolError {
-            message: format!("No pipeline with the ID {value:?}."),
-            code: "not_found".into(),
-            status: Some(404),
-            hint: Some("To find a pipeline by name, also pass app.".into()),
-            approval: None,
-        });
+        return Err(ToolError::not_found(
+            format!("No pipeline with the ID {value:?}."),
+            "To find a pipeline by name, also pass app.",
+        ));
     };
     let app_id = resolve_app_id(api, app).await?;
     let found = api
@@ -968,36 +908,15 @@ async fn resolve_pipeline(
             enc(value)
         ))
         .await?;
-    let matches: Vec<Value> = found
-        .get("pipelines")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|pipeline| {
-            pipeline
-                .get("name")
-                .and_then(Value::as_str)
-                .is_some_and(|name| name.eq_ignore_ascii_case(value))
-        })
-        .collect();
-    match matches.len() {
-        1 => Ok(matches.into_iter().next().unwrap_or_default()),
-        0 => Err(ToolError {
-            message: format!("The app has no pipeline with the ID or name {value:?}."),
-            code: "not_found".into(),
-            status: Some(404),
-            hint: Some("Call list_pipelines to see the app's pipelines.".into()),
-            approval: None,
-        }),
-        _ => Err(ToolError {
-            message: format!("More than one pipeline is named {value:?}."),
-            code: "ambiguous".into(),
-            status: None,
-            hint: Some("Pass the pipeline ID from list_pipelines.".into()),
-            approval: None,
-        }),
-    }
+    pick_unique_by_name(
+        &found,
+        "pipelines",
+        value,
+        format!("The app has no pipeline with the ID or name {value:?}."),
+        "Call list_pipelines to see the app's pipelines.",
+        format!("More than one pipeline is named {value:?}."),
+        "Pass the pipeline ID from list_pipelines.",
+    )
 }
 
 /// Single-item answers wrap the item, such as `{"build": {...}}`.

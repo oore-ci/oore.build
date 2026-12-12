@@ -1,12 +1,9 @@
+use crate::util::ApiFailure;
+use crate::util::forbidden;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-use axum::Json;
-use axum::http::StatusCode;
-use oore_contract::ApiError;
-
 use crate::session::{Ability, AbilityCheck, GateCheck, current_ability_check, record_gated};
-use crate::util::api_err;
 
 /// The token ability an instance-level `resource`/`action` pair needs.
 pub fn ability_for(resource: &str, action: &str) -> Ability {
@@ -138,12 +135,11 @@ pub async fn check_permission(
     role: &str,
     resource: &str,
     action: &str,
-) -> std::result::Result<(), (StatusCode, Json<ApiError>)> {
+) -> std::result::Result<(), ApiFailure> {
     if enforcer.check(role, resource, action).await {
         Ok(())
     } else {
-        Err(api_err(
-            StatusCode::FORBIDDEN,
+        Err(forbidden(
             "permission_denied",
             "You do not have permission to perform this action",
         ))

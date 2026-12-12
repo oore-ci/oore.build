@@ -1,14 +1,40 @@
-// The clock, as a signal that moves twice a minute, so "5m ago" keeps up
-// without every row owning a timer.
-import { createSignal } from 'solid-js'
+// The clock, as a signal that moves while subscribers listen, so timers stop
+// once no view or test observes them.
+import { createSignal, getObserver } from 'solid-js'
 
 const TICK_MS = 30_000
 const MINUTE = 60
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
 
-const [now, setNow] = createSignal(Date.now())
-setInterval(() => setNow(Date.now()), TICK_MS)
+function clock(intervalMs: number): () => number {
+  let timer: ReturnType<typeof setInterval> | undefined
+  let at = Date.now()
+  const [tick, setTick] = createSignal(0, {
+    unobserved() {
+      if (timer !== undefined) {
+        clearInterval(timer)
+        timer = undefined
+      }
+    },
+  })
+  return () => {
+    if (getObserver()) {
+      if (timer === undefined) {
+        at = Date.now()
+        timer = setInterval(() => {
+          at = Date.now()
+          setTick((n) => n + 1)
+        }, intervalMs)
+      }
+      tick()
+      return at
+    }
+    return Date.now()
+  }
+}
+
+const now = clock(TICK_MS)
 
 /** Seconds since the epoch. Tracks the clock. */
 export function nowSeconds(): number {
@@ -36,17 +62,12 @@ export function since(epochSeconds: number): string {
   return span(nowSeconds() - epochSeconds)
 }
 
-const [second, setSecond] = createSignal(Date.now())
-let ticking = false
+const second = clock(1000)
 
 /**
  * Seconds since the epoch, moving every second. For the one thing on a page
  * that counts up, such as a running build; lists use `nowSeconds`.
  */
 export function thisSecond(): number {
-  if (!ticking) {
-    ticking = true
-    setInterval(() => setSecond(Date.now()), 1000)
-  }
   return Math.floor(second() / 1000)
 }

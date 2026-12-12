@@ -2,12 +2,14 @@
 import type { Build } from '@oore/client/models'
 import { listBuildsOptions } from '@oore/client/solid-query'
 import { useQueries } from '@tanstack/solid-query'
-import { createMemo, createSignal, For, Show } from 'solid-js'
+import { createMemo, For, Show } from 'solid-js'
 import { isGoing, movingFirst } from '../data/builds'
 import { scoped } from '../data/cache'
 import { client } from '../data/client'
-import { Button, Empty, Row, Section } from '../kit'
+import { Empty, Section } from '../kit'
 import { BuildRow } from './build-row'
+import { usePagedList } from './screen-helpers'
+import { ShowMoreRow } from './show-more'
 
 const PAGE = 50
 
@@ -28,9 +30,7 @@ export function BuildList(props: {
   app?: boolean
 }) {
   // Another filter is another list: it starts at its first page again.
-  const [pages, setPages] = createSignal(
-    () => (JSON.stringify(props.filter), 1),
-  )
+  const { pages, more } = usePagedList(() => JSON.stringify(props.filter))
   const asked = useQueries(() => ({
     queries: Array.from({ length: pages() }, (_, page) =>
       scoped(
@@ -51,8 +51,8 @@ export function BuildList(props: {
   const total = () => asked[0]?.data?.total ?? 0
   const loadingMore = () =>
     asked.some((page, index) => index > 0 && page.isPending)
-  const moving = () => movingFirst(builds())
-  const finished = () => builds().filter((build) => !isGoing(build))
+  const moving = createMemo(() => movingFirst(builds()))
+  const finished = createMemo(() => builds().filter((build) => !isGoing(build)))
 
   return (
     <Show when={builds().length > 0} fallback={<Empty title={props.nothing} />}>
@@ -68,18 +68,14 @@ export function BuildList(props: {
           <For each={finished()} keyed={(build) => build.id}>
             {(build) => <BuildRow build={build()} app={props.app} />}
           </For>
-          <Show when={builds().length < total()}>
-            <Row title={`${builds().length} of ${total()}`}>
-              <Button
-                pending={loadingMore()}
-                onClick={() => setPages((count) => count + 1)}
-              >
-                Show more
-              </Button>
-            </Row>
-          </Show>
         </Section>
       </Show>
+      <ShowMoreRow
+        shown={builds().length}
+        total={total()}
+        pending={loadingMore()}
+        onMore={more}
+      />
     </Show>
   )
 }

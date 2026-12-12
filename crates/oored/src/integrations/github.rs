@@ -6,7 +6,7 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header::SET_COOKIE};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use oore_contract::{
-    ApiError, GitHubAppCompleteRequest, GitHubAppCompleteResponse, GitHubAppStartRequest,
+    GitHubAppCompleteRequest, GitHubAppCompleteResponse, GitHubAppStartRequest,
     GitHubAppStartResponse, Integration, IntegrationInstallation, SyncInstallationsRequest,
     SyncInstallationsResponse,
 };
@@ -19,11 +19,11 @@ use crate::AppState;
 use crate::crypto;
 use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
-use crate::store::write_audit_log;
 use crate::token::hash_token;
-use crate::util::{api_err, log_api_err, map_store_error, now_unix};
-
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
+use crate::util::{
+    ApiFailure, ApiResult, bad_gateway, bad_request, conflict, log_bad_gateway, log_internal_err,
+    map_store_error, now_unix,
+};
 
 /// Maximum age (seconds) for a GitHub OAuth state token.
 const STATE_MAX_AGE_SECS: i64 = 600; // 10 minutes
@@ -31,6 +31,7 @@ const STATE_MAX_AGE_SECS: i64 = 600; // 10 minutes
 const INSTALL_STATE_MAX_AGE_SECS: i64 = 1800; // 30 minutes
 pub(crate) const GITHUB_API_BASE_URL: &str = "https://api.github.com";
 const GITHUB_PAGE_SIZE: usize = 100;
+const INSTALL_COOKIE_NAME: &str = "oore_gh_install_state";
 
 type PendingStates = tokio::sync::Mutex<HashMap<String, i64>>;
 
@@ -82,8 +83,35 @@ async fn current_integration_writer(
     Some(row.get("email"))
 }
 
-fn build_http_client() -> Result<&'static reqwest::Client, &'static str> {
-    super::scm_http_client()
+async fn require_github_write(
+    state: &AppState,
+    auth: &AuthUser,
+) -> Result<sqlx::SqlitePool, ApiFailure> {
+    check_permission(&state.enforcer, &auth.0.role, "integrations", "write").await?;
+    let pool = state.db.clone();
+    require_remote_mode(&pool).await?;
+    Ok(pool)
+}
+
+fn err_html(title: &str, message: &str) -> Response {
+    Html(error_page(title, message)).into_response()
+}
+
+fn remote_mode_required_html() -> Response {
+    err_html(
+        "Remote mode required",
+        "GitHub integration setup is available only when remote mode is enabled.",
+    )
+}
+
+fn github_request(builder: reqwest::RequestBuilder, auth: Option<&str>) -> reqwest::RequestBuilder {
+    let req = builder
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", "oore-ci");
+    match auth {
+        Some(auth) => req.header("Authorization", auth),
+        None => req,
+    }
 }
 
 pub(crate) fn preferred_frontend_origin(
@@ -93,60 +121,44 @@ pub(crate) fn preferred_frontend_origin(
     let public_origin = public_url
         .and_then(|raw| url::Url::parse(raw).ok())
         .map(|parsed| parsed.origin().ascii_serialization());
+    let is_non_default = |origin: &&String| {
+        !crate::instance_settings::DEFAULT_ALLOWED_ORIGINS.contains(&origin.as_str())
+    };
 
     // Prefer an origin that isn't one of the local defaults and (when present)
     // isn't the daemon's own public_url origin. This avoids redirecting users to
     // the daemon origin when multiple External Access origins are configured.
     allowed_origins
         .iter()
-        .find(|origin| {
-            if crate::instance_settings::DEFAULT_ALLOWED_ORIGINS.contains(&origin.as_str()) {
-                return false;
-            }
-            match public_origin.as_ref() {
-                Some(public_origin) => public_origin != origin.as_str(),
-                None => true,
-            }
-        })
+        .find(|o| is_non_default(o) && public_origin.as_deref() != Some(o.as_str()))
+        .or_else(|| allowed_origins.iter().find(is_non_default))
+        .or_else(|| allowed_origins.first())
         .cloned()
-        .or_else(|| {
-            allowed_origins
-                .iter()
-                .find(|origin| {
-                    !crate::instance_settings::DEFAULT_ALLOWED_ORIGINS.contains(&origin.as_str())
-                })
-                .cloned()
-        })
-        .or_else(|| allowed_origins.first().cloned())
         .unwrap_or_else(|| "http://localhost:3000".to_string())
 }
 
 fn cookie_secure_enabled(default_secure: bool) -> bool {
-    match std::env::var("OORE_COOKIE_SECURE") {
-        Ok(raw) => match parse_cookie_secure_override(&raw) {
-            Some(value) => value,
-            None => {
-                warn!(
-                    value = raw.trim(),
-                    "invalid OORE_COOKIE_SECURE value; using default behavior"
-                );
-                default_secure
-            }
-        },
-        Err(_) => default_secure,
-    }
-}
-
-fn parse_cookie_secure_override(raw: &str) -> Option<bool> {
+    let Ok(raw) = std::env::var("OORE_COOKIE_SECURE") else {
+        return default_secure;
+    };
     match raw.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => Some(true),
-        "0" | "false" | "no" | "off" => Some(false),
-        _ => None,
+        "1" | "true" | "yes" | "on" => true,
+        "0" | "false" | "no" | "off" => false,
+        _ => {
+            warn!(
+                value = raw.trim(),
+                "invalid OORE_COOKIE_SECURE value; using default behavior"
+            );
+            default_secure
+        }
     }
 }
 
-fn secure_cookie_attr(secure: bool) -> &'static str {
-    if secure { "; Secure" } else { "" }
+fn install_state_cookie(value: &str, max_age: i64, secure: bool) -> String {
+    let secure_attr = if secure { "; Secure" } else { "" };
+    format!(
+        "{INSTALL_COOKIE_NAME}={value}; Max-Age={max_age}; Path=/v1/integrations/github/installed; HttpOnly; SameSite=Lax{secure_attr}"
+    )
 }
 
 // ── State token ──────────────────────────────────────────────────
@@ -169,61 +181,40 @@ struct GitHubInstallState {
 }
 
 /// Encrypt a state payload into a URL-safe token.
-fn seal_state(state: &GitHubOAuthState, key: &[u8]) -> Result<String, anyhow::Error> {
-    let json = serde_json::to_string(state)?;
-    let encrypted = crypto::encrypt(&json, key)?;
+fn seal_token<T: Serialize>(value: &T, key: &[u8]) -> Result<String, anyhow::Error> {
+    let encrypted = crypto::encrypt(&serde_json::to_string(value)?, key)?;
     // base64 is not URL-safe — use percent-encoding
     Ok(urlencoding::encode(&encrypted).into_owned())
 }
 
-/// Decrypt and validate a state token.
-fn open_state(token: &str, key: &[u8]) -> Result<GitHubOAuthState, String> {
+/// Decrypt and validate an expiring state token.
+fn open_token<T: serde::de::DeserializeOwned>(
+    token: &str,
+    key: &[u8],
+    max_age_secs: i64,
+    created_at: impl FnOnce(&T) -> i64,
+    expired_msg: &'static str,
+) -> Result<T, String> {
     let decoded = urlencoding::decode(token).map_err(|e| format!("url decode: {e}"))?;
     let json = crypto::decrypt(&decoded, key).map_err(|e| format!("decrypt: {e}"))?;
-    let state: GitHubOAuthState = serde_json::from_str(&json).map_err(|e| format!("parse: {e}"))?;
-
-    let now = now_unix();
-    if now - state.created_at > STATE_MAX_AGE_SECS {
-        return Err("state token expired".into());
+    let state: T = serde_json::from_str(&json).map_err(|e| format!("parse: {e}"))?;
+    if now_unix() - created_at(&state) > max_age_secs {
+        return Err(expired_msg.into());
     }
-
-    Ok(state)
-}
-
-fn seal_install_state(state: &GitHubInstallState, key: &[u8]) -> Result<String, anyhow::Error> {
-    let json = serde_json::to_string(state)?;
-    let encrypted = crypto::encrypt(&json, key)?;
-    Ok(urlencoding::encode(&encrypted).into_owned())
-}
-
-fn open_install_state(token: &str, key: &[u8]) -> Result<GitHubInstallState, String> {
-    let decoded = urlencoding::decode(token).map_err(|e| format!("url decode: {e}"))?;
-    let json = crypto::decrypt(&decoded, key).map_err(|e| format!("decrypt: {e}"))?;
-    let state: GitHubInstallState =
-        serde_json::from_str(&json).map_err(|e| format!("parse: {e}"))?;
-
-    let now = now_unix();
-    if now - state.created_at > INSTALL_STATE_MAX_AGE_SECS {
-        return Err("install state token expired".into());
-    }
-
     Ok(state)
 }
 
 fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
-    let raw = headers.get("cookie")?.to_str().ok()?;
-    for pair in raw.split(';') {
-        let mut parts = pair.trim().splitn(2, '=');
-        let key = parts.next()?.trim();
-        if key != name {
-            continue;
-        }
-        let value = parts.next().unwrap_or("").trim();
-        if !value.is_empty() {
-            return Some(value.to_string());
-        }
-    }
-    None
+    headers
+        .get("cookie")?
+        .to_str()
+        .ok()?
+        .split(';')
+        .find_map(|pair| {
+            let (key, val) = pair.trim().split_once('=')?;
+            let val = val.trim();
+            (key.trim() == name && !val.is_empty()).then(|| val.to_string())
+        })
 }
 
 fn set_cookie_headers(resp: &mut Response, cookie: &str) {
@@ -239,10 +230,7 @@ fn build_manifest(webhook_url: &str, callback_url: &str, setup_url: &str) -> ser
     serde_json::json!({
         "name": "oore-ci",
         "url": "https://oore.build",
-        "hook_attributes": {
-            "url": webhook_url,
-            "active": true
-        },
+        "hook_attributes": { "url": webhook_url, "active": true },
         "redirect_url": callback_url,
         "setup_url": setup_url,
         "setup_on_update": true,
@@ -254,12 +242,7 @@ fn build_manifest(webhook_url: &str, callback_url: &str, setup_url: &str) -> ser
             "statuses": "write",
             "checks": "write"
         },
-        "default_events": [
-            "push",
-            "pull_request",
-            "check_run",
-            "check_suite"
-        ]
+        "default_events": ["push", "pull_request", "check_run", "check_suite"]
     })
 }
 
@@ -283,32 +266,19 @@ pub async fn github_start(
     auth: AuthUser,
     Json(req): Json<GitHubAppStartRequest>,
 ) -> ApiResult<GitHubAppStartResponse> {
-    check_permission(&state.enforcer, &auth.0.role, "integrations", "write").await?;
-    let pool = state.db.clone();
-    require_remote_mode(&pool).await?;
+    require_github_write(&state, &auth).await?;
 
     if req.webhook_url.is_empty() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "webhook_url is required",
-        ));
+        return Err(bad_request("invalid_input", "webhook_url is required"));
     }
-
     if url::Url::parse(&req.webhook_url).is_err() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "webhook_url is not a valid URL",
         ));
     }
-
     if req.redirect_url.is_empty() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "redirect_url is required",
-        ));
+        return Err(bad_request("invalid_input", "redirect_url is required"));
     }
     let allowed_origins = state.allowed_origins.read().await.clone();
     validate_redirect_origin(&req.redirect_url, &allowed_origins)?;
@@ -321,17 +291,16 @@ pub async fn github_start(
         created_at: now_unix(),
     };
 
-    let token = seal_state(&oauth_state, &state.encryption_key).map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    let token = seal_token(&oauth_state, &state.encryption_key).map_err(log_internal_err(
         "encryption_error",
         "Failed to create state token",
     ))?;
     register_pending_state(pending_oauth_states(), &token, STATE_MAX_AGE_SECS).await;
 
     let base_url = base_url_from_webhook(&req.webhook_url);
-    let create_url = format!("{}/v1/integrations/github/create?state={}", base_url, token);
-
-    Ok(Json(GitHubAppStartResponse { create_url }))
+    Ok(Json(GitHubAppStartResponse {
+        create_url: format!("{base_url}/v1/integrations/github/create?state={token}"),
+    }))
 }
 
 // ── Step 2: GET /v1/integrations/github/create ───────────────────
@@ -350,32 +319,29 @@ pub async fn github_create_page(
     State(state): State<Arc<AppState>>,
     Query(params): Query<CreatePageQuery>,
 ) -> Response {
-    let pool = state.db.clone();
-    if require_remote_mode(&pool).await.is_err() {
-        return Html(error_page(
-            "Remote mode required",
-            "GitHub integration setup is available only when remote mode is enabled.",
-        ))
-        .into_response();
+    if require_remote_mode(&state.db).await.is_err() {
+        return remote_mode_required_html();
     }
 
-    let oauth_state = match open_state(&params.state, &state.encryption_key) {
+    let oauth_state: GitHubOAuthState = match open_token(
+        &params.state,
+        &state.encryption_key,
+        STATE_MAX_AGE_SECS,
+        |s: &GitHubOAuthState| s.created_at,
+        "state token expired",
+    ) {
         Ok(s) => s,
         Err(e) => {
             warn!(error = %e, "invalid github create state token");
-            return Html(error_page(
-                "Invalid or expired link",
-                "Please go back and try again.",
-            ))
-            .into_response();
+            return err_html("Invalid or expired link", "Please go back and try again.");
         }
     };
 
     let base_url = base_url_from_webhook(&oauth_state.webhook_url);
-    let callback_url = format!("{}/v1/integrations/github/callback", base_url);
-    let setup_url = format!("{}/v1/integrations/github/installed", base_url);
-    let manifest = build_manifest(&oauth_state.webhook_url, &callback_url, &setup_url);
-    let manifest_json = manifest.to_string();
+    let callback_url = format!("{base_url}/v1/integrations/github/callback");
+    let setup_url = format!("{base_url}/v1/integrations/github/installed");
+    let manifest_json =
+        build_manifest(&oauth_state.webhook_url, &callback_url, &setup_url).to_string();
 
     let html = render_redirect_page(
         "Creating GitHub App...",
@@ -450,63 +416,53 @@ pub async fn github_callback(
 ) -> Response {
     let pool = state.db.clone();
     if require_remote_mode(&pool).await.is_err() {
-        return Html(error_page(
-            "Remote mode required",
-            "GitHub integration setup is available only when remote mode is enabled.",
-        ))
-        .into_response();
+        return remote_mode_required_html();
     }
 
-    let code = match params.code {
-        Some(c) if !c.is_empty() => c,
-        _ => {
-            return Html(error_page(
-                "Missing code",
-                "GitHub did not provide a code. Please try again.",
-            ))
-            .into_response();
-        }
+    let Some(code) = params.code.filter(|c| !c.is_empty()) else {
+        return err_html(
+            "Missing code",
+            "GitHub did not provide a code. Please try again.",
+        );
+    };
+    let Some(state_token) = params.state.filter(|s| !s.is_empty()) else {
+        return err_html(
+            "Missing state",
+            "State parameter is missing. Please try again.",
+        );
     };
 
-    let state_token = match params.state {
-        Some(s) if !s.is_empty() => s,
-        _ => {
-            return Html(error_page(
-                "Missing state",
-                "State parameter is missing. Please try again.",
-            ))
-            .into_response();
-        }
-    };
-
-    let oauth_state = match open_state(&state_token, &state.encryption_key) {
+    let oauth_state = match open_token(
+        &state_token,
+        &state.encryption_key,
+        STATE_MAX_AGE_SECS,
+        |s: &GitHubOAuthState| s.created_at,
+        "state token expired",
+    ) {
         Ok(s) => s,
         Err(e) => {
             warn!(error = %e, "invalid github callback state token");
-            return Html(error_page(
+            return err_html(
                 "Invalid or expired link",
                 "The setup link has expired. Please go back and start again.",
-            ))
-            .into_response();
+            );
         }
     };
     if !consume_pending_state(pending_oauth_states(), &state_token).await {
         warn!("replayed or unissued github callback state token");
-        return Html(error_page(
+        return err_html(
             "Invalid or expired link",
             "The setup link has expired. Please go back and start again.",
-        ))
-        .into_response();
+        );
     }
     let Some(current_user_email) =
         current_integration_writer(&state, &pool, &oauth_state.user_id).await
     else {
         warn!(user_id = %oauth_state.user_id, "github callback initiator is no longer authorized");
-        return Html(error_page(
+        return err_html(
             "Authorization expired",
             "The user who started this setup is no longer authorized. Please start again.",
-        ))
-        .into_response();
+        );
     };
     let allowed_origins = state.allowed_origins.read().await.clone();
     if validate_redirect_origin(&oauth_state.redirect_url, &allowed_origins).is_err() {
@@ -514,17 +470,15 @@ pub async fn github_callback(
             redirect_url = %oauth_state.redirect_url,
             "github callback redirect_url does not match configured origins"
         );
-        return Html(error_page(
+        return err_html(
             "Invalid redirect",
             "The redirect URL does not match configured frontend origins.",
-        ))
-        .into_response();
+        );
     }
     let cookie_secure = cookie_secure_enabled(
         base_url_from_webhook(&oauth_state.webhook_url).starts_with("https://"),
     );
 
-    // Exchange code for credentials
     match exchange_and_store(&state, &code, &oauth_state.user_id, &current_user_email).await {
         Ok(integration) => {
             info!(
@@ -538,67 +492,51 @@ pub async fn github_callback(
                 user_id: oauth_state.user_id.clone(),
                 created_at: now_unix(),
             };
-            let sealed_install_state =
-                match seal_install_state(&install_state, &state.encryption_key) {
-                    Ok(token) => {
-                        register_pending_state(
-                            pending_install_states(),
-                            &token,
-                            INSTALL_STATE_MAX_AGE_SECS,
-                        )
-                        .await;
-                        Some(token)
-                    }
-                    Err(error) => {
-                        warn!(%error, "failed to seal github install state");
-                        None
-                    }
-                };
-
-            // Redirect to GitHub install page so user can install the app on their org/account
-            if let Some(ref slug) = integration.app_slug {
-                let install_url = format!("https://github.com/apps/{}/installations/new", slug);
-                let mut resp = Redirect::to(&install_url).into_response();
-                if let Some(token) = sealed_install_state {
-                    let cookie = format!(
-                        "oore_gh_install_state={token}; Max-Age={INSTALL_STATE_MAX_AGE_SECS}; Path=/v1/integrations/github/installed; HttpOnly; SameSite=Lax{}",
-                        secure_cookie_attr(cookie_secure),
-                    );
-                    set_cookie_headers(&mut resp, &cookie);
+            let sealed_install_state = match seal_token(&install_state, &state.encryption_key) {
+                Ok(token) => {
+                    register_pending_state(
+                        pending_install_states(),
+                        &token,
+                        INSTALL_STATE_MAX_AGE_SECS,
+                    )
+                    .await;
+                    Some(token)
                 }
-                resp
+                Err(error) => {
+                    warn!(%error, "failed to seal github install state");
+                    None
+                }
+            };
+
+            // Redirect to GitHub install page when slug is present, else back to frontend.
+            let target_url = if let Some(ref slug) = integration.app_slug {
+                format!("https://github.com/apps/{slug}/installations/new")
             } else {
-                // Fallback: redirect to frontend if slug is not available
                 let sep = if oauth_state.redirect_url.contains('?') {
                     "&"
                 } else {
                     "?"
                 };
-                let redirect_url = format!(
-                    "{}{}github=success&integration_id={}",
-                    oauth_state.redirect_url, sep, integration.id
+                format!(
+                    "{}{sep}github=success&integration_id={}",
+                    oauth_state.redirect_url, integration.id
+                )
+            };
+            let mut resp = Redirect::to(&target_url).into_response();
+            if let Some(token) = sealed_install_state {
+                set_cookie_headers(
+                    &mut resp,
+                    &install_state_cookie(&token, INSTALL_STATE_MAX_AGE_SECS, cookie_secure),
                 );
-                let mut resp = Redirect::to(&redirect_url).into_response();
-                if let Some(token) = sealed_install_state {
-                    let cookie = format!(
-                        "oore_gh_install_state={token}; Max-Age={INSTALL_STATE_MAX_AGE_SECS}; Path=/v1/integrations/github/installed; HttpOnly; SameSite=Lax{}",
-                        secure_cookie_attr(cookie_secure),
-                    );
-                    set_cookie_headers(&mut resp, &cookie);
-                }
-                resp
             }
+            resp
         }
         Err(msg) => {
             error!(error = %msg, "GitHub callback exchange failed");
-            Html(error_page(
+            err_html(
                 "Setup failed",
-                &format!(
-                    "Failed to complete GitHub App setup: {}. Please try again.",
-                    msg
-                ),
-            ))
-            .into_response()
+                &format!("Failed to complete GitHub App setup: {msg}. Please try again."),
+            )
         }
     }
 }
@@ -627,21 +565,23 @@ pub async fn github_installed(
         "GitHub App installation callback"
     );
 
-    let install_state = if let Some(token) = cookie_value(&headers, "oore_gh_install_state") {
-        match open_install_state(&token, &state.encryption_key) {
-            Ok(install_state) if consume_pending_state(pending_install_states(), &token).await => {
-                Some(install_state)
-            }
+    let install_state = match cookie_value(&headers, INSTALL_COOKIE_NAME) {
+        Some(token) => match open_token(
+            &token,
+            &state.encryption_key,
+            INSTALL_STATE_MAX_AGE_SECS,
+            |s: &GitHubInstallState| s.created_at,
+            "install state token expired",
+        ) {
+            Ok(s) if consume_pending_state(pending_install_states(), &token).await => Some(s),
             _ => {
                 warn!("invalid, expired, or replayed github install callback state");
                 None
             }
-        }
-    } else {
-        None
+        },
+        None => None,
     };
-    // Clone the pool, then release the store lock so perform_sync (which makes
-    // HTTP calls) doesn't hold it.
+
     let pool = state.db.clone();
     let integration_id = match install_state {
         Some(install_state)
@@ -659,11 +599,7 @@ pub async fn github_installed(
     };
 
     if require_remote_mode(&pool).await.is_err() {
-        return Html(error_page(
-            "Remote mode required",
-            "GitHub integration setup is available only when remote mode is enabled.",
-        ))
-        .into_response();
+        return remote_mode_required_html();
     }
 
     // Auto-sync installations and repos so the detail page shows fresh data
@@ -682,13 +618,9 @@ pub async fn github_installed(
     let public_url = state.public_url.read().await.clone();
     let frontend_base = preferred_frontend_origin(&allowed_origins, public_url.as_deref());
 
-    let redirect_target = if let Some(ref id) = integration_id {
-        format!(
-            "{}/settings/integrations/{}?installed=true",
-            frontend_base, id
-        )
-    } else {
-        format!("{}/settings/integrations?github=success", frontend_base)
+    let redirect_target = match integration_id {
+        Some(ref id) => format!("{frontend_base}/settings/integrations/{id}?installed=true"),
+        None => format!("{frontend_base}/settings/integrations?github=success"),
     };
 
     let redirect_url = html_escape(&redirect_target);
@@ -715,13 +647,7 @@ pub async fn github_installed(
             .is_some_and(|value| value.starts_with("https://")),
     );
     // Clear install-state cookie after callback handling.
-    set_cookie_headers(
-        &mut resp,
-        &format!(
-            "oore_gh_install_state=; Max-Age=0; Path=/v1/integrations/github/installed; HttpOnly; SameSite=Lax{}",
-            secure_cookie_attr(cookie_secure)
-        ),
-    );
+    set_cookie_headers(&mut resp, &install_state_cookie("", 0, cookie_secure));
     resp
 }
 
@@ -733,16 +659,17 @@ async fn exchange_and_store(
     user_id: &str,
     user_email: &str,
 ) -> Result<Integration, String> {
-    let client = build_http_client().map_err(|e| format!("failed to build HTTP client: {e}"))?;
-    let conversion_url = format!("https://api.github.com/app-manifests/{}/conversions", code);
-
-    let resp = client
-        .post(&conversion_url)
-        .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", "oore-ci")
-        .send()
-        .await
-        .map_err(|e| format!("GitHub API request failed: {e}"))?;
+    let client =
+        super::scm_http_client().map_err(|e| format!("failed to build HTTP client: {e}"))?;
+    let resp = github_request(
+        client.post(format!(
+            "{GITHUB_API_BASE_URL}/app-manifests/{code}/conversions"
+        )),
+        None,
+    )
+    .send()
+    .await
+    .map_err(|e| format!("GitHub API request failed: {e}"))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
@@ -765,8 +692,6 @@ async fn exchange_and_store(
         .unwrap_or_else(|| conversion.name.clone());
 
     let pool = state.db.clone();
-
-    // Insert integration record
     sqlx::query(
         "INSERT INTO integrations (id, provider, host_url, auth_mode, status, display_name, app_id, app_slug, created_by, created_at, updated_at) \
          VALUES (?1, 'github', 'https://github.com', 'github_app', 'active', ?2, ?3, ?4, ?5, ?6, ?6)",
@@ -781,47 +706,30 @@ async fn exchange_and_store(
     .await
     .map_err(|e| format!("Failed to create integration: {e}"))?;
 
-    // Encrypt and store credentials
-    let credentials = [
+    let mut credentials: Vec<(&str, &str)> = vec![
         ("app_private_key", &conversion.pem),
         ("client_secret", &conversion.client_secret),
         ("oauth_client_id", &conversion.client_id),
     ];
+    if let Some(ref webhook_secret) = conversion.webhook_secret {
+        credentials.push(("webhook_secret", webhook_secret));
+    }
 
-    for (cred_type, value) in &credentials {
+    for (cred_type, value) in credentials {
         let encrypted = crypto::encrypt(value, &state.encryption_key)
             .map_err(|e| format!("Failed to encrypt {cred_type}: {e}"))?;
-
         sqlx::query(
             "INSERT INTO integration_credentials (id, integration_id, credential_type, encrypted_value, created_at, updated_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
         )
         .bind(Uuid::new_v4().to_string())
         .bind(&integration_id)
-        .bind(*cred_type)
+        .bind(cred_type)
         .bind(&encrypted)
         .bind(now)
         .execute(&pool)
         .await
         .map_err(|e| format!("Failed to store {cred_type}: {e}"))?;
-    }
-
-    // Store webhook secret if present
-    if let Some(ref webhook_secret) = conversion.webhook_secret {
-        let encrypted = crypto::encrypt(webhook_secret, &state.encryption_key)
-            .map_err(|e| format!("Failed to encrypt webhook_secret: {e}"))?;
-
-        sqlx::query(
-            "INSERT INTO integration_credentials (id, integration_id, credential_type, encrypted_value, created_at, updated_at) \
-             VALUES (?1, ?2, 'webhook_secret', ?3, ?4, ?4)",
-        )
-        .bind(Uuid::new_v4().to_string())
-        .bind(&integration_id)
-        .bind(&encrypted)
-        .bind(now)
-        .execute(&pool)
-        .await
-        .map_err(|e| format!("Failed to store webhook_secret: {e}"))?;
     }
 
     let details = serde_json::json!({
@@ -831,7 +739,7 @@ async fn exchange_and_store(
         "created_by": user_email,
     })
     .to_string();
-    let _ = write_audit_log(
+    crate::store::audit_event(
         &pool,
         Some(user_id),
         "integration_created",
@@ -885,21 +793,15 @@ pub async fn github_complete(
     auth: AuthUser,
     Json(req): Json<GitHubAppCompleteRequest>,
 ) -> ApiResult<GitHubAppCompleteResponse> {
-    check_permission(&state.enforcer, &auth.0.role, "integrations", "write").await?;
-    let pool = state.db.clone();
-    require_remote_mode(&pool).await?;
+    require_github_write(&state, &auth).await?;
 
     if req.code.is_empty() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "code is required",
-        ));
+        return Err(bad_request("invalid_input", "code is required"));
     }
 
     let integration = exchange_and_store(&state, &req.code, &auth.0.user_id, &auth.0.email)
         .await
-        .map_err(|msg| api_err(StatusCode::BAD_GATEWAY, "github_conversion_failed", msg))?;
+        .map_err(|msg| bad_gateway("github_conversion_failed", msg))?;
 
     Ok(Json(GitHubAppCompleteResponse { integration }))
 }
@@ -935,10 +837,7 @@ struct GitHubRepositoryOwner {
 }
 
 /// Generate a GitHub App JWT for authenticating as the app.
-fn generate_github_jwt(
-    app_id: &str,
-    private_key_pem: &str,
-) -> Result<String, (StatusCode, Json<ApiError>)> {
+fn generate_github_jwt(app_id: &str, private_key_pem: &str) -> Result<String, ApiFailure> {
     use jsonwebtoken::{Algorithm, EncodingKey, Header};
 
     #[derive(Serialize)]
@@ -954,16 +853,11 @@ fn generate_github_jwt(
         exp: now + (10 * 60),
         iss: app_id.to_string(),
     };
-
-    let key = EncodingKey::from_rsa_pem(private_key_pem.as_bytes()).map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    let key = EncodingKey::from_rsa_pem(private_key_pem.as_bytes()).map_err(log_internal_err(
         "key_error",
         "Invalid GitHub App private key",
     ))?;
-
-    let header = Header::new(Algorithm::RS256);
-    jsonwebtoken::encode(&header, &claims, &key).map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    jsonwebtoken::encode(&Header::new(Algorithm::RS256), &claims, &key).map_err(log_internal_err(
         "jwt_error",
         "Failed to generate authentication token",
     ))
@@ -974,41 +868,37 @@ async fn installation_access_token(
     app_id: &str,
     private_key: &str,
     installation_id: &str,
-) -> Result<String, (StatusCode, Json<ApiError>)> {
-    let jwt = generate_github_jwt(app_id, private_key)?;
-    let response = client
-        .post(format!(
-            "https://api.github.com/app/installations/{installation_id}/access_tokens"
-        ))
-        .header("Authorization", format!("Bearer {jwt}"))
-        .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", "oore-ci")
-        .send()
-        .await
-        .map_err(log_api_err(
-            StatusCode::BAD_GATEWAY,
-            "github_api_error",
-            "Failed to authenticate with GitHub",
-        ))?;
-    if !response.status().is_success() {
-        return Err(api_err(
-            StatusCode::BAD_GATEWAY,
-            "github_api_error",
-            format!("GitHub returned {} for access token", response.status()),
-        ));
-    }
-
+) -> Result<String, ApiFailure> {
     #[derive(Deserialize)]
     struct TokenResponse {
         token: String,
+    }
+
+    let jwt = generate_github_jwt(app_id, private_key)?;
+    let response = github_request(
+        client.post(format!(
+            "{GITHUB_API_BASE_URL}/app/installations/{installation_id}/access_tokens"
+        )),
+        Some(&format!("Bearer {jwt}")),
+    )
+    .send()
+    .await
+    .map_err(log_bad_gateway(
+        "github_api_error",
+        "Failed to authenticate with GitHub",
+    ))?;
+    if !response.status().is_success() {
+        return Err(bad_gateway(
+            "github_api_error",
+            format!("GitHub returned {} for access token", response.status()),
+        ));
     }
 
     response
         .json::<TokenResponse>()
         .await
         .map(|response| response.token)
-        .map_err(log_api_err(
-            StatusCode::BAD_GATEWAY,
+        .map_err(log_bad_gateway(
             "github_parse_error",
             "Failed to parse GitHub response",
         ))
@@ -1020,7 +910,7 @@ pub(crate) async fn load_installation_access_token(
     encryption_key: &[u8],
     integration_id: &str,
     installation_id: &str,
-) -> Result<String, (StatusCode, Json<ApiError>)> {
+) -> Result<String, ApiFailure> {
     let row = sqlx::query(
         "SELECT i.app_id, c.encrypted_value FROM integrations i \
          JOIN integration_credentials c ON c.integration_id = i.id \
@@ -1031,24 +921,21 @@ pub(crate) async fn load_installation_access_token(
     .await
     .map_err(map_store_error("Failed to load source credentials"))?
     .ok_or_else(|| {
-        api_err(
-            StatusCode::CONFLICT,
+        conflict(
             "missing_credentials",
             "GitHub credentials are missing; reconnect the source",
         )
     })?;
     let app_id: Option<String> = row.get("app_id");
     let encrypted_key: String = row.get("encrypted_value");
-    let private_key = crypto::decrypt(&encrypted_key, encryption_key).map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    let private_key = crypto::decrypt(&encrypted_key, encryption_key).map_err(log_internal_err(
         "encryption_error",
         "Failed to decrypt source credentials",
     ))?;
     installation_access_token(
         client,
         app_id.as_deref().ok_or_else(|| {
-            api_err(
-                StatusCode::CONFLICT,
+            conflict(
                 "missing_credentials",
                 "GitHub App ID is missing; reconnect the source",
             )
@@ -1059,16 +946,13 @@ pub(crate) async fn load_installation_access_token(
     .await
 }
 
-pub(crate) async fn resolve_branch_commit(
+async fn installation_client_and_token(
     pool: &sqlx::SqlitePool,
     encryption_key: &[u8],
     integration_id: &str,
     installation_id: &str,
-    full_name: &str,
-    branch: &str,
-) -> Result<super::BranchHead, (StatusCode, Json<ApiError>)> {
-    let client = build_http_client().map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+) -> Result<(&'static reqwest::Client, String), ApiFailure> {
+    let client = super::scm_http_client().map_err(log_internal_err(
         "http_client_error",
         "Failed to create GitHub client",
     ))?;
@@ -1080,39 +964,17 @@ pub(crate) async fn resolve_branch_commit(
         installation_id,
     )
     .await?;
-    let response = client
-        .get(format!(
-            "https://api.github.com/repos/{full_name}/commits/{}",
-            urlencoding::encode(branch)
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", "oore-ci")
-        .send()
-        .await
-        .map_err(log_api_err(
-            StatusCode::BAD_GATEWAY,
-            "github_api_error",
-            "Failed to resolve the GitHub branch",
-        ))?;
-    if response.status() == StatusCode::NOT_FOUND {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_ref",
-            format!("Branch '{branch}' was not found in the linked repository"),
-        ));
-    }
-    if !response.status().is_success() {
-        return Err(api_err(
-            StatusCode::BAD_GATEWAY,
-            "github_api_error",
-            format!(
-                "GitHub returned {} while resolving the branch",
-                response.status()
-            ),
-        ));
-    }
+    Ok((client, token))
+}
 
+pub(crate) async fn resolve_branch_commit(
+    pool: &sqlx::SqlitePool,
+    encryption_key: &[u8],
+    integration_id: &str,
+    installation_id: &str,
+    full_name: &str,
+    branch: &str,
+) -> Result<super::BranchHead, ApiFailure> {
     #[derive(Deserialize)]
     struct CommitResponse {
         sha: String,
@@ -1122,6 +984,39 @@ pub(crate) async fn resolve_branch_commit(
     struct CommitDetail {
         message: String,
     }
+
+    let (client, token) =
+        installation_client_and_token(pool, encryption_key, integration_id, installation_id)
+            .await?;
+    let response = github_request(
+        client.get(format!(
+            "{GITHUB_API_BASE_URL}/repos/{full_name}/commits/{}",
+            urlencoding::encode(branch)
+        )),
+        Some(&format!("Bearer {token}")),
+    )
+    .send()
+    .await
+    .map_err(log_bad_gateway(
+        "github_api_error",
+        "Failed to resolve the GitHub branch",
+    ))?;
+    if response.status() == StatusCode::NOT_FOUND {
+        return Err(bad_request(
+            "invalid_ref",
+            format!("Branch '{branch}' was not found in the linked repository"),
+        ));
+    }
+    if !response.status().is_success() {
+        return Err(bad_gateway(
+            "github_api_error",
+            format!(
+                "GitHub returned {} while resolving the branch",
+                response.status()
+            ),
+        ));
+    }
+
     response
         .json::<CommitResponse>()
         .await
@@ -1132,8 +1027,7 @@ pub(crate) async fn resolve_branch_commit(
                 .and_then(|commit| commit.message.lines().next().map(str::to_string))
                 .filter(|title| !title.trim().is_empty()),
         })
-        .map_err(log_api_err(
-            StatusCode::BAD_GATEWAY,
+        .map_err(log_bad_gateway(
             "github_parse_error",
             "Failed to parse GitHub commit response",
         ))
@@ -1162,31 +1056,25 @@ pub(crate) async fn changed_files(
     }
     const GITHUB_COMPARE_FILE_LIMIT: usize = 300;
 
-    let client = build_http_client().map_err(anyhow::Error::msg)?;
-    let token = load_installation_access_token(
-        client,
-        pool,
-        encryption_key,
-        integration_id,
-        installation_id,
+    let (client, token) =
+        installation_client_and_token(pool, encryption_key, integration_id, installation_id)
+            .await
+            .map_err(|(_, body)| anyhow::anyhow!(body.0.error))?;
+    let response = github_request(
+        client
+            .get(format!(
+                "{GITHUB_API_BASE_URL}/repos/{full_name}/compare/{}...{}",
+                urlencoding::encode(base),
+                urlencoding::encode(head)
+            ))
+            .query(&[("per_page", "1")]),
+        Some(&format!("Bearer {token}")),
     )
-    .await
-    .map_err(|(_, body)| anyhow::anyhow!(body.0.error))?;
-    let response = client
-        .get(format!(
-            "https://api.github.com/repos/{full_name}/compare/{}...{}",
-            urlencoding::encode(base),
-            urlencoding::encode(head)
-        ))
-        .query(&[("per_page", "1")])
-        .header("Authorization", format!("Bearer {token}"))
-        .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", "oore-ci")
-        .send()
-        .await?
-        .error_for_status()?
-        .json::<CompareResponse>()
-        .await?;
+    .send()
+    .await?
+    .error_for_status()?
+    .json::<CompareResponse>()
+    .await?;
     if response.files.len() >= GITHUB_COMPARE_FILE_LIMIT {
         return Ok(None);
     }
@@ -1207,19 +1095,15 @@ pub(crate) async fn compare_commits(
     full_name: &str,
     base: &str,
     head: &str,
-) -> Result<Vec<super::CommitSummary>, (StatusCode, Json<ApiError>)> {
+) -> Result<Vec<super::CommitSummary>, ApiFailure> {
     #[derive(Deserialize)]
     struct CompareResponse {
         commits: Vec<CompareCommit>,
     }
     #[derive(Deserialize)]
     struct CompareCommit {
-        author: Option<GitHubUser>,
+        author: Option<GitHubOwner>,
         commit: GitCommit,
-    }
-    #[derive(Deserialize)]
-    struct GitHubUser {
-        login: String,
     }
     #[derive(Deserialize)]
     struct GitCommit {
@@ -1231,38 +1115,25 @@ pub(crate) async fn compare_commits(
         name: String,
     }
 
-    let client = build_http_client().map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "http_client_error",
-        "Failed to create GitHub client",
-    ))?;
-    let token = load_installation_access_token(
-        client,
-        pool,
-        encryption_key,
-        integration_id,
-        installation_id,
-    )
-    .await?;
-    let response = client
-        .get(format!(
-            "https://api.github.com/repos/{full_name}/compare/{}...{}",
+    let (client, token) =
+        installation_client_and_token(pool, encryption_key, integration_id, installation_id)
+            .await?;
+    let response = github_request(
+        client.get(format!(
+            "{GITHUB_API_BASE_URL}/repos/{full_name}/compare/{}...{}",
             urlencoding::encode(base),
             urlencoding::encode(head)
-        ))
-        .header("Authorization", format!("Bearer {token}"))
-        .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", "oore-ci")
-        .send()
-        .await
-        .map_err(log_api_err(
-            StatusCode::BAD_GATEWAY,
-            "github_api_error",
-            "Failed to compare repository revisions",
-        ))?;
+        )),
+        Some(&format!("Bearer {token}")),
+    )
+    .send()
+    .await
+    .map_err(log_bad_gateway(
+        "github_api_error",
+        "Failed to compare repository revisions",
+    ))?;
     if !response.status().is_success() {
-        return Err(api_err(
-            StatusCode::BAD_GATEWAY,
+        return Err(bad_gateway(
             "github_api_error",
             format!(
                 "GitHub returned {} while comparing revisions",
@@ -1292,11 +1163,68 @@ pub(crate) async fn compare_commits(
                 })
                 .collect()
         })
-        .map_err(log_api_err(
-            StatusCode::BAD_GATEWAY,
+        .map_err(log_bad_gateway(
             "github_parse_error",
             "Failed to read repository comparison",
         ))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn upsert_github_resource(
+    client: &reqwest::Client,
+    token: &str,
+    patch: Option<(String, &serde_json::Value)>,
+    post_url: String,
+    post_body: &serde_json::Value,
+    resource_noun: &'static str,
+    retry_on_unprocessable: bool,
+    refused_msg: &'static str,
+) -> anyhow::Result<String> {
+    #[derive(Deserialize)]
+    struct IdResponse {
+        id: u64,
+    }
+
+    let send = |request: reqwest::RequestBuilder, body: &serde_json::Value| {
+        github_request(request, Some(&format!("Bearer {token}")))
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .json(body)
+            .send()
+    };
+
+    if let Some((patch_url, patch_body)) = patch {
+        let response = send(client.patch(patch_url), patch_body).await?;
+        if response.status().is_success() {
+            return Ok(response.json::<IdResponse>().await?.id.to_string());
+        }
+        let retryable = response.status() == reqwest::StatusCode::NOT_FOUND
+            || (retry_on_unprocessable
+                && response.status() == reqwest::StatusCode::UNPROCESSABLE_ENTITY);
+        if !retryable {
+            anyhow::bail!(
+                "GitHub returned {} updating a {resource_noun}",
+                response.status()
+            );
+        }
+        if retry_on_unprocessable {
+            warn!(
+                status = %response.status(),
+                "GitHub check run could not be updated; creating a new one"
+            );
+        }
+    }
+
+    let response = send(client.post(post_url), post_body).await?;
+    if response.status() == reqwest::StatusCode::FORBIDDEN {
+        return Err(crate::commit_checks::Refused(refused_msg).into());
+    }
+    if !response.status().is_success() {
+        anyhow::bail!(
+            "GitHub returned {} creating a {resource_noun}",
+            response.status()
+        );
+    }
+    Ok(response.json::<IdResponse>().await?.id.to_string())
 }
 
 /// Create a check run, or update `existing_id` in place. Returns the run's id.
@@ -1309,64 +1237,30 @@ pub(crate) async fn upsert_check_run(
     existing_id: Option<&str>,
     run: &serde_json::Value,
 ) -> anyhow::Result<String> {
-    #[derive(Deserialize)]
-    struct CheckRunResponse {
-        id: u64,
-    }
-
-    let send = |request: reqwest::RequestBuilder, body: &serde_json::Value| {
-        request
-            .header("Authorization", format!("Bearer {token}"))
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .header("User-Agent", "oore-ci")
-            .json(body)
-            .send()
-    };
-
-    if let Some(existing_id) = existing_id {
-        let mut update = run.clone();
-        if let Some(fields) = update.as_object_mut() {
+    let update = existing_id.map(|_| {
+        let mut body = run.clone();
+        if let Some(fields) = body.as_object_mut() {
             fields.remove("head_sha");
         }
-        let response = send(
-            client.patch(format!(
-                "{api_base_url}/repos/{full_name}/check-runs/{existing_id}"
-            )),
-            &update,
+        body
+    });
+    let patch = existing_id.zip(update.as_ref()).map(|(id, body)| {
+        (
+            format!("{api_base_url}/repos/{full_name}/check-runs/{id}"),
+            body,
         )
-        .await?;
-        if response.status().is_success() {
-            return Ok(response.json::<CheckRunResponse>().await?.id.to_string());
-        }
-        if !matches!(
-            response.status(),
-            reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::UNPROCESSABLE_ENTITY
-        ) {
-            anyhow::bail!("GitHub returned {} updating a check run", response.status());
-        }
-        warn!(
-            check_run_id = existing_id,
-            status = %response.status(),
-            "GitHub check run could not be updated; creating a new one"
-        );
-    }
-
-    let response = send(
-        client.post(format!("{api_base_url}/repos/{full_name}/check-runs")),
+    });
+    upsert_github_resource(
+        client,
+        token,
+        patch,
+        format!("{api_base_url}/repos/{full_name}/check-runs"),
         run,
+        "check run",
+        true,
+        "GitHub refused the check run; the app installation needs the checks permission",
     )
-    .await?;
-    if response.status() == reqwest::StatusCode::FORBIDDEN {
-        return Err(crate::commit_checks::Refused(
-            "GitHub refused the check run; the app installation needs the checks permission",
-        )
-        .into());
-    }
-    if !response.status().is_success() {
-        anyhow::bail!("GitHub returned {} creating a check run", response.status());
-    }
-    Ok(response.json::<CheckRunResponse>().await?.id.to_string())
+    .await
 }
 
 /// Create or update an issue comment on a pull request. Returns its id.
@@ -1379,45 +1273,24 @@ pub(crate) async fn upsert_pr_comment(
     existing_id: Option<&str>,
     body: &str,
 ) -> anyhow::Result<String> {
-    #[derive(Deserialize)]
-    struct CommentResponse {
-        id: u64,
-    }
-    let send = |request: reqwest::RequestBuilder| {
-        request
-            .header("Authorization", format!("Bearer {token}"))
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .header("User-Agent", "oore-ci")
-            .json(&serde_json::json!({ "body": body }))
-            .send()
-    };
-    if let Some(existing_id) = existing_id {
-        let response = send(client.patch(format!(
-            "{api_base_url}/repos/{full_name}/issues/comments/{existing_id}"
-        )))
-        .await?;
-        if response.status().is_success() {
-            return Ok(response.json::<CommentResponse>().await?.id.to_string());
-        }
-        if response.status() != reqwest::StatusCode::NOT_FOUND {
-            anyhow::bail!("GitHub returned {} updating a comment", response.status());
-        }
-    }
-    let response = send(client.post(format!(
-        "{api_base_url}/repos/{full_name}/issues/{pr_number}/comments"
-    )))
-    .await?;
-    if response.status() == reqwest::StatusCode::FORBIDDEN {
-        return Err(crate::commit_checks::Refused(
-            "GitHub refused the pull request comment; the app installation needs write access to pull requests",
+    let payload = serde_json::json!({ "body": body });
+    let patch = existing_id.map(|id| {
+        (
+            format!("{api_base_url}/repos/{full_name}/issues/comments/{id}"),
+            &payload,
         )
-        .into());
-    }
-    if !response.status().is_success() {
-        anyhow::bail!("GitHub returned {} creating a comment", response.status());
-    }
-    Ok(response.json::<CommentResponse>().await?.id.to_string())
+    });
+    upsert_github_resource(
+        client,
+        token,
+        patch,
+        format!("{api_base_url}/repos/{full_name}/issues/{pr_number}/comments"),
+        &payload,
+        "comment",
+        false,
+        "GitHub refused the pull request comment; the app installation needs write access to pull requests",
+    )
+    .await
 }
 
 /// Fetch every GitHub App installation page before using the result for cleanup.
@@ -1427,19 +1300,16 @@ async fn list_github_installations(
     api_base_url: &str,
 ) -> Result<Vec<GitHubInstallation>, String> {
     let mut installations = Vec::new();
-    let mut page = 1;
-
-    loop {
-        let resp = client
-            .get(format!(
+    for page in 1.. {
+        let resp = github_request(
+            client.get(format!(
                 "{api_base_url}/app/installations?per_page={GITHUB_PAGE_SIZE}&page={page}"
-            ))
-            .header("Authorization", format!("Bearer {jwt}"))
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "oore-ci")
-            .send()
-            .await
-            .map_err(|e| format!("GitHub API request failed: {e}"))?;
+            )),
+            Some(&format!("Bearer {jwt}")),
+        )
+        .send()
+        .await
+        .map_err(|e| format!("GitHub API request failed: {e}"))?;
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -1448,19 +1318,49 @@ async fn list_github_installations(
             return Err(format!("GitHub returned {status}"));
         }
 
-        let mut response_installations: Vec<GitHubInstallation> = resp
+        let mut page_items: Vec<GitHubInstallation> = resp
             .json()
             .await
             .map_err(|e| format!("Failed to parse GitHub response: {e}"))?;
-        let page_len = response_installations.len();
-        installations.append(&mut response_installations);
-        if page_len < GITHUB_PAGE_SIZE {
+        let done = page_items.len() < GITHUB_PAGE_SIZE;
+        installations.append(&mut page_items);
+        if done {
             break;
         }
-        page += 1;
     }
-
     Ok(installations)
+}
+
+async fn cleanup_removed_repositories(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    repository_ids: &[String],
+) -> Result<u64, sqlx::Error> {
+    if repository_ids.is_empty() {
+        return Ok(0);
+    }
+    super::cancel_unassigned_builds_for_removed_repositories(tx, repository_ids).await?;
+    let ids_json = serde_json::json!(repository_ids).to_string();
+    sqlx::query(
+        "UPDATE projects SET repository_id = NULL \
+         WHERE repository_id IN (SELECT value FROM json_each(?1))",
+    )
+    .bind(&ids_json)
+    .execute(&mut **tx)
+    .await?;
+
+    let deleted = sqlx::query(
+        "DELETE FROM integration_repositories \
+         WHERE id IN (SELECT value FROM json_each(?1)) \
+           AND NOT EXISTS (\
+             SELECT 1 FROM builds b \
+             WHERE b.status IN ('assigned', 'running') \
+               AND json_extract(b.config_snapshot, '$.repository_id') = integration_repositories.id\
+           )",
+    )
+    .bind(&ids_json)
+    .execute(&mut **tx)
+    .await?;
+    Ok(deleted.rows_affected())
 }
 
 async fn cleanup_stale_installations(
@@ -1485,42 +1385,10 @@ async fn cleanup_stale_installations(
     .fetch_all(&mut *tx)
     .await
     .map_err(|e| format!("Failed to load repositories from stale installations: {e}"))?;
-    super::cancel_unassigned_builds_for_removed_repositories(&mut tx, &repository_ids)
+
+    cleanup_removed_repositories(&mut tx, &repository_ids)
         .await
-        .map_err(|e| format!("Failed to cancel builds from stale installations: {e}"))?;
-
-    sqlx::query(
-        "UPDATE projects SET repository_id = NULL \
-         WHERE repository_id IN (\
-             SELECT r.id FROM integration_repositories r \
-             JOIN integration_installations i ON i.id = r.installation_id \
-             WHERE i.integration_id = ?1 \
-               AND i.external_id NOT IN (SELECT value FROM json_each(?2))\
-         )",
-    )
-    .bind(integration_id)
-    .bind(&synced_json)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| format!("Failed to unlink projects from stale installations: {e}"))?;
-
-    sqlx::query(
-        "DELETE FROM integration_repositories WHERE installation_id IN (\
-             SELECT id FROM integration_installations \
-             WHERE integration_id = ?1 \
-               AND external_id NOT IN (SELECT value FROM json_each(?2))\
-         ) \
-         AND NOT EXISTS (\
-             SELECT 1 FROM builds b \
-             WHERE b.status IN ('assigned', 'running') \
-               AND json_extract(b.config_snapshot, '$.repository_id') = integration_repositories.id\
-         )",
-    )
-    .bind(integration_id)
-    .bind(&synced_json)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| format!("Failed to remove repositories from stale installations: {e}"))?;
+        .map_err(|e| format!("Failed to remove repositories from stale installations: {e}"))?;
 
     let deleted = sqlx::query(
         "DELETE FROM integration_installations \
@@ -1552,7 +1420,7 @@ pub(crate) async fn perform_sync(
     encryption_key: &[u8],
     integration_id: &str,
 ) -> Result<Vec<IntegrationInstallation>, String> {
-    let row = sqlx::query("SELECT * FROM integrations WHERE id = ?1")
+    let row = sqlx::query("SELECT provider, auth_mode, app_id FROM integrations WHERE id = ?1")
         .bind(integration_id)
         .fetch_optional(pool)
         .await
@@ -1562,50 +1430,45 @@ pub(crate) async fn perform_sync(
     let provider: String = row.get("provider");
     let auth_mode: String = row.get("auth_mode");
     let app_id: Option<String> = row.get("app_id");
-
     if provider != "github" || auth_mode != "github_app" {
         return Err("Not a GitHub App integration".to_string());
     }
-
     let app_id = app_id.ok_or("Integration missing app_id")?;
 
-    let encrypted_key: Option<String> = sqlx::query_scalar(
+    let encrypted_key: String = sqlx::query_scalar(
         "SELECT encrypted_value FROM integration_credentials \
          WHERE integration_id = ?1 AND credential_type = 'app_private_key'",
     )
     .bind(integration_id)
     .fetch_optional(pool)
     .await
-    .map_err(|e| format!("Failed to fetch credentials: {e}"))?;
-
-    let encrypted_key = encrypted_key.ok_or("Integration missing private key")?;
+    .map_err(|e| format!("Failed to fetch credentials: {e}"))?
+    .ok_or("Integration missing private key")?;
 
     let private_key = crypto::decrypt(&encrypted_key, encryption_key)
         .map_err(|e| format!("Failed to decrypt credentials: {e}"))?;
-
     let jwt = generate_github_jwt(&app_id, &private_key)
         .map_err(|(_, e)| format!("JWT generation failed: {}", e.0.error))?;
-
-    let client = build_http_client().map_err(|e| format!("failed to build HTTP client: {e}"))?;
+    let client =
+        super::scm_http_client().map_err(|e| format!("failed to build HTTP client: {e}"))?;
     let gh_installations = list_github_installations(client, &jwt, GITHUB_API_BASE_URL).await?;
 
     let now = now_unix();
-    let mut installations = Vec::new();
-    let mut synced_external_ids: Vec<String> = Vec::new();
+    let mut installations = Vec::with_capacity(gh_installations.len());
+    let mut synced_external_ids = Vec::with_capacity(gh_installations.len());
 
     for gh_inst in &gh_installations {
-        let inst_id = Uuid::new_v4().to_string();
         let external_id = gh_inst.id.to_string();
         synced_external_ids.push(external_id.clone());
 
-        sqlx::query(
+        let actual_id: String = sqlx::query_scalar(
             "INSERT INTO integration_installations (id, integration_id, external_id, account_name, account_type, created_at, updated_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6) \
              ON CONFLICT(integration_id, external_id) DO UPDATE SET \
              account_name = excluded.account_name, account_type = excluded.account_type, updated_at = excluded.updated_at \
              RETURNING id",
         )
-        .bind(&inst_id)
+        .bind(Uuid::new_v4().to_string())
         .bind(integration_id)
         .bind(&external_id)
         .bind(&gh_inst.account.login)
@@ -1614,15 +1477,6 @@ pub(crate) async fn perform_sync(
         .fetch_one(pool)
         .await
         .map_err(|e| format!("Failed to store installation: {e}"))?;
-
-        let actual_id: String = sqlx::query_scalar(
-            "SELECT id FROM integration_installations WHERE integration_id = ?1 AND external_id = ?2",
-        )
-        .bind(integration_id)
-        .bind(&external_id)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| format!("Failed to fetch installation: {e}"))?;
 
         installations.push(IntegrationInstallation {
             id: actual_id.clone(),
@@ -1633,12 +1487,20 @@ pub(crate) async fn perform_sync(
             created_at: now,
         });
 
-        sync_installation_repos(
+        let token =
+            installation_access_token(client, &app_id, &private_key, &gh_inst.id.to_string())
+                .await
+                .map_err(|(_, error)| {
+                    format!(
+                        "Failed to sync repositories for installation {}: {}",
+                        gh_inst.id, error.error
+                    )
+                })?;
+        sync_installation_repos_with_token(
             client,
             pool,
-            encryption_key,
-            &app_id,
-            &private_key,
+            GITHUB_API_BASE_URL,
+            &token,
             gh_inst.id,
             &actual_id,
             now,
@@ -1652,23 +1514,15 @@ pub(crate) async fn perform_sync(
         })?;
     }
 
-    // Remove installations (and their repos) that no longer exist on GitHub
     let removed = cleanup_stale_installations(pool, integration_id, &synced_external_ids).await?;
-
     if removed > 0 {
-        info!(
-            integration_id = %integration_id,
-            removed,
-            "removed stale installations"
-        );
+        info!(integration_id = %integration_id, removed, "removed stale installations");
     }
-
     info!(
         integration_id = %integration_id,
         installation_count = installations.len(),
         "GitHub installations synced"
     );
-
     Ok(installations)
 }
 
@@ -1679,51 +1533,16 @@ pub async fn sync_installations(
     axum::extract::Path(integration_id): axum::extract::Path<String>,
     Json(_req): Json<SyncInstallationsRequest>,
 ) -> ApiResult<SyncInstallationsResponse> {
-    check_permission(&state.enforcer, &auth.0.role, "integrations", "write").await?;
-
-    let pool = state.db.clone();
-    require_remote_mode(&pool).await?;
+    let pool = require_github_write(&state, &auth).await?;
 
     let installations = perform_sync(&pool, &state.encryption_key, &integration_id)
         .await
         .map_err(|msg| {
             error!(error = %msg, "sync failed");
-            api_err(StatusCode::BAD_GATEWAY, "sync_failed", msg)
+            bad_gateway("sync_failed", msg)
         })?;
 
     Ok(Json(SyncInstallationsResponse { installations }))
-}
-
-/// Fetch repos for a GitHub App installation and upsert them.
-#[allow(clippy::too_many_arguments)]
-async fn sync_installation_repos(
-    client: &reqwest::Client,
-    pool: &sqlx::SqlitePool,
-    _encryption_key: &[u8],
-    app_id: &str,
-    private_key: &str,
-    installation_id_external: i64,
-    installation_id_internal: &str,
-    now: i64,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
-    let token = installation_access_token(
-        client,
-        app_id,
-        private_key,
-        &installation_id_external.to_string(),
-    )
-    .await?;
-
-    sync_installation_repos_with_token(
-        client,
-        pool,
-        GITHUB_API_BASE_URL,
-        &token,
-        installation_id_external,
-        installation_id_internal,
-        now,
-    )
-    .await
 }
 
 async fn sync_installation_repos_with_token(
@@ -1734,52 +1553,38 @@ async fn sync_installation_repos_with_token(
     installation_id_external: i64,
     installation_id_internal: &str,
     now: i64,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+) -> Result<(), ApiFailure> {
     let mut repositories = Vec::new();
-    let mut page = 1;
-
-    loop {
-        let repos_resp = client
-            .get(format!(
+    for page in 1.. {
+        let repos_resp = github_request(
+            client.get(format!(
                 "{api_base_url}/installation/repositories?per_page={GITHUB_PAGE_SIZE}&page={page}"
-            ))
-            .header("Authorization", format!("token {token}"))
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "oore-ci")
-            .send()
-            .await
-            .map_err(|e| {
-                error!(error = %e, page, "failed to list installation repos");
-                api_err(
-                    StatusCode::BAD_GATEWAY,
-                    "github_api_error",
-                    "Failed to list repositories",
-                )
-            })?;
+            )),
+            Some(&format!("token {token}")),
+        )
+        .send()
+        .await
+        .map_err(|e| {
+            error!(error = %e, page, "failed to list installation repos");
+            bad_gateway("github_api_error", "Failed to list repositories")
+        })?;
 
         if !repos_resp.status().is_success() {
-            let status = repos_resp.status();
-            return Err(api_err(
-                StatusCode::BAD_GATEWAY,
+            return Err(bad_gateway(
                 "github_api_error",
-                format!("GitHub returned {status} for repos"),
+                format!("GitHub returned {} for repos", repos_resp.status()),
             ));
         }
 
         let mut response: GitHubRepositoriesResponse = repos_resp.json().await.map_err(|e| {
             error!(error = %e, page, "failed to parse repos response");
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "github_parse_error",
-                "Failed to parse repos response",
-            )
+            bad_gateway("github_parse_error", "Failed to parse repos response")
         })?;
-        let page_len = response.repositories.len();
+        let done = response.repositories.len() < GITHUB_PAGE_SIZE;
         repositories.append(&mut response.repositories);
-        if page_len < GITHUB_PAGE_SIZE {
+        if done {
             break;
         }
-        page += 1;
     }
 
     let mut tx = pool
@@ -1787,10 +1592,8 @@ async fn sync_installation_repos_with_token(
         .await
         .map_err(map_store_error("Failed to sync repositories"))?;
 
-    let mut synced_repo_ids: Vec<String> = Vec::with_capacity(repositories.len());
-
+    let mut synced_repo_ids = Vec::with_capacity(repositories.len());
     for repo in &repositories {
-        let repo_id = Uuid::new_v4().to_string();
         let external_id = repo.id.to_string();
         synced_repo_ids.push(external_id.clone());
 
@@ -1801,7 +1604,7 @@ async fn sync_installation_repos_with_token(
              full_name = excluded.full_name, default_branch = excluded.default_branch, \
              is_private = excluded.is_private, html_url = excluded.html_url, avatar_url = excluded.avatar_url, updated_at = excluded.updated_at",
         )
-        .bind(&repo_id)
+        .bind(Uuid::new_v4().to_string())
         .bind(installation_id_internal)
         .bind(&external_id)
         .bind(&repo.full_name)
@@ -1812,14 +1615,7 @@ async fn sync_installation_repos_with_token(
         .bind(now)
         .execute(&mut *tx)
         .await
-        .map_err(|e| {
-            error!(error = %e, repo = %repo.full_name, "failed to upsert repo");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to store repository",
-            )
-        })?;
+        .map_err(map_store_error("Failed to store repository"))?;
     }
 
     let synced_json = serde_json::json!(synced_repo_ids).to_string();
@@ -1833,51 +1629,21 @@ async fn sync_installation_repos_with_token(
     .fetch_all(&mut *tx)
     .await
     .map_err(map_store_error("Failed to clean up stale repositories"))?;
-    super::cancel_unassigned_builds_for_removed_repositories(&mut tx, &repository_ids)
+    let removed = cleanup_removed_repositories(&mut tx, &repository_ids)
         .await
         .map_err(map_store_error("Failed to clean up stale repositories"))?;
-    sqlx::query(
-        "UPDATE projects SET repository_id = NULL \
-         WHERE repository_id IN (\
-             SELECT id FROM integration_repositories \
-             WHERE installation_id = ?1 \
-               AND external_id NOT IN (SELECT value FROM json_each(?2))\
-         )",
-    )
-    .bind(installation_id_internal)
-    .bind(&synced_json)
-    .execute(&mut *tx)
-    .await
-    .map_err(map_store_error("Failed to clean up stale repositories"))?;
-
-    let deleted = sqlx::query(
-        "DELETE FROM integration_repositories \
-         WHERE installation_id = ?1 \
-           AND external_id NOT IN (SELECT value FROM json_each(?2)) \
-           AND NOT EXISTS (\
-             SELECT 1 FROM builds b \
-             WHERE b.status IN ('assigned', 'running') \
-               AND json_extract(b.config_snapshot, '$.repository_id') = integration_repositories.id\
-           )",
-    )
-    .bind(installation_id_internal)
-    .bind(&synced_json)
-    .execute(&mut *tx)
-    .await
-    .map_err(map_store_error("Failed to clean up stale repositories"))?;
 
     tx.commit()
         .await
         .map_err(map_store_error("Failed to sync repositories"))?;
 
-    if deleted.rows_affected() > 0 {
+    if removed > 0 {
         info!(
             installation_id = %installation_id_external,
-            removed = deleted.rows_affected(),
+            removed,
             "removed stale repos"
         );
     }
-
     info!(
         installation_id = %installation_id_external,
         repo_count = repositories.len(),

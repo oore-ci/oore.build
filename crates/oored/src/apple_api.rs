@@ -1,12 +1,14 @@
-use axum::Json;
+use crate::util::ApiFailure;
+use crate::util::{bad_gateway, conflict};
+use crate::util::{log_bad_gateway, log_internal_err};
 use axum::http::StatusCode;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
-use oore_contract::{ApiError, IosExportMethod};
+use oore_contract::IosExportMethod;
 use serde::{Deserialize, Serialize};
 use tracing::{error, warn};
 use uuid::Uuid;
 
-use crate::util::{api_err, log_api_err, now_unix};
+use crate::util::now_unix;
 
 const DEFAULT_APP_STORE_CONNECT_API_BASE: &str = "https://api.appstoreconnect.apple.com";
 
@@ -155,7 +157,7 @@ pub(crate) fn endpoint(path: &str) -> String {
 
 pub(crate) fn generate_app_store_connect_jwt(
     creds: &AppleApiCredentials,
-) -> Result<String, (StatusCode, Json<ApiError>)> {
+) -> Result<String, ApiFailure> {
     let now = now_unix();
     let claims = AppleJwtClaims {
         iss: creds.issuer_id.clone(),
@@ -167,14 +169,11 @@ pub(crate) fn generate_app_store_connect_jwt(
     let mut header = Header::new(Algorithm::ES256);
     header.kid = Some(creds.key_id.clone());
 
-    let key = EncodingKey::from_ec_pem(creds.private_key_pem.as_bytes()).map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "key_error",
-        "Invalid App Store Connect API private key",
-    ))?;
+    let key = EncodingKey::from_ec_pem(creds.private_key_pem.as_bytes()).map_err(
+        log_internal_err("key_error", "Invalid App Store Connect API private key"),
+    )?;
 
-    jsonwebtoken::encode(&header, &claims, &key).map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    jsonwebtoken::encode(&header, &claims, &key).map_err(log_internal_err(
         "jwt_error",
         "Failed to generate App Store Connect token",
     ))
@@ -263,13 +262,8 @@ fn should_retry_profile_create_after_conflict(body: &str) -> bool {
     }
 }
 
-fn map_upstream_error(
-    scope: &str,
-    status: reqwest::StatusCode,
-    body: &str,
-) -> (StatusCode, Json<ApiError>) {
-    api_err(
-        StatusCode::BAD_GATEWAY,
+fn map_upstream_error(scope: &str, status: reqwest::StatusCode, body: &str) -> ApiFailure {
+    bad_gateway(
         "apple_api_error",
         format!("{scope} failed ({status}): {}", parse_apple_error(body)),
     )
@@ -277,9 +271,8 @@ fn map_upstream_error(
 
 /// Apple refuses a new distribution certificate once the team has its
 /// maximum, which needs the user to free one in the developer portal.
-fn certificate_limit_error(body: &str) -> (StatusCode, Json<ApiError>) {
-    api_err(
-        StatusCode::CONFLICT,
+fn certificate_limit_error(body: &str) -> ApiFailure {
+    conflict(
         "certificate_limit",
         format!(
             "Apple would not create another distribution certificate ({}). The team may already have the most Apple allows. Revoke one it no longer uses in the Apple Developer portal, or use Hybrid mode with an existing certificate, then sync again.",
@@ -329,7 +322,7 @@ fn to_profile_record(data: AppleProfileData) -> AppleProfileRecord {
 pub async fn list_devices(
     client: &reqwest::Client,
     creds: &AppleApiCredentials,
-) -> Result<Vec<AppleDeviceRecord>, (StatusCode, Json<ApiError>)> {
+) -> Result<Vec<AppleDeviceRecord>, ApiFailure> {
     let jwt = generate_app_store_connect_jwt(creds)?;
     let resp = client
         .get(endpoint("/v1/devices"))
@@ -340,8 +333,7 @@ pub async fn list_devices(
         .bearer_auth(jwt)
         .send()
         .await
-        .map_err(log_api_err(
-            StatusCode::BAD_GATEWAY,
+        .map_err(log_bad_gateway(
             "apple_api_error",
             "Failed to list devices from Apple",
         ))?;
@@ -352,11 +344,9 @@ pub async fn list_devices(
         return Err(map_upstream_error("Apple device list", status, &body));
     }
 
-    let payload: AppleApiListResponse<AppleDeviceData> = resp.json().await.map_err(log_api_err(
-        StatusCode::BAD_GATEWAY,
-        "apple_api_error",
-        "Invalid response from Apple device list",
-    ))?;
+    let payload: AppleApiListResponse<AppleDeviceData> = resp.json().await.map_err(
+        log_bad_gateway("apple_api_error", "Invalid response from Apple device list"),
+    )?;
 
     Ok(payload.data.into_iter().map(to_device_record).collect())
 }
@@ -367,7 +357,7 @@ pub async fn register_device(
     udid: &str,
     name: &str,
     platform: &str,
-) -> Result<AppleDeviceRecord, (StatusCode, Json<ApiError>)> {
+) -> Result<AppleDeviceRecord, ApiFailure> {
     let jwt = generate_app_store_connect_jwt(creds)?;
     let normalized_platform = match platform.to_ascii_uppercase().as_str() {
         "IOS" => "IOS",
@@ -395,8 +385,7 @@ pub async fn register_device(
         .json(&body)
         .send()
         .await
-        .map_err(log_api_err(
-            StatusCode::BAD_GATEWAY,
+        .map_err(log_bad_gateway(
             "apple_api_error",
             "Failed to register device with Apple",
         ))?;
@@ -411,11 +400,11 @@ pub async fn register_device(
         ));
     }
 
-    let payload: AppleApiDataResponse<AppleDeviceData> = resp.json().await.map_err(log_api_err(
-        StatusCode::BAD_GATEWAY,
-        "apple_api_error",
-        "Invalid response from Apple device registration",
-    ))?;
+    let payload: AppleApiDataResponse<AppleDeviceData> =
+        resp.json().await.map_err(log_bad_gateway(
+            "apple_api_error",
+            "Invalid response from Apple device registration",
+        ))?;
 
     Ok(to_device_record(payload.data))
 }
@@ -424,7 +413,7 @@ pub async fn list_bundle_ids(
     client: &reqwest::Client,
     creds: &AppleApiCredentials,
     bundle_identifiers: &[String],
-) -> Result<Vec<AppleBundleIdRecord>, (StatusCode, Json<ApiError>)> {
+) -> Result<Vec<AppleBundleIdRecord>, ApiFailure> {
     let jwt = generate_app_store_connect_jwt(creds)?;
     let mut req = client
         .get(endpoint("/v1/bundleIds"))
@@ -439,8 +428,7 @@ pub async fn list_bundle_ids(
         req = req.query(&[("filter[identifier]", bundle_identifiers.join(","))]);
     }
 
-    let resp = req.send().await.map_err(log_api_err(
-        StatusCode::BAD_GATEWAY,
+    let resp = req.send().await.map_err(log_bad_gateway(
         "apple_api_error",
         "Failed to list bundle identifiers from Apple",
     ))?;
@@ -456,8 +444,7 @@ pub async fn list_bundle_ids(
     }
 
     let payload: AppleApiListResponse<AppleBundleIdData> =
-        resp.json().await.map_err(log_api_err(
-            StatusCode::BAD_GATEWAY,
+        resp.json().await.map_err(log_bad_gateway(
             "apple_api_error",
             "Invalid response from Apple bundle identifier lookup",
         ))?;
@@ -468,7 +455,7 @@ pub async fn list_bundle_ids(
 pub async fn list_distribution_certificates(
     client: &reqwest::Client,
     creds: &AppleApiCredentials,
-) -> Result<Vec<AppleCertificateRecord>, (StatusCode, Json<ApiError>)> {
+) -> Result<Vec<AppleCertificateRecord>, ApiFailure> {
     let jwt = generate_app_store_connect_jwt(creds)?;
     let resp = client
         .get(endpoint("/v1/certificates"))
@@ -484,8 +471,7 @@ pub async fn list_distribution_certificates(
         .bearer_auth(jwt)
         .send()
         .await
-        .map_err(log_api_err(
-            StatusCode::BAD_GATEWAY,
+        .map_err(log_bad_gateway(
             "apple_api_error",
             "Failed to list certificates from Apple",
         ))?;
@@ -497,8 +483,7 @@ pub async fn list_distribution_certificates(
     }
 
     let payload: AppleApiListResponse<AppleCertificateData> =
-        resp.json().await.map_err(log_api_err(
-            StatusCode::BAD_GATEWAY,
+        resp.json().await.map_err(log_bad_gateway(
             "apple_api_error",
             "Invalid response from Apple certificate list",
         ))?;
@@ -514,13 +499,13 @@ pub async fn create_distribution_certificate(
     client: &reqwest::Client,
     creds: &AppleApiCredentials,
     csr_content: &str,
-) -> Result<AppleCertificateRecord, (StatusCode, Json<ApiError>)> {
+) -> Result<AppleCertificateRecord, ApiFailure> {
     async fn create_certificate_with_type(
         client: &reqwest::Client,
         jwt: &str,
         csr_content: &str,
         certificate_type: &str,
-    ) -> Result<AppleCertificateRecord, (StatusCode, Json<ApiError>)> {
+    ) -> Result<AppleCertificateRecord, ApiFailure> {
         let body = serde_json::json!({
             "data": {
                 "type": "certificates",
@@ -543,8 +528,7 @@ pub async fn create_distribution_certificate(
                     certificate_type = %certificate_type,
                     "failed to call App Store Connect create certificate API"
                 );
-                api_err(
-                    StatusCode::BAD_GATEWAY,
+                bad_gateway(
                     "apple_api_error",
                     "Failed to create iOS distribution certificate",
                 )
@@ -570,8 +554,7 @@ pub async fn create_distribution_certificate(
                     certificate_type = %certificate_type,
                     "failed to parse App Store Connect certificate creation response"
                 );
-                api_err(
-                    StatusCode::BAD_GATEWAY,
+                bad_gateway(
                     "apple_api_error",
                     "Invalid response from Apple certificate creation",
                 )
@@ -581,7 +564,7 @@ pub async fn create_distribution_certificate(
     }
 
     let jwt = generate_app_store_connect_jwt(creds)?;
-    let mut last_err: Option<(StatusCode, Json<ApiError>)> = None;
+    let mut last_err: Option<ApiFailure> = None;
 
     for certificate_type in ["DISTRIBUTION", "IOS_DISTRIBUTION"] {
         match create_certificate_with_type(client, &jwt, csr_content, certificate_type).await {
@@ -592,13 +575,8 @@ pub async fn create_distribution_certificate(
         }
     }
 
-    Err(last_err.unwrap_or_else(|| {
-        api_err(
-            StatusCode::BAD_GATEWAY,
-            "apple_api_error",
-            "Apple certificate creation failed",
-        )
-    }))
+    Err(last_err
+        .unwrap_or_else(|| bad_gateway("apple_api_error", "Apple certificate creation failed")))
 }
 
 /// App Store Connect `profileType` for the profiles a pipeline exports with.
@@ -617,7 +595,7 @@ pub async fn create_profile(
     bundle_id_id: &str,
     certificate_ids: &[String],
     device_ids: &[String],
-) -> Result<AppleProfileRecord, (StatusCode, Json<ApiError>)> {
+) -> Result<AppleProfileRecord, ApiFailure> {
     let jwt = generate_app_store_connect_jwt(creds)?;
 
     let device_data: Vec<serde_json::Value> = device_ids
@@ -662,8 +640,7 @@ pub async fn create_profile(
         .json(&body)
         .send()
         .await
-        .map_err(log_api_err(
-            StatusCode::BAD_GATEWAY,
+        .map_err(log_bad_gateway(
             "apple_api_error",
             "Failed to create iOS provisioning profile",
         ))?;
@@ -692,8 +669,7 @@ pub async fn create_profile(
             .json(&body)
             .send()
             .await
-            .map_err(log_api_err(
-                StatusCode::BAD_GATEWAY,
+            .map_err(log_bad_gateway(
                 "apple_api_error",
                 "Failed to create iOS provisioning profile on retry",
             ))?;
@@ -707,8 +683,7 @@ pub async fn create_profile(
             ));
         }
         let payload: AppleApiDataResponse<AppleProfileData> =
-            retry_resp.json().await.map_err(log_api_err(
-                StatusCode::BAD_GATEWAY,
+            retry_resp.json().await.map_err(log_bad_gateway(
                 "apple_api_error",
                 "Invalid response from Apple profile creation retry",
             ))?;
@@ -725,8 +700,7 @@ pub async fn create_profile(
     }
 
     let payload: AppleApiDataResponse<AppleProfileData> =
-        resp.json().await.map_err(log_api_err(
-            StatusCode::BAD_GATEWAY,
+        resp.json().await.map_err(log_bad_gateway(
             "apple_api_error",
             "Invalid response from Apple profile creation",
         ))?;

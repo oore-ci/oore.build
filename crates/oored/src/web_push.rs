@@ -5,6 +5,9 @@
 //! Messages are encrypted per RFC 8291 (`aes128gcm`) and signed with the
 //! instance's VAPID key (RFC 8292), which is created on first use.
 
+use crate::util::ApiFailure;
+use crate::util::log_internal_err;
+use crate::util::{bad_gateway, bad_request};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,9 +16,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use oore_contract::{
-    ApiError, WebPushConfig, WebPushSubscriptionRequest, WebPushUnsubscribeRequest,
-};
+use oore_contract::{WebPushConfig, WebPushSubscriptionRequest, WebPushUnsubscribeRequest};
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use ring::{aead, agreement, hkdf};
@@ -27,10 +28,9 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::crypto;
 use crate::extractors::AuthUser;
-use crate::util::{api_err, log_api_err, map_store_error, now_unix};
+use crate::util::{map_store_error, now_unix};
 
-type ApiResult<T> = Result<Json<T>, (StatusCode, Json<ApiError>)>;
-type ApiErr = (StatusCode, Json<ApiError>);
+use crate::util::ApiResult;
 
 const RECORD_SIZE: u32 = 4096;
 const PUSH_TTL_SECS: u32 = 24 * 60 * 60;
@@ -421,8 +421,7 @@ pub async fn get_config(
 ) -> ApiResult<WebPushConfig> {
     let key = vapid_key(&state.db, &state.encryption_key)
         .await
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        .map_err(log_internal_err(
             "web_push_unavailable",
             "Push notifications are not available",
         ))?;
@@ -453,7 +452,7 @@ pub async fn subscribe(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Json(req): Json<WebPushSubscriptionRequest>,
-) -> Result<StatusCode, ApiErr> {
+) -> Result<StatusCode, ApiFailure> {
     if !valid_endpoint(&req.endpoint)
         || URL_SAFE_NO_PAD
             .decode(req.p256dh.trim_end_matches('='))
@@ -462,8 +461,7 @@ pub async fn subscribe(
             .decode(req.auth.trim_end_matches('='))
             .map_or(true, |secret| secret.len() != 16)
     {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "The push subscription is not valid",
         ));
@@ -491,7 +489,7 @@ pub async fn unsubscribe(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Json(req): Json<WebPushUnsubscribeRequest>,
-) -> Result<StatusCode, ApiErr> {
+) -> Result<StatusCode, ApiFailure> {
     sqlx::query("DELETE FROM web_push_subscriptions WHERE endpoint = ?1 AND user_id = ?2")
         .bind(&req.endpoint)
         .bind(&auth.0.user_id)
@@ -505,7 +503,7 @@ pub async fn unsubscribe(
 pub async fn send_test(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
-) -> Result<StatusCode, ApiErr> {
+) -> Result<StatusCode, ApiFailure> {
     send_to_users(
         &state.db,
         &state.encryption_key,
@@ -519,11 +517,7 @@ pub async fn send_test(
     .await
     .map_err(|e| {
         warn!(error = %e, "failed to send a test push");
-        api_err(
-            StatusCode::BAD_GATEWAY,
-            "web_push_failed",
-            "The test notification could not be sent",
-        )
+        bad_gateway("web_push_failed", "The test notification could not be sent")
     })?;
     Ok(StatusCode::ACCEPTED)
 }

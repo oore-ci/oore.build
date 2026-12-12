@@ -9,45 +9,31 @@ import {
   rerunBuild,
   retryBuildStep,
 } from '@oore/client/operations'
-import { useMutation } from '@tanstack/solid-query'
 import { client } from './client'
-import { refresh } from './refresh'
+import { mutateAction } from './refresh'
 import { session } from './session'
-
-function changed(): void {
-  refresh('Builds', 'Inbox')
-}
 
 export function useBuildActions(buildId: () => string) {
   const path = () => ({ build_id: buildId() })
-  const cancel = useMutation(() => ({
-    mutationFn: () => cancelBuild({ client: client(), path: path() }),
-    onSuccess: changed,
-  }))
-  const runAgain = useMutation(() => ({
-    mutationFn: () => rerunBuild({ client: client(), path: path() }),
-    onSuccess: changed,
-  }))
-  const retryStep = useMutation(() => ({
-    mutationFn: (step: string) =>
-      retryBuildStep({ client: client(), path: path(), body: { step } }),
-    onSuccess: changed,
-  }))
-  const approve = useMutation(() => ({
-    mutationFn: () =>
+  const act = <Sent, Made>(send: (sent: Sent) => Promise<Made>) =>
+    mutateAction(send, 'Builds', 'Inbox')
+  return {
+    approve: act(() =>
       approveBuild({ client: client(), path: path(), body: {} }),
-    onSuccess: changed,
-  }))
-  const reject = useMutation(() => ({
-    mutationFn: (reason: string) =>
+    ),
+    cancel: act(() => cancelBuild({ client: client(), path: path() })),
+    reject: act((reason: string) =>
       rejectBuild({
         client: client(),
         path: path(),
         body: { reason: reason.trim() || undefined },
       }),
-    onSuccess: changed,
-  }))
-  return { approve, cancel, reject, retryStep, runAgain }
+    ),
+    retryStep: act((step: string) =>
+      retryBuildStep({ client: client(), path: path(), body: { step } }),
+    ),
+    runAgain: act(() => rerunBuild({ client: client(), path: path() })),
+  }
 }
 
 /** A short-lived address the browser can download the file from. */

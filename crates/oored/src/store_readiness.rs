@@ -7,13 +7,15 @@
 //! remembered per app here until a later submission goes through, so the
 //! next build's check shows them before the upload.
 
+use crate::util::ApiResult;
+use crate::util::forbidden;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use oore_contract::{
-    ApiError, AppStoreDestination, PublishPreflight, ReadinessLevel, ReleaseStore,
+    AppStoreDestination, PublishPreflight, ReadinessLevel, ReleaseStore,
     RunnerAppStorePreflightRequest, RunnerAppStorePreflightResponse, StoreReadinessItem,
     StoreReadinessResponse,
 };
@@ -28,9 +30,7 @@ use crate::pipeline_publish;
 use crate::project_rbac::{ProjectPermission, require_pipeline_project_permission};
 use crate::releases::console_url;
 use crate::runners::{RunnerAuth, require_active_job_signing_grant};
-use crate::util::{api_err, map_store_error, now_unix};
-
-type ApiFailure = (StatusCode, Json<ApiError>);
+use crate::util::{map_store_error, now_unix};
 
 /// A stable code and a short title for a store's refusal message.
 pub(crate) fn classify_refusal(message: &str) -> (&'static str, &'static str) {
@@ -415,7 +415,7 @@ pub async fn get_pipeline_publish_readiness(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path(pipeline_id): Path<String>,
-) -> Result<Json<StoreReadinessResponse>, ApiFailure> {
+) -> ApiResult<StoreReadinessResponse> {
     require_pipeline_project_permission(
         &state.db,
         &auth.0.user_id,
@@ -521,10 +521,9 @@ pub async fn check_job_app_store_preflight(
     runner_auth: RunnerAuth,
     headers: HeaderMap,
     Json(request): Json<RunnerAppStorePreflightRequest>,
-) -> Result<Json<RunnerAppStorePreflightResponse>, ApiFailure> {
+) -> ApiResult<RunnerAppStorePreflightResponse> {
     if runner_auth.runner_id != runner_id {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "runner_mismatch",
             "Runner token does not match the requested runner ID",
         ));
