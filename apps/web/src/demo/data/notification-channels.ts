@@ -6,132 +6,151 @@ import {
   USER_IDS,
   ago,
 } from '../seed'
-import type { NotificationDelivery } from '@oore/client/models'
-import type { NotificationChannel } from '@oore/client/models'
+import type {
+  NotificationChannel,
+  NotificationDelivery,
+} from '@oore/client/models'
+
+const D = 86400
+const N = NOTIFICATION_CHANNEL_IDS
+
+const channel = (
+  id: string,
+  name: string,
+  channel_type: NotificationChannel['channel_type'],
+  events: Array<string>,
+  createdDays: number,
+  updatedDays: number,
+  extra: Partial<NotificationChannel> = {},
+): NotificationChannel => ({
+  id,
+  name,
+  channel_type,
+  enabled: true,
+  events,
+  has_url: channel_type !== 'email',
+  has_secret: false,
+  has_smtp_config: channel_type === 'email',
+  slack_mentions: [],
+  created_by: DEMO_USER_ID,
+  created_at: ago(D * createdDays),
+  updated_at: ago(D * updatedDays),
+  ...extra,
+})
 
 export const demoNotificationChannels: Array<NotificationChannel> = [
-  {
-    id: NOTIFICATION_CHANNEL_IDS.webhook,
-    name: 'Build Failures Webhook',
-    channel_type: 'webhook',
-    enabled: true,
-    events: ['failed', 'timed_out'],
-    has_url: true,
-    has_secret: true,
-    has_smtp_config: false,
-    url_host: 'hooks.acme-corp.dev',
-    slack_mentions: [],
-    created_by: DEMO_USER_ID,
-    created_at: ago(86400 * 14),
-    updated_at: ago(86400 * 2),
-  },
-  {
-    id: NOTIFICATION_CHANNEL_IDS.mattermost,
-    name: 'Team Mattermost',
-    channel_type: 'mattermost',
-    enabled: true,
-    events: [],
-    has_url: true,
-    has_secret: false,
-    has_smtp_config: false,
-    url_host: 'chat.acme-corp.dev',
-    slack_mentions: [],
-    created_by: USER_IDS.admin,
-    created_at: ago(86400 * 7),
-    updated_at: ago(86400 * 7),
-  },
-  {
-    id: NOTIFICATION_CHANNEL_IDS.email,
-    name: 'Build Email Alerts',
-    channel_type: 'email',
-    enabled: true,
-    events: ['failed', 'timed_out'],
-    has_url: false,
-    has_secret: false,
-    has_smtp_config: true,
-    slack_mentions: [],
-    smtp_summary: {
-      host: 'smtp.acme-corp.dev',
-      port: 587,
-      username: 'ci-alerts@acme-corp.dev',
-      tls_mode: 'start_tls',
-      from_address: 'ci-alerts@acme-corp.dev',
-      recipients: ['mobile-team@acme-corp.dev', 'release-leads@acme-corp.dev'],
+  channel(
+    N.webhook,
+    'Build Failures Webhook',
+    'webhook',
+    ['failed', 'timed_out'],
+    14,
+    2,
+    {
+      has_secret: true,
+      url_host: 'hooks.acme-corp.dev',
     },
-    created_by: DEMO_USER_ID,
-    created_at: ago(86400 * 3),
-    updated_at: ago(86400 * 3),
-  },
-  {
-    id: NOTIFICATION_CHANNEL_IDS.slack,
-    name: 'FlutterShop Slack',
-    channel_type: 'slack',
-    enabled: true,
-    events: ['failed', 'rollout_halted', 'release_approval_needed'],
-    project_id: PROJECT_IDS.flutterShop,
-    has_url: true,
-    has_secret: false,
-    has_smtp_config: false,
-    url_host: 'hooks.slack.com',
-    slack_mentions: [
-      { identity: 'demo+owner@oore.build', member_id: 'U04OWNER01' },
-      { identity: 'octocat', member_id: 'U04OCTOCAT' },
-    ],
-    created_by: DEMO_USER_ID,
-    created_at: ago(86400 * 5),
-    updated_at: ago(86400 * 1),
-  },
+  ),
+  channel(N.mattermost, 'Team Mattermost', 'mattermost', [], 7, 7, {
+    url_host: 'chat.acme-corp.dev',
+    created_by: USER_IDS.admin,
+  }),
+  channel(
+    N.email,
+    'Build Email Alerts',
+    'email',
+    ['failed', 'timed_out'],
+    3,
+    3,
+    {
+      smtp_summary: {
+        host: 'smtp.acme-corp.dev',
+        port: 587,
+        username: 'ci-alerts@acme-corp.dev',
+        tls_mode: 'start_tls',
+        from_address: 'ci-alerts@acme-corp.dev',
+        recipients: [
+          'mobile-team@acme-corp.dev',
+          'release-leads@acme-corp.dev',
+        ],
+      },
+    },
+  ),
+  channel(
+    N.slack,
+    'FlutterShop Slack',
+    'slack',
+    ['failed', 'rollout_halted', 'release_approval_needed'],
+    5,
+    1,
+    {
+      project_id: PROJECT_IDS.flutterShop,
+      url_host: 'hooks.slack.com',
+      slack_mentions: [
+        { identity: 'demo+owner@oore.build', member_id: 'U04OWNER01' },
+        { identity: 'octocat', member_id: 'U04OCTOCAT' },
+      ],
+    },
+  ),
 ]
 
+const delivery = (
+  id: string,
+  channel_id: string,
+  build_id: string,
+  event_type: string,
+  agoSec: number,
+  error?: string,
+): NotificationDelivery => {
+  const item: NotificationDelivery = {
+    id,
+    channel_id,
+    build_id,
+    event_type,
+    status: error ? 'failed' : 'delivered',
+    attempt_count: error ? 3 : 1,
+    created_at: ago(agoSec),
+  }
+  if (error) item.last_error = error
+  else item.delivered_at = ago(agoSec)
+  return item
+}
+
 export const demoNotificationDeliveries: Array<NotificationDelivery> = [
-  {
-    id: 'delivery-demo-001',
-    channel_id: NOTIFICATION_CHANNEL_IDS.webhook,
-    build_id: BUILD_IDS.failed1,
-    event_type: 'failed',
-    status: 'delivered',
-    attempt_count: 1,
-    created_at: ago(3600 * 4),
-    delivered_at: ago(3600 * 4),
-  },
-  {
-    id: 'delivery-demo-002',
-    channel_id: NOTIFICATION_CHANNEL_IDS.webhook,
-    build_id: BUILD_IDS.timedOut1,
-    event_type: 'timed_out',
-    status: 'delivered',
-    attempt_count: 1,
-    created_at: ago(3600 * 8),
-    delivered_at: ago(3600 * 8),
-  },
-  {
-    id: 'delivery-demo-003',
-    channel_id: NOTIFICATION_CHANNEL_IDS.webhook,
-    build_id: BUILD_IDS.failed2,
-    event_type: 'failed',
-    status: 'failed',
-    attempt_count: 3,
-    last_error: 'Connection timed out after 10s',
-    created_at: ago(86400),
-  },
-  {
-    id: 'delivery-demo-004',
-    channel_id: NOTIFICATION_CHANNEL_IDS.mattermost,
-    build_id: BUILD_IDS.succeeded1,
-    event_type: 'succeeded',
-    status: 'delivered',
-    attempt_count: 1,
-    created_at: ago(1800),
-    delivered_at: ago(1800),
-  },
-  {
-    id: 'delivery-demo-005',
-    channel_id: NOTIFICATION_CHANNEL_IDS.mattermost,
-    build_id: BUILD_IDS.failed1,
-    event_type: 'failed',
-    status: 'delivered',
-    attempt_count: 1,
-    created_at: ago(3600 * 4),
-    delivered_at: ago(3600 * 4),
-  },
+  delivery(
+    'delivery-demo-001',
+    N.webhook,
+    BUILD_IDS.failed1,
+    'failed',
+    3600 * 4,
+  ),
+  delivery(
+    'delivery-demo-002',
+    N.webhook,
+    BUILD_IDS.timedOut1,
+    'timed_out',
+    3600 * 8,
+  ),
+  delivery(
+    'delivery-demo-003',
+    N.webhook,
+    BUILD_IDS.failed2,
+    'failed',
+    D,
+    'Connection timed out after 10s',
+  ),
+  delivery(
+    'delivery-demo-004',
+    N.mattermost,
+    BUILD_IDS.succeeded1,
+    'succeeded',
+    1800,
+  ),
+  delivery(
+    'delivery-demo-005',
+    N.mattermost,
+    BUILD_IDS.failed1,
+    'failed',
+    3600 * 4,
+  ),
 ]

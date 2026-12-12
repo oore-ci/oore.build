@@ -29,19 +29,7 @@ pub use pipeline_config::{
 /// Generates `as_str`, `Display`, and optional `FromStr` for Copy string enums.
 macro_rules! impl_string_enum {
     ($ty:ident, err = $label:literal, { $($variant:ident => $str:literal),+ $(,)? }) => {
-        impl $ty {
-            pub fn as_str(self) -> &'static str {
-                match self {
-                    $(Self::$variant => $str,)+
-                }
-            }
-        }
-
-        impl fmt::Display for $ty {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str((*self).as_str())
-            }
-        }
+        impl_string_enum!($ty, display, { $($variant => $str),+ });
 
         impl FromStr for $ty {
             type Err = String;
@@ -55,13 +43,7 @@ macro_rules! impl_string_enum {
         }
     };
     ($ty:ident, display, { $($variant:ident => $str:literal),+ $(,)? }) => {
-        impl $ty {
-            pub fn as_str(self) -> &'static str {
-                match self {
-                    $(Self::$variant => $str,)+
-                }
-            }
-        }
+        impl_string_enum!($ty, as_str, { $($variant => $str),+ });
 
         impl fmt::Display for $ty {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -77,6 +59,32 @@ macro_rules! impl_string_enum {
                 }
             }
         }
+    };
+}
+
+/// Generates `fmt::Debug` that redacts secret fields as `"[REDACTED]"`.
+macro_rules! impl_redacted_debug {
+    ($ty:ident { $($fields:tt)* }) => {
+        impl fmt::Debug for $ty {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                let mut s = f.debug_struct(stringify!($ty));
+                impl_redacted_debug!(@fields self, s, $($fields)*);
+                s.finish()
+            }
+        }
+    };
+    (@fields $self:ident, $s:ident,) => {};
+    (@fields $self:ident, $s:ident, redacted_opt $field:ident $(, $($rest:tt)*)?) => {
+        $s.field(stringify!($field), &$self.$field.as_ref().map(|_| "[REDACTED]"));
+        impl_redacted_debug!(@fields $self, $s, $($($rest)*)?);
+    };
+    (@fields $self:ident, $s:ident, redacted $field:ident $(, $($rest:tt)*)?) => {
+        $s.field(stringify!($field), &"[REDACTED]");
+        impl_redacted_debug!(@fields $self, $s, $($($rest)*)?);
+    };
+    (@fields $self:ident, $s:ident, $field:ident $(, $($rest:tt)*)?) => {
+        $s.field(stringify!($field), &$self.$field);
+        impl_redacted_debug!(@fields $self, $s, $($($rest)*)?);
     };
 }
 
@@ -891,14 +899,12 @@ pub enum UserKind {
     Service,
 }
 
-impl UserKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Person => "person",
-            Self::Service => "service",
-        }
-    }
+impl_string_enum!(UserKind, as_str, {
+    Person => "person",
+    Service => "service",
+});
 
+impl UserKind {
     /// Reads the stored kind. Anything unknown is a person.
     pub fn from_db(value: &str) -> Self {
         if value == "service" {
@@ -2513,14 +2519,12 @@ pub enum AiProvider {
     OpenaiCompatible,
 }
 
-impl AiProvider {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Anthropic => "anthropic",
-            Self::OpenaiCompatible => "openai_compatible",
-        }
-    }
+impl_string_enum!(AiProvider, as_str, {
+    Anthropic => "anthropic",
+    OpenaiCompatible => "openai_compatible",
+});
 
+impl AiProvider {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
             "anthropic" => Some(Self::Anthropic),
@@ -5052,7 +5056,7 @@ pub struct Pipeline {
     /// `.oore.yaml` and missing, a legacy `.oore.yml` is read instead.
     pub config_path: String,
     /// Deprecated: always true. `config_path` always names the file.
-    #[serde(default = "default_config_path_explicit")]
+    #[serde(default = "default_true")]
     #[cfg_attr(feature = "openapi", schema(required = true, deprecated))]
     pub config_path_explicit: bool,
     #[serde(default)]
@@ -5084,10 +5088,6 @@ pub struct Pipeline {
     /// until Oore has read the repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health: Option<PipelineHealth>,
-}
-
-fn default_config_path_explicit() -> bool {
-    true
 }
 
 /// Distinguishes a field sent as `null` (`Some(None)`) from one left out
@@ -5505,14 +5505,7 @@ pub struct CreateSecretRequest {
     pub value: String,
 }
 
-impl fmt::Debug for CreateSecretRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CreateSecretRequest")
-            .field("name", &self.name)
-            .field("value", &"[REDACTED]")
-            .finish()
-    }
-}
+impl_redacted_debug!(CreateSecretRequest { name, redacted value });
 
 /// Replace a secret's value (rotation).
 #[derive(Clone, Serialize, Deserialize)]
@@ -5522,13 +5515,7 @@ pub struct RotateSecretRequest {
     pub value: String,
 }
 
-impl fmt::Debug for RotateSecretRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RotateSecretRequest")
-            .field("value", &"[REDACTED]")
-            .finish()
-    }
-}
+impl_redacted_debug!(RotateSecretRequest { redacted value });
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -5545,15 +5532,7 @@ pub struct RunnerJobSecret {
     pub scope: SecretScope,
 }
 
-impl fmt::Debug for RunnerJobSecret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RunnerJobSecret")
-            .field("name", &self.name)
-            .field("value", &"[REDACTED]")
-            .field("scope", &self.scope)
-            .finish()
-    }
-}
+impl_redacted_debug!(RunnerJobSecret { name, redacted value, scope });
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -6432,14 +6411,12 @@ pub enum IosExportMethod {
     AppStore,
 }
 
-impl IosExportMethod {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::AdHoc => "ad_hoc",
-            Self::AppStore => "app_store",
-        }
-    }
+impl_string_enum!(IosExportMethod, as_str, {
+    AdHoc => "ad_hoc",
+    AppStore => "app_store",
+});
 
+impl IosExportMethod {
     /// Parses a stored value. Unknown values fall back to ad hoc so a newer
     /// database never makes an older daemon produce App Store builds.
     pub fn from_stored(raw: &str) -> Self {
@@ -6461,15 +6438,7 @@ pub struct IosCertificateInput {
     pub p12_password: Option<String>,
 }
 
-impl fmt::Debug for IosCertificateInput {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IosCertificateInput")
-            .field("p12_filename", &self.p12_filename)
-            .field("p12_base64", &"[REDACTED]")
-            .field("p12_password", &"[REDACTED]")
-            .finish()
-    }
-}
+impl_redacted_debug!(IosCertificateInput { p12_filename, redacted p12_base64, redacted p12_password });
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -6481,15 +6450,7 @@ pub struct IosProvisioningProfileInput {
     pub profile_base64: Option<String>,
 }
 
-impl fmt::Debug for IosProvisioningProfileInput {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IosProvisioningProfileInput")
-            .field("bundle_id", &self.bundle_id)
-            .field("profile_filename", &self.profile_filename)
-            .field("profile_base64", &"[REDACTED]")
-            .finish()
-    }
-}
+impl_redacted_debug!(IosProvisioningProfileInput { bundle_id, profile_filename, redacted profile_base64 });
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -6502,15 +6463,7 @@ pub struct IosApiCredentialInput {
     pub private_key_base64: Option<String>,
 }
 
-impl fmt::Debug for IosApiCredentialInput {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IosApiCredentialInput")
-            .field("key_id", &self.key_id)
-            .field("issuer_id", &self.issuer_id)
-            .field("private_key_base64", &"[REDACTED]")
-            .finish()
-    }
-}
+impl_redacted_debug!(IosApiCredentialInput { key_id, issuer_id, redacted private_key_base64 });
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -6742,16 +6695,7 @@ pub struct CreateAppStoreConnectKeyRequest {
     pub private_key_base64: String,
 }
 
-impl fmt::Debug for CreateAppStoreConnectKeyRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CreateAppStoreConnectKeyRequest")
-            .field("name", &self.name)
-            .field("key_id", &self.key_id)
-            .field("issuer_id", &self.issuer_id)
-            .field("private_key_base64", &"[REDACTED]")
-            .finish()
-    }
-}
+impl_redacted_debug!(CreateAppStoreConnectKeyRequest { name, key_id, issuer_id, redacted private_key_base64 });
 
 /// Rename a shared key or replace it. Omitted fields keep their stored value;
 /// a new `key_id` requires a new private key.
@@ -6769,19 +6713,7 @@ pub struct UpdateAppStoreConnectKeyRequest {
     pub private_key_base64: Option<String>,
 }
 
-impl fmt::Debug for UpdateAppStoreConnectKeyRequest {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("UpdateAppStoreConnectKeyRequest")
-            .field("name", &self.name)
-            .field("key_id", &self.key_id)
-            .field("issuer_id", &self.issuer_id)
-            .field(
-                "private_key_base64",
-                &self.private_key_base64.as_ref().map(|_| "[REDACTED]"),
-            )
-            .finish()
-    }
-}
+impl_redacted_debug!(UpdateAppStoreConnectKeyRequest { name, key_id, issuer_id, redacted_opt private_key_base64 });
 
 // ── App store connections ───────────────────────────────────────
 
@@ -6893,14 +6825,12 @@ pub enum AppStoreDestination {
     AppStore,
 }
 
-impl AppStoreDestination {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Testflight => "testflight",
-            Self::AppStore => "app_store",
-        }
-    }
+impl_string_enum!(AppStoreDestination, as_str, {
+    Testflight => "testflight",
+    AppStore => "app_store",
+});
 
+impl AppStoreDestination {
     pub fn from_stored(raw: &str) -> Self {
         match raw {
             "app_store" => Self::AppStore,
@@ -7053,15 +6983,13 @@ pub enum AppStoreReleaseType {
     Scheduled,
 }
 
-impl AppStoreReleaseType {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::AfterApproval => "after_approval",
-            Self::Manual => "manual",
-            Self::Scheduled => "scheduled",
-        }
-    }
+impl_string_enum!(AppStoreReleaseType, as_str, {
+    AfterApproval => "after_approval",
+    Manual => "manual",
+    Scheduled => "scheduled",
+});
 
+impl AppStoreReleaseType {
     /// The `releaseType` App Store Connect stores on a version.
     pub fn asc_value(self) -> &'static str {
         match self {
@@ -7097,15 +7025,7 @@ pub struct RunnerAppStoreUploadCredentials {
     pub private_key_pem: String,
 }
 
-impl fmt::Debug for RunnerAppStoreUploadCredentials {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RunnerAppStoreUploadCredentials")
-            .field("key_id", &self.key_id)
-            .field("issuer_id", &self.issuer_id)
-            .field("private_key_pem", &"[REDACTED]")
-            .finish()
-    }
-}
+impl_redacted_debug!(RunnerAppStoreUploadCredentials { key_id, issuer_id, redacted private_key_pem });
 
 /// What the runner needs to upload the job's IPA to App Store Connect.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -8205,14 +8125,10 @@ pub struct Release {
     pub console_url: Option<String>,
     /// Google Play: whether Oore drives the rollout on `policy`'s schedule.
     /// Off for a release found in the store until a schedule is attached.
-    #[serde(default = "default_true_bool")]
+    #[serde(default = "default_true")]
     pub auto_rollout: bool,
     pub created_at: i64,
     pub updated_at: i64,
-}
-
-fn default_true_bool() -> bool {
-    true
 }
 
 /// Whether Oore uploaded a release or found it in the store.
@@ -8651,6 +8567,14 @@ pub enum TokenAbility {
     Manage,
 }
 
+impl_string_enum!(TokenAbility, as_str, {
+    Read => "read",
+    Build => "build",
+    ReleaseOperate => "release_operate",
+    ReleaseManage => "release_manage",
+    Manage => "manage",
+});
+
 impl TokenAbility {
     pub const ALL: [Self; 5] = [
         Self::Read,
@@ -8659,16 +8583,6 @@ impl TokenAbility {
         Self::ReleaseManage,
         Self::Manage,
     ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Read => "read",
-            Self::Build => "build",
-            Self::ReleaseOperate => "release_operate",
-            Self::ReleaseManage => "release_manage",
-            Self::Manage => "manage",
-        }
-    }
 
     /// The abilities a token of `role` held before abilities existed.
     pub fn implied_by_role(role: &str) -> Vec<Self> {

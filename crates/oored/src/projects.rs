@@ -1,11 +1,13 @@
+use crate::util::ApiFailure;
+use crate::util::{bad_request, conflict, forbidden, internal_err, not_found};
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, CreateProjectRequest, CreateProjectResponse, ListProjectsResponse, OkResponse,
-    Project, ProjectDetailResponse, ProjectRole, ProjectSetupProgress, RuntimeMode, ScmProvider,
+    CreateProjectRequest, CreateProjectResponse, ListProjectsResponse, OkResponse, Project,
+    ProjectDetailResponse, ProjectRole, ProjectSetupProgress, RuntimeMode, ScmProvider,
     UpdateProjectRequest,
 };
 use serde::Deserialize;
@@ -22,7 +24,7 @@ use crate::project_rbac::{
     EffectiveProjectRole, ProjectPermission, effective_member_role, resolve_effective_project_role,
 };
 use crate::rbac::check_permission;
-use crate::util::{api_err, map_store_error, now_unix};
+use crate::util::{map_store_error, now_unix};
 
 use crate::util::ApiResult;
 
@@ -44,7 +46,7 @@ const PROJECT_SELECT_WITH_MEMBER_ROLE: &str = "SELECT p.*, r.full_name AS reposi
 fn row_to_project(
     row: &sqlx::sqlite::SqliteRow,
     current_user_role: ProjectRole,
-) -> Result<Project, (StatusCode, Json<ApiError>)> {
+) -> Result<Project, ApiFailure> {
     let settings_str: String = row.get("settings");
     let settings: serde_json::Value =
         serde_json::from_str(&settings_str).unwrap_or(serde_json::json!({}));
@@ -52,13 +54,7 @@ fn row_to_project(
         .get::<Option<String>, _>("repository_provider")
         .map(|provider| provider.parse::<ScmProvider>())
         .transpose()
-        .map_err(|_| {
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "data_error",
-                "Invalid repository provider in database",
-            )
-        })?;
+        .map_err(|_| internal_err("data_error", "Invalid repository provider in database"))?;
 
     Ok(Project {
         id: row.get("id"),
@@ -84,12 +80,11 @@ fn row_to_project(
 
 fn project_role_for_response(
     effective_role: &EffectiveProjectRole,
-) -> Result<ProjectRole, (StatusCode, Json<ApiError>)> {
+) -> Result<ProjectRole, ApiFailure> {
     match effective_role {
         EffectiveProjectRole::InstanceAdmin => Ok(ProjectRole::Maintainer),
         EffectiveProjectRole::Member(role) => Ok(*role),
-        EffectiveProjectRole::None => Err(api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        EffectiveProjectRole::None => Err(internal_err(
             "authorization_error",
             "Project response is missing an effective role",
         )),
@@ -102,9 +97,7 @@ struct LocalRepoInspection {
     repo_name: String,
 }
 
-async fn inspect_local_repo_for_project(
-    raw_path: &str,
-) -> Result<LocalRepoInspection, (StatusCode, Json<ApiError>)> {
+async fn inspect_local_repo_for_project(raw_path: &str) -> Result<LocalRepoInspection, ApiFailure> {
     let raw_path = raw_path.to_string();
     tokio::task::spawn_blocking(move || {
         let canonical_path = normalize_repo_path(&raw_path, "local_repository_path")?;
@@ -132,7 +125,7 @@ async fn ensure_local_repository_for_project(
     pool: &sqlx::SqlitePool,
     actor_user_id: &str,
     raw_path: &str,
-) -> Result<(String, Option<String>), (StatusCode, Json<ApiError>)> {
+) -> Result<(String, Option<String>), ApiFailure> {
     let inspection = inspect_local_repo_for_project(raw_path).await?;
     let canonical_str = inspection.canonical_str.clone();
 
@@ -209,7 +202,7 @@ async fn ensure_local_repository_for_project(
 async fn require_repository_attachable(
     pool: &sqlx::SqlitePool,
     repository_id: &str,
-) -> Result<String, (StatusCode, Json<ApiError>)> {
+) -> Result<String, ApiFailure> {
     let repository = sqlx::query(
         "SELECT r.full_name, i.provider FROM integration_repositories r \
          JOIN integration_installations inst ON inst.id = r.installation_id \
@@ -219,13 +212,7 @@ async fn require_repository_attachable(
     .fetch_optional(pool)
     .await
     .map_err(map_store_error("Failed to validate repository"))?
-    .ok_or_else(|| {
-        api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_repository",
-            "Repository not found",
-        )
-    })?;
+    .ok_or_else(|| bad_request("invalid_repository", "Repository not found"))?;
 
     let provider: String = repository.get("provider");
     if provider == "local_git"
@@ -234,8 +221,7 @@ async fn require_repository_attachable(
             .map_err(map_store_error("Failed to determine runtime mode"))?
             != RuntimeMode::Local
     {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "mode_restricted",
             "Local repositories are only available in local mode",
         ));
@@ -296,10 +282,7 @@ fn push_project_filters(
     }
 }
 
-fn project_order_clause(
-    sort: Option<&str>,
-    direction: Option<&str>,
-) -> Result<String, (StatusCode, Json<ApiError>)> {
+fn project_order_clause(sort: Option<&str>, direction: Option<&str>) -> Result<String, ApiFailure> {
     let column = match sort.unwrap_or("created_at") {
         // Pinned apps first, then the newest build; bound per user by the caller.
         "activity" => return Ok(String::new()),
@@ -307,8 +290,7 @@ fn project_order_clause(
         "updated_at" => "p.updated_at",
         "name" => "p.name COLLATE NOCASE",
         _ => {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_input",
                 "sort must be activity, created_at, updated_at, or name",
             ));
@@ -318,8 +300,7 @@ fn project_order_clause(
         "asc" => "ASC",
         "desc" => "DESC",
         _ => {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_input",
                 "direction must be asc or desc",
             ));
@@ -336,7 +317,7 @@ pub async fn create_project(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Json(req): Json<CreateProjectRequest>,
-) -> Result<(StatusCode, Json<CreateProjectResponse>), (StatusCode, Json<ApiError>)> {
+) -> Result<(StatusCode, Json<CreateProjectResponse>), ApiFailure> {
     // Linking a repository to a project authorizes its build commands to run on
     // the Direct runner account. Keep that trust decision with instance admins.
     auth.require_admin_or_above()?;
@@ -344,8 +325,7 @@ pub async fn create_project(
 
     let name = req.name.trim();
     if name.is_empty() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "Project name must not be empty",
         ));
@@ -354,8 +334,7 @@ pub async fn create_project(
     let pool = state.db.clone();
 
     if req.repository_id.is_some() && req.local_repository_path.is_some() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "Provide either repository_id or local_repository_path, not both",
         ));
@@ -368,8 +347,7 @@ pub async fn create_project(
             .map_err(map_store_error("Failed to determine runtime mode"))?
             != RuntimeMode::Local
         {
-            return Err(api_err(
-                StatusCode::FORBIDDEN,
+            return Err(forbidden(
                 "mode_restricted",
                 "Local repositories are only available in local mode",
             ));
@@ -391,8 +369,7 @@ pub async fn create_project(
             (Some(repo_id), branch)
         }
         (None, None) => {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_input",
                 "repository_id or local_repository_path is required",
             ));
@@ -580,23 +557,19 @@ pub async fn list_projects(
     let projects = if is_admin {
         rows.iter()
             .map(|row| row_to_project(row, ProjectRole::Maintainer))
-            .collect::<Result<Vec<_>, (StatusCode, Json<ApiError>)>>()?
+            .collect::<Result<Vec<_>, ApiFailure>>()?
     } else {
         rows.iter()
             .map(|row| {
                 let stored_role: String = row.get("project_member_role");
-                let stored_role: ProjectRole = stored_role.parse().map_err(|_| {
-                    api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "data_error",
-                        "Invalid project role in database",
-                    )
-                })?;
+                let stored_role: ProjectRole = stored_role
+                    .parse()
+                    .map_err(|_| internal_err("data_error", "Invalid project role in database"))?;
                 let current_user_role =
                     effective_member_role(stored_role, &auth.0.role, &auth.0.auth_source);
                 row_to_project(row, current_user_role)
             })
-            .collect::<Result<Vec<_>, (StatusCode, Json<ApiError>)>>()?
+            .collect::<Result<Vec<_>, ApiFailure>>()?
     };
 
     let mut projects = projects;
@@ -629,7 +602,7 @@ pub async fn get_project(
     .fetch_optional(&pool)
     .await
     .map_err(map_store_error("Failed to fetch project"))?
-    .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Project not found"))?;
+    .ok_or_else(|| not_found("not_found", "Project not found"))?;
 
     let current_user_role = project_role_for_response(&effective)?;
     let mut project = row_to_project(&project_row, current_user_role)?;
@@ -726,19 +699,14 @@ pub async fn update_project(
         .unwrap_or(false);
 
     if !exists {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Project not found",
-        ));
+        return Err(not_found("not_found", "Project not found"));
     }
 
     // Validate name if provided
     if let Some(ref name) = req.name
         && name.trim().is_empty()
     {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "Project name must not be empty",
         ));
@@ -753,33 +721,25 @@ pub async fn update_project(
 
     let now = now_unix();
 
-    // Build dynamic SET clause for partial update
     let mut set_parts = Vec::new();
     let mut bind_values: Vec<String> = Vec::new();
-
-    if let Some(ref name) = req.name {
-        bind_values.push(name.trim().to_string());
-        set_parts.push(format!("name = ?{}", bind_values.len()));
-    }
-    if let Some(ref description) = req.description {
-        bind_values.push(description.clone());
-        set_parts.push(format!("description = ?{}", bind_values.len()));
-    }
-    if let Some(ref repository_id) = req.repository_id {
-        bind_values.push(repository_id.clone());
-        set_parts.push(format!("repository_id = ?{}", bind_values.len()));
-    }
-    if let Some(ref default_branch) = req.default_branch {
-        bind_values.push(default_branch.clone());
-        set_parts.push(format!("default_branch = ?{}", bind_values.len()));
-    }
-    if let Some(ref settings) = req.settings {
-        bind_values.push(settings.to_string());
-        set_parts.push(format!("settings = ?{}", bind_values.len()));
-    }
-    if let Some(auto_add) = req.auto_add_pipelines {
-        bind_values.push(if auto_add { "1" } else { "0" }.to_string());
-        set_parts.push(format!("auto_add_pipelines = ?{}", bind_values.len()));
+    let updates: [(&str, Option<String>); 6] = [
+        ("name", req.name.as_ref().map(|v| v.trim().to_string())),
+        ("description", req.description.clone()),
+        ("repository_id", req.repository_id.clone()),
+        ("default_branch", req.default_branch.clone()),
+        ("settings", req.settings.as_ref().map(ToString::to_string)),
+        (
+            "auto_add_pipelines",
+            req.auto_add_pipelines
+                .map(|v| if v { "1" } else { "0" }.to_string()),
+        ),
+    ];
+    for (col, val) in updates {
+        if let Some(val) = val {
+            bind_values.push(val);
+            set_parts.push(format!("{col} = ?{}", bind_values.len()));
+        }
     }
 
     if set_parts.is_empty() {
@@ -796,21 +756,19 @@ pub async fn update_project(
         }));
     }
 
-    // Always update updated_at
     bind_values.push(now.to_string());
     set_parts.push(format!("updated_at = ?{}", bind_values.len()));
-
     let query = format!(
         "UPDATE projects SET {} WHERE id = ?{}",
         set_parts.join(", "),
         bind_values.len() + 1
     );
-
-    let mut q = sqlx::query(sqlx::AssertSqlSafe(query));
-    for val in &bind_values {
-        q = q.bind(val);
-    }
-    q = q.bind(&project_id);
+    let q = bind_values
+        .iter()
+        .fold(sqlx::query(sqlx::AssertSqlSafe(query)), |q, val| {
+            q.bind(val)
+        })
+        .bind(&project_id);
 
     let mut tx = pool
         .begin()
@@ -900,11 +858,7 @@ pub async fn update_project(
         .await
         .map_err(map_store_error("Failed to update project"))?;
     if update_result.rows_affected() != 1 {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Project not found",
-        ));
+        return Err(not_found("not_found", "Project not found"));
     }
 
     tx.commit()
@@ -978,11 +932,7 @@ pub async fn delete_project(
         .unwrap_or(false);
 
     if !exists {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Project not found",
-        ));
+        return Err(not_found("not_found", "Project not found"));
     }
 
     // Check for non-terminal builds
@@ -996,8 +946,7 @@ pub async fn delete_project(
     .unwrap_or(0);
 
     if active_builds > 0 {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "active_builds",
             "Cannot delete project with active builds",
         ));
@@ -1016,8 +965,7 @@ pub async fn delete_project(
         let storage = state.storage.read().await.clone();
         if !artifact_rows.is_empty() && matches!(&storage, crate::storage::StorageBackend::Disabled)
         {
-            return Err(api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
+            return Err(internal_err(
                 "storage_error",
                 "Artifact storage must be available to delete this project",
             ));
@@ -1026,11 +974,7 @@ pub async fn delete_project(
             let file_path: String = artifact.get("file_path");
             storage.delete_object(&file_path).await.map_err(|e| {
                 error!(error = %e, file_path = %file_path, "failed to delete project artifact");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "storage_error",
-                    "Failed to delete project artifacts",
-                )
+                internal_err("storage_error", "Failed to delete project artifacts")
             })?;
         }
     }

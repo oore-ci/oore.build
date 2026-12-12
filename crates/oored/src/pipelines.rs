@@ -1,3 +1,6 @@
+use crate::util::ApiFailure;
+use crate::util::SqliteRowExt;
+use crate::util::{bad_request, conflict, not_found};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -5,7 +8,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, ApprovalPolicy, BuildPlatform, ConcurrencyPolicy, CreatePipelineRequest,
+    ApprovalPolicy, BuildPlatform, ConcurrencyPolicy, CreatePipelineRequest,
     CreatePipelineResponse, DEFAULT_BUILD_TIMEOUT_MINUTES, ExportPipelineYamlRequest,
     ExportPipelineYamlResponse, ImportPipelineYamlRequest, ImportPipelineYamlResponse,
     ImportedPlayPublish, ListAllPipelinesResponse, ListPipelinesResponse,
@@ -34,7 +37,7 @@ use crate::project_rbac::{
     resolve_effective_project_role,
 };
 use crate::rbac::check_permission;
-use crate::util::{api_err, map_store_error, now_unix};
+use crate::util::{map_store_error, now_unix};
 
 use crate::util::ApiResult;
 const REDACTED_ENV_VALUE: &str = "[REDACTED]";
@@ -360,7 +363,7 @@ fn validate_manual_only_trigger_config(tc: &TriggerConfig) -> Vec<String> {
 async fn project_trigger_mode(
     pool: &sqlx::SqlitePool,
     project_id: &str,
-) -> Result<ProjectTriggerMode, (StatusCode, Json<ApiError>)> {
+) -> Result<ProjectTriggerMode, ApiFailure> {
     let provider: Option<String> = sqlx::query_scalar(
         "SELECT i.provider \
          FROM projects p \
@@ -398,11 +401,10 @@ fn validate_concurrency(cp: &ConcurrencyPolicy) -> Vec<String> {
 
 // ── Workflow selection ──────────────────────────────────────────
 
-pub(crate) fn normalize_workflow_name(name: &str) -> Result<String, (StatusCode, Json<ApiError>)> {
+pub(crate) fn normalize_workflow_name(name: &str) -> Result<String, ApiFailure> {
     let name = name.trim();
     if !is_valid_workflow_name(name) {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_workflow",
             "workflow must start with a letter or digit and use only letters, digits, '-' and '_' (max 64 chars)",
         ));
@@ -444,7 +446,7 @@ pub(crate) async fn check_build_workflow(
     config_path: &str,
     reference: &str,
     workflow: Option<&str>,
-) -> Result<Option<Box<RepositoryConfig>>, (StatusCode, Json<ApiError>)> {
+) -> Result<Option<Box<RepositoryConfig>>, ApiFailure> {
     use crate::repository_workflows::{PipelineFile, load_pipeline_file};
     let file = match load_pipeline_file(
         &state.db,
@@ -481,8 +483,7 @@ pub(crate) async fn check_build_workflow(
         }
     };
     match message {
-        Some(message) => Err(api_err(
-            StatusCode::BAD_REQUEST,
+        Some(message) => Err(bad_request(
             "invalid_workflow",
             format!("{message} (read at {})", short_reference(reference)),
         )),
@@ -506,7 +507,7 @@ async fn check_workflow_in_repository(
     project_id: &str,
     config_path: &str,
     workflow: &str,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+) -> Result<(), ApiFailure> {
     use crate::repository_workflows::{PipelineFile, load_pipeline_file};
     match load_pipeline_file(
         &state.db,
@@ -519,11 +520,7 @@ async fn check_workflow_in_repository(
     {
         Ok(Some(PipelineFile::Parsed { path, config })) => {
             match workflow_error(&path, &config, workflow) {
-                Some(message) => Err(api_err(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_workflow",
-                    message,
-                )),
+                Some(message) => Err(bad_request("invalid_workflow", message)),
                 None => Ok(()),
             }
         }
@@ -633,7 +630,7 @@ fn row_to_pipeline(row: &sqlx::sqlite::SqliteRow) -> Pipeline {
         timeout_minutes,
         approval,
         size_budget,
-        workflow: row.try_get("workflow").ok().flatten(),
+        workflow: row.opt("workflow"),
         enabled: enabled_int != 0,
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
@@ -664,13 +661,12 @@ pub struct ListPipelinesQuery {
 fn pipeline_order_clause(
     sort: Option<&str>,
     direction: Option<&str>,
-) -> Result<String, (StatusCode, Json<ApiError>)> {
+) -> Result<String, ApiFailure> {
     let column = match sort.unwrap_or("created_at") {
         "created_at" => "p.created_at",
         "name" => "p.name COLLATE NOCASE",
         _ => {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_input",
                 "sort must be created_at or name",
             ));
@@ -680,8 +676,7 @@ fn pipeline_order_clause(
         "asc" => "ASC",
         "desc" => "DESC",
         _ => {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_input",
                 "direction must be asc or desc",
             ));
@@ -699,7 +694,7 @@ pub async fn create_pipeline(
     auth: AuthUser,
     Path(project_id): Path<String>,
     Json(req): Json<CreatePipelineRequest>,
-) -> Result<(StatusCode, Json<CreatePipelineResponse>), (StatusCode, Json<ApiError>)> {
+) -> Result<(StatusCode, Json<CreatePipelineResponse>), ApiFailure> {
     let pool = state.db.clone();
 
     crate::project_rbac::require_project_access(
@@ -712,8 +707,7 @@ pub async fn create_pipeline(
 
     let name = req.name.trim();
     if name.is_empty() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "Pipeline name must not be empty",
         ));
@@ -728,28 +722,19 @@ pub async fn create_pipeline(
             .unwrap_or(false);
 
     if !project_exists {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Project not found",
-        ));
+        return Err(not_found("not_found", "Project not found"));
     }
 
     // Validate trigger_config if provided
     let trigger_config = req.trigger_config.unwrap_or_default();
     let tc_errors = validate_trigger_config(&trigger_config);
     if !tc_errors.is_empty() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_trigger_config",
-            tc_errors.join("; "),
-        ));
+        return Err(bad_request("invalid_trigger_config", tc_errors.join("; ")));
     }
     if project_trigger_mode(&pool, &project_id).await? == ProjectTriggerMode::ManualOnly {
         let local_tc_errors = validate_manual_only_trigger_config(&trigger_config);
         if !local_tc_errors.is_empty() {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_trigger_config",
                 local_tc_errors.join("; "),
             ));
@@ -760,11 +745,7 @@ pub async fn create_pipeline(
     let concurrency = req.concurrency.unwrap_or_default();
     let cp_errors = validate_concurrency(&concurrency);
     if !cp_errors.is_empty() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_concurrency",
-            cp_errors.join("; "),
-        ));
+        return Err(bad_request("invalid_concurrency", cp_errors.join("; ")));
     }
 
     // `config_path_explicit` is deprecated and ignored: the path is the file.
@@ -775,8 +756,7 @@ pub async fn create_pipeline(
         .to_string();
     let config_path_errors = validate_config_path(&config_path);
     if !config_path_errors.is_empty() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_config_path",
             config_path_errors.join("; "),
         ));
@@ -785,8 +765,7 @@ pub async fn create_pipeline(
     let mut execution_config = req.execution_config.unwrap_or_default();
     let exec_errors = validate_execution_config(&execution_config);
     if !exec_errors.is_empty() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_execution_config",
             exec_errors.join("; "),
         ));
@@ -804,11 +783,7 @@ pub async fn create_pipeline(
     ]
     .concat();
     if !gate_errors.is_empty() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            gate_errors.join("; "),
-        ));
+        return Err(bad_request("invalid_input", gate_errors.join("; ")));
     }
 
     let workflow = match req.workflow.as_deref() {
@@ -924,11 +899,7 @@ pub async fn list_pipelines(
             .unwrap_or(false);
 
     if !project_exists {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Project not found",
-        ));
+        return Err(not_found("not_found", "Project not found"));
     }
 
     let limit = params.limit.unwrap_or(50).min(200);
@@ -1011,8 +982,7 @@ pub async fn list_all_pipelines(
     let pool = &state.db;
     let limit = params.limit.unwrap_or(50);
     if limit <= 0 {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "limit must be greater than zero",
         ));
@@ -1020,11 +990,7 @@ pub async fn list_all_pipelines(
     let limit = limit.min(200) as usize;
     let offset = params.offset.unwrap_or(0);
     if offset < 0 {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "offset must not be negative",
-        ));
+        return Err(bad_request("invalid_input", "offset must not be negative"));
     }
 
     let mut conditions: Vec<String> = Vec::new();
@@ -1065,8 +1031,7 @@ pub async fn list_all_pipelines(
         .filter(|v| !v.is_empty())
     {
         if search.chars().count() > 200 {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_input",
                 "search must be at most 200 characters",
             ));
@@ -1164,7 +1129,7 @@ pub async fn get_pipeline(
         .fetch_optional(pool)
         .await
         .map_err(map_store_error("Failed to fetch pipeline"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Pipeline not found"))?;
+        .ok_or_else(|| not_found("not_found", "Pipeline not found"))?;
 
     let project_id: String = pipeline_row.get("project_id");
     let effective = crate::project_rbac::require_project_access(
@@ -1258,7 +1223,7 @@ pub async fn list_pipeline_workflows(
         .fetch_optional(pool)
         .await
         .map_err(map_store_error("Failed to fetch pipeline"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Pipeline not found"))?;
+        .ok_or_else(|| not_found("not_found", "Pipeline not found"))?;
     let project_id: String = row.get("project_id");
     crate::project_rbac::require_project_access(
         pool,
@@ -1268,7 +1233,7 @@ pub async fn list_pipeline_workflows(
     )
     .await?;
     let config_path: String = row.get("config_path");
-    let default_workflow: Option<String> = row.try_get("workflow").ok().flatten();
+    let default_workflow: Option<String> = row.opt("workflow");
 
     let reference = match query.reference.map(|value| value.trim().to_string()) {
         Some(value) if !value.is_empty() => Some(value),
@@ -1340,7 +1305,7 @@ pub async fn update_pipeline(
         .fetch_optional(pool)
         .await
         .map_err(map_store_error("Failed to fetch pipeline"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Pipeline not found"))?;
+        .ok_or_else(|| not_found("not_found", "Pipeline not found"))?;
 
     if req.name.is_none()
         && req.config_path.is_none()
@@ -1363,8 +1328,7 @@ pub async fn update_pipeline(
     if let Some(name) = req.name {
         let trimmed = name.trim();
         if trimmed.is_empty() {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_input",
                 "Pipeline name must not be empty",
             ));
@@ -1379,27 +1343,18 @@ pub async fn update_pipeline(
 
     let path_errors = validate_config_path(&pipeline.config_path);
     if !path_errors.is_empty() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_config_path",
-            path_errors.join("; "),
-        ));
+        return Err(bad_request("invalid_config_path", path_errors.join("; ")));
     }
 
     if let Some(trigger_config) = req.trigger_config {
         let errors = validate_trigger_config(&trigger_config);
         if !errors.is_empty() {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
-                "invalid_trigger_config",
-                errors.join("; "),
-            ));
+            return Err(bad_request("invalid_trigger_config", errors.join("; ")));
         }
         if trigger_mode == ProjectTriggerMode::ManualOnly {
             let local_tc_errors = validate_manual_only_trigger_config(&trigger_config);
             if !local_tc_errors.is_empty() {
-                return Err(api_err(
-                    StatusCode::BAD_REQUEST,
+                return Err(bad_request(
                     "invalid_trigger_config",
                     local_tc_errors.join("; "),
                 ));
@@ -1411,11 +1366,7 @@ pub async fn update_pipeline(
     if let Some(concurrency) = req.concurrency {
         let errors = validate_concurrency(&concurrency);
         if !errors.is_empty() {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
-                "invalid_concurrency",
-                errors.join("; "),
-            ));
+            return Err(bad_request("invalid_concurrency", errors.join("; ")));
         }
         pipeline.concurrency = concurrency;
     }
@@ -1423,11 +1374,7 @@ pub async fn update_pipeline(
     if let Some(mut execution_config) = req.execution_config {
         let errors = validate_execution_config(&execution_config);
         if !errors.is_empty() {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
-                "invalid_execution_config",
-                errors.join("; "),
-            ));
+            return Err(bad_request("invalid_execution_config", errors.join("; ")));
         }
         execution_config.runs_on =
             normalize_runner_labels(&execution_config.runs_on).expect("runs_on validated above");
@@ -1437,11 +1384,7 @@ pub async fn update_pipeline(
     if let Some(timeout_minutes) = req.timeout_minutes {
         let errors = validate_timeout_minutes(timeout_minutes);
         if !errors.is_empty() {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
-                "invalid_input",
-                errors.join("; "),
-            ));
+            return Err(bad_request("invalid_input", errors.join("; ")));
         }
         pipeline.timeout_minutes = timeout_minutes;
     }
@@ -1451,11 +1394,7 @@ pub async fn update_pipeline(
     {
         let errors = validate_approval_policy(&approval);
         if !errors.is_empty() {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
-                "invalid_input",
-                errors.join("; "),
-            ));
+            return Err(bad_request("invalid_input", errors.join("; ")));
         }
         // Developers manage pipelines, but only maintainers decide who must
         // approve their builds.
@@ -1610,7 +1549,7 @@ struct DeletedPipelineFiles {
 async fn delete_pipeline_rows(
     pool: &sqlx::SqlitePool,
     pipeline_id: &str,
-) -> Result<DeletedPipelineFiles, (StatusCode, Json<ApiError>)> {
+) -> Result<DeletedPipelineFiles, ApiFailure> {
     // Use a transaction so the active-build check, terminal-build cleanup,
     // and pipeline delete are atomic (prevents race with concurrent build creation).
     // IMMEDIATE takes the write lock up front, so a concurrent write cannot
@@ -1628,11 +1567,7 @@ async fn delete_pipeline_rows(
         .unwrap_or(false);
 
     if !exists {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Pipeline not found",
-        ));
+        return Err(not_found("not_found", "Pipeline not found"));
     }
 
     // Check for non-terminal builds
@@ -1646,8 +1581,7 @@ async fn delete_pipeline_rows(
     .unwrap_or(0);
 
     if active_builds > 0 {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "active_builds",
             "Cannot delete pipeline with active builds",
         ));
@@ -1664,8 +1598,7 @@ async fn delete_pipeline_rows(
     .await
     .map_err(map_store_error("Failed to delete pipeline"))?;
     if releases_in_progress > 0 {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "releases_in_progress",
             "Cannot delete a pipeline while one of its releases is in progress. \
              Halt or complete the release, or wait for the store to finish, first.",
@@ -1725,17 +1658,13 @@ async fn delete_pipeline_rows(
 fn updated_size_budget(
     current: SizeBudget,
     requested: Option<SizeBudget>,
-) -> Result<SizeBudget, (StatusCode, Json<ApiError>)> {
+) -> Result<SizeBudget, ApiFailure> {
     let Some(requested) = requested else {
         return Ok(current);
     };
     let errors = requested.validate();
     if !errors.is_empty() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            errors.join("; "),
-        ));
+        return Err(bad_request("invalid_input", errors.join("; ")));
     }
     Ok(requested)
 }
@@ -1898,8 +1827,7 @@ pub async fn import_pipeline_yaml(
 ) -> ApiResult<ImportPipelineYamlResponse> {
     check_permission(&state.enforcer, &auth.0.role, "pipelines", "read").await?;
     if req.yaml.len() > MAX_PLAN_REPOSITORY_YAML_BYTES {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "repository_yaml_too_large",
             format!(
                 "yaml must be at most {} KiB",
@@ -1977,9 +1905,7 @@ fn import_yaml_request(req: &ImportPipelineYamlRequest) -> ImportPipelineYamlRes
     }
 }
 
-fn plan_request(
-    req: PlanPipelineRequest,
-) -> Result<PlanPipelineResponse, (StatusCode, Json<ApiError>)> {
+fn plan_request(req: PlanPipelineRequest) -> Result<PlanPipelineResponse, ApiFailure> {
     let mut selected: Vec<BuildPlatform> = Vec::new();
     for platform in req.platforms.unwrap_or_default() {
         if !selected.contains(&platform) {
@@ -1991,8 +1917,7 @@ fn plan_request(
     match (req.repository_yaml, req.execution_config) {
         (Some(yaml), None) => {
             if yaml.len() > MAX_PLAN_REPOSITORY_YAML_BYTES {
-                return Err(api_err(
-                    StatusCode::BAD_REQUEST,
+                return Err(bad_request(
                     "repository_yaml_too_large",
                     format!(
                         "repository_yaml must be at most {} KiB",
@@ -2013,8 +1938,7 @@ fn plan_request(
             selected,
             play,
         )),
-        _ => Err(api_err(
-            StatusCode::BAD_REQUEST,
+        _ => Err(bad_request(
             "invalid_plan_request",
             "Send exactly one of repository_yaml or execution_config",
         )),

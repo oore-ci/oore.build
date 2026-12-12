@@ -60,6 +60,64 @@ pub fn api_err(status: StatusCode, code: &str, message: impl Into<String>) -> Ap
     (status, Json(ApiError::new(code, message)))
 }
 
+pub fn bad_request(code: &str, message: impl Into<String>) -> ApiFailure {
+    api_err(StatusCode::BAD_REQUEST, code, message)
+}
+
+pub fn unauthorized(code: &str, message: impl Into<String>) -> ApiFailure {
+    api_err(StatusCode::UNAUTHORIZED, code, message)
+}
+
+pub fn forbidden(code: &str, message: impl Into<String>) -> ApiFailure {
+    api_err(StatusCode::FORBIDDEN, code, message)
+}
+
+pub fn not_found(code: &str, message: impl Into<String>) -> ApiFailure {
+    api_err(StatusCode::NOT_FOUND, code, message)
+}
+
+pub fn conflict(code: &str, message: impl Into<String>) -> ApiFailure {
+    api_err(StatusCode::CONFLICT, code, message)
+}
+
+pub fn bad_gateway(code: &str, message: impl Into<String>) -> ApiFailure {
+    api_err(StatusCode::BAD_GATEWAY, code, message)
+}
+
+pub fn internal_err(code: &str, message: impl Into<String>) -> ApiFailure {
+    api_err(StatusCode::INTERNAL_SERVER_ERROR, code, message)
+}
+
+/// Convenience extension methods for reading optional/boolean/parsed columns from `SqliteRow`.
+pub trait SqliteRowExt {
+    fn opt<'r, T>(&'r self, col: &str) -> Option<T>
+    where
+        Option<T>: sqlx::Decode<'r, sqlx::Sqlite> + sqlx::Type<sqlx::Sqlite>;
+
+    fn opt_parsed<T: std::str::FromStr>(&self, col: &str) -> Option<T>;
+
+    fn flag(&self, col: &str) -> bool;
+}
+
+impl SqliteRowExt for sqlx::sqlite::SqliteRow {
+    fn opt<'r, T>(&'r self, col: &str) -> Option<T>
+    where
+        Option<T>: sqlx::Decode<'r, sqlx::Sqlite> + sqlx::Type<sqlx::Sqlite>,
+    {
+        use sqlx::Row;
+        self.try_get::<Option<T>, _>(col).ok().flatten()
+    }
+
+    fn opt_parsed<T: std::str::FromStr>(&self, col: &str) -> Option<T> {
+        self.opt::<String>(col).and_then(|raw| raw.parse().ok())
+    }
+
+    fn flag(&self, col: &str) -> bool {
+        use sqlx::Row;
+        self.get::<i64, _>(col) != 0
+    }
+}
+
 /// Decodes a standard base64 payload, returning a 400 API failure on invalid input.
 pub fn decode_b64(encoded: &str, code: &str, message: &str) -> Result<Vec<u8>, ApiFailure> {
     use base64::Engine;
@@ -84,6 +142,27 @@ pub fn log_api_err<E: std::fmt::Display>(
         tracing::error!(error = %error, "{message}");
         api_err(status, code, message)
     }
+}
+
+pub fn log_bad_request<E: std::fmt::Display>(
+    code: &'static str,
+    message: &'static str,
+) -> impl FnOnce(E) -> ApiFailure {
+    log_api_err(StatusCode::BAD_REQUEST, code, message)
+}
+
+pub fn log_bad_gateway<E: std::fmt::Display>(
+    code: &'static str,
+    message: &'static str,
+) -> impl FnOnce(E) -> ApiFailure {
+    log_api_err(StatusCode::BAD_GATEWAY, code, message)
+}
+
+pub fn log_internal_err<E: std::fmt::Display>(
+    code: &'static str,
+    message: &'static str,
+) -> impl FnOnce(E) -> ApiFailure {
+    log_api_err(StatusCode::INTERNAL_SERVER_ERROR, code, message)
 }
 
 /// Closure form of [`store_error`] for `.map_err(map_store_error("..."))`.

@@ -31,6 +31,10 @@ mod client_metadata;
 #[cfg(test)]
 pub(crate) use client_metadata::allow_origin_for_tests;
 
+use crate::util::ApiFailure;
+use crate::util::ApiResult;
+use crate::util::conflict;
+use crate::util::log_internal_err;
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -44,8 +48,8 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use base64::Engine;
 use oore_contract::{
-    ApiError, ApproveMcpOAuthRequest, McpOAuthDecision, McpOAuthRequestStatus,
-    McpOAuthRequestSummary, SetupState,
+    ApproveMcpOAuthRequest, McpOAuthDecision, McpOAuthRequestStatus, McpOAuthRequestSummary,
+    SetupState,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -62,13 +66,10 @@ use crate::api_tokens::{
 use crate::device_login::{admit, prune};
 use crate::extractors::AuthUser;
 use crate::session::Ability;
-use crate::store::write_audit_log;
 use crate::token::{generate_token, hash_token};
-use crate::util::{api_err, log_api_err, now_unix};
+use crate::util::{api_err, now_unix};
 
 use client_metadata::{ClientCache, is_loopback_url};
-
-type ApiFailure = (StatusCode, Json<ApiError>);
 
 pub const PROTECTED_RESOURCE_PATH: &str = "/.well-known/oauth-protected-resource";
 const AUTHORIZE_PATH: &str = "/oauth/authorize";
@@ -849,7 +850,7 @@ async fn token(
         "client_id": client_id,
         "via": "MCP sign-in",
     });
-    if let Err(e) = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&approver),
         "api_token_created",
@@ -857,10 +858,7 @@ async fn token(
         Some(&created.id),
         Some(&details.to_string()),
     )
-    .await
-    {
-        error!(error = %e, "failed to write audit log for MCP API token");
-    }
+    .await;
     info!(user_id = %approver, token_id = %created.id, client_id = %client_id, "MCP sign-in token issued");
 
     let mut body = json!({
@@ -901,7 +899,7 @@ async fn code_reused(state: &AppState, id: &str, client_name: &str, source: IpAd
                     "token_id": token_id,
                     "ip": source.to_string(),
                 });
-                if let Err(e) = write_audit_log(
+                crate::store::audit_event(
                     &state.db,
                     None,
                     "mcp_oauth_code_reused",
@@ -909,10 +907,7 @@ async fn code_reused(state: &AppState, id: &str, client_name: &str, source: IpAd
                     Some(token_id),
                     Some(&details.to_string()),
                 )
-                .await
-                {
-                    error!(error = %e, "failed to write audit log for reused MCP code");
-                }
+                .await;
             }
             Ok(_) => {}
             Err(e) => error!(error = %e, "failed to revoke token of a reused MCP code"),
@@ -952,8 +947,7 @@ async fn load(state: &AppState, request: &str) -> Result<SqliteRow, ApiFailure> 
         .bind(hash_token(request.trim()))
         .fetch_optional(&state.db)
         .await
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        .map_err(log_internal_err(
             "db_error",
             "Failed to load the connection request",
         ))?
@@ -987,11 +981,7 @@ fn require_pending(row: &SqliteRow, now: i64) -> Result<(), ApiFailure> {
             "This request was already approved."
         }
     };
-    Err(api_err(
-        StatusCode::CONFLICT,
-        "mcp_oauth_not_pending",
-        message,
-    ))
+    Err(conflict("mcp_oauth_not_pending", message))
 }
 
 fn summary(row: &SqliteRow, approver_role: &str, now: i64) -> McpOAuthRequestSummary {
@@ -1030,7 +1020,7 @@ pub async fn get_request(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path(request): Path<String>,
-) -> Result<Json<McpOAuthRequestSummary>, ApiFailure> {
+) -> ApiResult<McpOAuthRequestSummary> {
     require_enabled(&state).await?;
     require_person(&state, &auth).await?;
     let row = load(&state, &request).await?;
@@ -1043,7 +1033,7 @@ pub async fn approve(
     auth: AuthUser,
     Path(request): Path<String>,
     body: Option<Json<ApproveMcpOAuthRequest>>,
-) -> Result<Json<McpOAuthDecision>, ApiFailure> {
+) -> ApiResult<McpOAuthDecision> {
     require_enabled(&state).await?;
     require_person(&state, &auth).await?;
     let req = body.map(|Json(body)| body).unwrap_or_default();
@@ -1088,14 +1078,12 @@ pub async fn approve(
     )
     .execute(&state.db)
     .await
-    .map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    .map_err(log_internal_err(
         "db_error",
         "Failed to load the connection request",
     ))?;
     if updated.rows_affected() != 1 {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "mcp_oauth_not_pending",
             "This request was already approved, denied or expired.",
         ));
@@ -1115,7 +1103,7 @@ pub async fn approve(
         "ask_first": limits.approval_abilities.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(" "),
         "expires_at": expires_at,
     });
-    if let Err(e) = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&auth.0.user_id),
         "mcp_oauth_approved",
@@ -1123,10 +1111,7 @@ pub async fn approve(
         Some(&id),
         Some(&details.to_string()),
     )
-    .await
-    {
-        error!(error = %e, "failed to write audit log for MCP sign-in approval");
-    }
+    .await;
     info!(user_id = %auth.0.user_id, request_id = %id, client_id = %client_id, "MCP sign-in approved");
 
     let resource: String = row.get("resource");
@@ -1149,7 +1134,7 @@ pub async fn deny(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path(request): Path<String>,
-) -> Result<Json<McpOAuthDecision>, ApiFailure> {
+) -> ApiResult<McpOAuthDecision> {
     require_enabled(&state).await?;
     require_person(&state, &auth).await?;
     let now = now_unix();
@@ -1165,14 +1150,12 @@ pub async fn deny(
     .bind(&id)
     .execute(&state.db)
     .await
-    .map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    .map_err(log_internal_err(
         "db_error",
         "Failed to load the connection request",
     ))?;
     if updated.rows_affected() != 1 {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "mcp_oauth_not_pending",
             "This request was already approved, denied or expired.",
         ));
@@ -1184,7 +1167,7 @@ pub async fn deny(
         "client_id": client_id,
         "ip": row.get::<Option<String>, _>("requester_ip"),
     });
-    if let Err(e) = write_audit_log(
+    crate::store::audit_event(
         &state.db,
         Some(&auth.0.user_id),
         "mcp_oauth_denied",
@@ -1192,10 +1175,7 @@ pub async fn deny(
         Some(&id),
         Some(&details.to_string()),
     )
-    .await
-    {
-        error!(error = %e, "failed to write audit log for MCP sign-in denial");
-    }
+    .await;
     info!(user_id = %auth.0.user_id, request_id = %id, client_id = %client_id, "MCP sign-in denied");
 
     let redirect_uri: String = row.get("redirect_uri");

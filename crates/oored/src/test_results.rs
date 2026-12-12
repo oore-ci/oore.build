@@ -1,11 +1,11 @@
 //! Test results reported by runners and the Tests view of a build.
 
+use crate::util::{conflict, forbidden, not_found};
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
 use oore_contract::{
     BuildTestFailure, BuildTestResultsResponse, BuildTestStepResult, BuildTestSummary, OkResponse,
     RunnerTestReport, TestRunOutcome,
@@ -16,7 +16,7 @@ use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::logs::require_build_log_read;
 use crate::runners::RunnerAuth;
-use crate::util::{api_err, now_unix};
+use crate::util::now_unix;
 
 use crate::util::ApiResult;
 
@@ -74,8 +74,7 @@ pub async fn report_job_test_results(
     Json(report): Json<RunnerTestReport>,
 ) -> ApiResult<OkResponse> {
     if runner_auth.runner_id != runner_id {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "runner_mismatch",
             "Runner token does not match the requested runner ID",
         ));
@@ -85,19 +84,17 @@ pub async fn report_job_test_results(
         .fetch_optional(&state.db)
         .await
         .map_err(|e| store_error("Failed to fetch build", e))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
+        .ok_or_else(|| not_found("not_found", "Build not found"))?;
     let build_runner_id: Option<String> = row.get("runner_id");
     if build_runner_id.as_deref() != Some(runner_id.as_str()) {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "runner_mismatch",
             "This build is not assigned to your runner",
         ));
     }
     let status: String = row.get("status");
     if status != "running" {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "job_not_active",
             "Test results can only be reported while the build is running",
         ));

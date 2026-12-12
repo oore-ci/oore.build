@@ -97,18 +97,50 @@ fn check(
     }
 }
 
-/// The Android SDK the build would find, as `oore doctor` looks for it.
-pub fn android_sdk_root() -> Option<PathBuf> {
-    let mut roots = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
+/// Candidate Android SDK directories: `ANDROID_HOME`, `ANDROID_SDK_ROOT`, then
+/// Android Studio's default SDK locations.
+pub(crate) fn android_sdk_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
         .into_iter()
         .filter_map(|key| std::env::var_os(key).map(PathBuf::from))
-        .collect::<Vec<_>>();
+        .collect();
     if let Some(home) = std::env::var_os("HOME") {
         // Android Studio's default SDK folder on macOS and on Linux.
-        roots.push(PathBuf::from(&home).join("Library/Android/sdk"));
-        roots.push(PathBuf::from(home).join("Android/Sdk"));
+        let home = PathBuf::from(home);
+        roots.push(home.join(if IS_MACOS {
+            "Library/Android/sdk"
+        } else {
+            "Android/Sdk"
+        }));
+        roots.push(home.join(if IS_MACOS {
+            "Android/Sdk"
+        } else {
+            "Library/Android/sdk"
+        }));
     }
     roots
+}
+
+/// Candidate Android Studio bundled JDK homes (`Contents/jbr/Contents/Home`).
+pub(crate) fn android_studio_java_homes() -> Vec<PathBuf> {
+    let mut app_roots = Vec::new();
+    if let Some(home) = std::env::var_os("HOME") {
+        app_roots.push(PathBuf::from(home).join("Applications"));
+    }
+    app_roots.push(PathBuf::from("/Applications"));
+    app_roots
+        .into_iter()
+        .flat_map(|root| {
+            ["Android Studio.app", "Android Studio Preview.app"]
+                .into_iter()
+                .map(move |app| root.join(app).join("Contents/jbr/Contents/Home"))
+        })
+        .collect()
+}
+
+/// The Android SDK the build would find, as `oore doctor` looks for it.
+pub fn android_sdk_root() -> Option<PathBuf> {
+    android_sdk_roots()
         .into_iter()
         .find(|path| path.join("platform-tools/adb").is_file())
 }
@@ -124,18 +156,11 @@ async fn java_home() -> Option<PathBuf> {
     {
         return Some(path);
     }
-    let mut roots = Vec::new();
-    if let Some(home) = std::env::var_os("HOME") {
-        roots.push(PathBuf::from(home).join("Applications"));
-    }
-    roots.push(PathBuf::from("/Applications"));
-    for root in roots {
-        for app in ["Android Studio.app", "Android Studio Preview.app"] {
-            let path = root.join(app).join("Contents/jbr/Contents/Home");
-            if java_home_has_java(&path) {
-                return Some(path);
-            }
-        }
+    if let Some(path) = android_studio_java_homes()
+        .into_iter()
+        .find(|p| java_home_has_java(p))
+    {
+        return Some(path);
     }
     if IS_MACOS {
         let path = command_version("/usr/libexec/java_home", &[])
@@ -167,74 +192,60 @@ async fn check_all() -> Vec<RunnerToolchainCheck> {
     use RunnerToolchainStatus::{Missing, Ok, Warning};
     const ANDROID: &[BuildPlatform] = &[BuildPlatform::Android];
     const APPLE: &[BuildPlatform] = &[BuildPlatform::Ios, BuildPlatform::Macos];
-    let mut checks = Vec::new();
+    let os_pick = |mac: &'static str, linux: &'static str| if IS_MACOS { mac } else { linux };
 
-    checks.push(match command_version("git", &["--version"]).await {
-        Some(version) => check("git", "Git", &[], Ok, Some(version), None),
+    let git = match command_version("git", &["--version"]).await {
+        Some(v) => check("git", "Git", &[], Ok, Some(v), None),
         None => check(
             "git",
             "Git",
             &[],
             Missing,
             None,
-            Some(if IS_MACOS {
-                "xcode-select --install"
-            } else {
-                "Install Git with the system package manager, such as: sudo apt-get install git"
-            }),
+            Some(os_pick(
+                "xcode-select --install",
+                "Install Git with the system package manager, such as: sudo apt-get install git",
+            )),
         ),
-    });
-
-    checks.push(match command_version("flutter", &["--version"]).await {
-        Some(version) => check("flutter", "Flutter", &[], Ok, Some(version), None),
+    };
+    let flutter = match command_version("flutter", &["--version"]).await {
+        Some(v) => check("flutter", "Flutter", &[], Ok, Some(v), None),
         None => check(
             "flutter",
             "Flutter",
             &[],
             Warning,
-            Some(if IS_MACOS {
-                "Not on the runner's PATH. Builds on this Mac need it; VM builds use the image's.".to_string()
-            } else {
-                "Not on the runner's PATH. Builds on this runner need it.".to_string()
-            }),
-            Some(if IS_MACOS {
-                "Install Flutter (https://docs.flutter.dev/get-started/install/macos) and add it to the PATH of the account the runner runs as."
-            } else {
-                "Install Flutter (https://docs.flutter.dev/get-started/install/linux) and add it to the PATH of the account the runner runs as."
-            }),
+            Some(os_pick(
+                "Not on the runner's PATH. Builds on this Mac need it; VM builds use the image's.",
+                "Not on the runner's PATH. Builds on this runner need it.",
+            ).to_string()),
+            Some(os_pick(
+                "Install Flutter (https://docs.flutter.dev/get-started/install/macos) and add it to the PATH of the account the runner runs as.",
+                "Install Flutter (https://docs.flutter.dev/get-started/install/linux) and add it to the PATH of the account the runner runs as.",
+            )),
         ),
-    });
-
-    match java_home().await {
+    };
+    let java = match java_home().await {
         Some(home) => {
-            let version = command_version(home.join("bin/java"), &["-version"]).await;
-            checks.push(check(
-                "java",
-                "Java (JDK)",
-                ANDROID,
-                Ok,
-                Some(match version {
-                    Some(version) => format!("{version} ({})", home.display()),
-                    None => home.display().to_string(),
-                }),
-                None,
-            ));
+            let detail = match command_version(home.join("bin/java"), &["-version"]).await {
+                Some(v) => format!("{v} ({})", home.display()),
+                None => home.display().to_string(),
+            };
+            check("java", "Java (JDK)", ANDROID, Ok, Some(detail), None)
         }
-        None => checks.push(check(
+        None => check(
             "java",
             "Java (JDK)",
             ANDROID,
             Missing,
             None,
-            Some(if IS_MACOS {
-                "Install Android Studio, or a JDK 17 with: brew install openjdk@17, then set JAVA_HOME."
-            } else {
-                "Install a JDK 17, such as: sudo apt-get install openjdk-17-jdk-headless, or set JAVA_HOME."
-            }),
-        )),
-    }
-
-    checks.push(match android_sdk_root() {
+            Some(os_pick(
+                "Install Android Studio, or a JDK 17 with: brew install openjdk@17, then set JAVA_HOME.",
+                "Install a JDK 17, such as: sudo apt-get install openjdk-17-jdk-headless, or set JAVA_HOME.",
+            )),
+        ),
+    };
+    let android_sdk = match android_sdk_root() {
         Some(root) => check(
             "android_sdk",
             "Android SDK",
@@ -249,14 +260,14 @@ async fn check_all() -> Vec<RunnerToolchainCheck> {
             ANDROID,
             Missing,
             None,
-            Some(if IS_MACOS {
-                "Install Android Studio and its SDK Platform-Tools, or set ANDROID_HOME to an SDK that has them."
-            } else {
-                "Install the Android command-line tools and run: sdkmanager platform-tools, or set ANDROID_HOME to an SDK that has them."
-            }),
+            Some(os_pick(
+                "Install Android Studio and its SDK Platform-Tools, or set ANDROID_HOME to an SDK that has them.",
+                "Install the Android command-line tools and run: sdkmanager platform-tools, or set ANDROID_HOME to an SDK that has them.",
+            )),
         ),
-    });
+    };
 
+    let mut checks = vec![git, flutter, java, android_sdk];
     if !IS_MACOS {
         checks.push(check(
             "xcode",
@@ -303,9 +314,8 @@ async fn check_all() -> Vec<RunnerToolchainCheck> {
             Some("Install Xcode from the App Store, then run: sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer"),
         )),
     }
-
     checks.push(match command_version("pod", &["--version"]).await {
-        Some(version) => check("cocoapods", "CocoaPods", APPLE, Ok, Some(version), None),
+        Some(v) => check("cocoapods", "CocoaPods", APPLE, Ok, Some(v), None),
         None => check(
             "cocoapods",
             "CocoaPods",
@@ -315,7 +325,6 @@ async fn check_all() -> Vec<RunnerToolchainCheck> {
             Some("brew install cocoapods"),
         ),
     });
-
     checks
 }
 

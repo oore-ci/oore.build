@@ -163,16 +163,73 @@ fn now_unix() -> i64 {
         .as_secs() as i64
 }
 
+pub(crate) fn private_dir_builder(recursive: bool) -> fs::DirBuilder {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(recursive);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+}
+
+pub(crate) fn remove_file_if_exists(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn write_private_atomic(
+    path: &Path,
+    temp: &Path,
+    content: &[u8],
+    sync_parent: bool,
+) -> std::io::Result<()> {
+    if let Err(error) = write_private_file(temp, content).and_then(|()| fs::rename(temp, path)) {
+        let _ = fs::remove_file(temp);
+        return Err(error);
+    }
+    if sync_parent && let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::File::open(parent)?.sync_all()?;
+    }
+    Ok(())
+}
+
+/// The raw value after `version:` in `pubspec.yaml`, trimmed and unquoted.
+pub(crate) fn pubspec_version_raw(raw: &str) -> Option<&str> {
+    let value = raw.lines().find_map(|line| line.strip_prefix("version:"))?;
+    let value = value.split(" #").next()?.trim().trim_matches(['"', '\'']);
+    (!value.is_empty()).then_some(value)
+}
+
+pub(crate) fn sha256_null_separated(parts: &[&str]) -> String {
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update(part.as_bytes());
+        hasher.update([0]);
+    }
+    hex::encode(hasher.finalize())
+}
+
+fn command_stdout(program: &str, args: &[&str]) -> Option<String> {
+    let output = Command::new(program).args(args).output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8(output.stdout).ok())?
+}
+
 fn try_mark_no_spotlight_index(path: &Path) {
     let sentinel = path.join(SPOTLIGHT_NO_INDEX_SENTINEL);
-    if sentinel.exists() {
-        return;
-    }
-    if let Err(err) = fs::write(&sentinel, b"") {
+    if !sentinel.exists()
+        && let Err(err) = fs::write(&sentinel, b"")
+    {
         eprintln!(
-            "Warning: failed to write Spotlight no-index marker {}: {}",
-            sentinel.display(),
-            err
+            "Warning: failed to write Spotlight no-index marker {}: {err}",
+            sentinel.display()
         );
     }
 }
@@ -182,17 +239,17 @@ fn runner_workspace_prefix(runner_id: &str) -> String {
     format!("{BUILD_WORKSPACE_PREFIX}-{}-", hex::encode(&digest[..8]))
 }
 
+fn is_hex_of_len(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn is_runner_workspace_name(file_name: &str) -> bool {
-    let Some(suffix) = file_name.strip_prefix(&format!("{BUILD_WORKSPACE_PREFIX}-")) else {
-        return false;
-    };
-    let Some((runner_hash, random_suffix)) = suffix.split_once('-') else {
-        return false;
-    };
-    runner_hash.len() == 16
-        && runner_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && random_suffix.len() == 32
-        && random_suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+    file_name
+        .strip_prefix(&format!("{BUILD_WORKSPACE_PREFIX}-"))
+        .and_then(|suffix| suffix.split_once('-'))
+        .is_some_and(|(runner_hash, random_suffix)| {
+            is_hex_of_len(runner_hash, 16) && is_hex_of_len(random_suffix, 32)
+        })
 }
 
 fn create_private_workspace_in(parent: &Path, runner_id: &str) -> std::io::Result<PathBuf> {
@@ -201,13 +258,7 @@ fn create_private_workspace_in(parent: &Path, runner_id: &str) -> std::io::Resul
         let mut random = [0u8; 16];
         rand::thread_rng().fill_bytes(&mut random);
         let path = parent.join(format!("{prefix}{}", hex::encode(random)));
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        match builder.create(&path) {
+        match private_dir_builder(false).create(&path) {
             Ok(()) => return Ok(path),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
@@ -234,13 +285,7 @@ fn create_project_workspace_in(
         runner_workspace_prefix(runner_id),
         hex::encode(&digest[..16])
     ));
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    match builder.create(&path) {
+    match private_dir_builder(false).create(&path) {
         Ok(()) => Ok(path),
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {
             create_private_workspace_in(parent, runner_id)
@@ -268,15 +313,15 @@ fn runner_workspace_parent() -> anyhow::Result<PathBuf> {
     Ok(parent)
 }
 
+#[cfg(unix)]
+fn is_private_owned(metadata: &fs::Metadata, expected_uid: u32) -> bool {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    metadata.uid() == expected_uid && metadata.permissions().mode() & 0o077 == 0
+}
+
 fn prepare_runner_workspace_root() -> anyhow::Result<PathBuf> {
     let path = runner_workspace_parent()?.join(RUNNER_WORKSPACE_ROOT_NAME);
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    match builder.create(&path) {
+    match private_dir_builder(false).create(&path) {
         Ok(()) => {}
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error.into()),
@@ -289,22 +334,18 @@ fn prepare_runner_workspace_root() -> anyhow::Result<PathBuf> {
         path.display()
     );
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        anyhow::ensure!(
-            metadata.uid() == current_uid()? && metadata.permissions().mode() & 0o077 == 0,
-            "runner workspace root {} is not a private owned directory",
-            path.display()
-        );
-    }
+    anyhow::ensure!(
+        is_private_owned(&metadata, current_uid()?),
+        "runner workspace root {} is not a private owned directory",
+        path.display()
+    );
     fs::canonicalize(&path).context("failed to resolve runner workspace root")
 }
 
 fn repository_shell_command(script: &str, workspace: &Path) -> tokio::process::Command {
     let mut command = tokio::process::Command::new("/bin/sh");
     command
-        .arg("-c")
-        .arg(script)
+        .args(["-c", script])
         .current_dir(workspace)
         .env_remove(RUNNER_SERVICE_ACK_PATH_ENV)
         // Its own process group, so canceling the step reaches everything
@@ -338,12 +379,7 @@ async fn join_all(handles: Vec<tokio::task::JoinHandle<()>>) {
 }
 
 fn write_private_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-
+    remove_file_if_exists(path)?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -385,10 +421,7 @@ fn parse_os_release(text: &str) -> LinuxRelease {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        let value = value
-            .trim()
-            .trim_matches(|c| c == '"' || c == '\'')
-            .to_string();
+        let value = value.trim().trim_matches(['"', '\'']).to_string();
         match key.trim() {
             "ID" => release.id = value,
             "VERSION_ID" => release.version = value,
@@ -411,27 +444,16 @@ pub async fn detect_capabilities() -> serde_json::Value {
     let linux = (std::env::consts::OS == "linux").then(linux_release);
     let os_version = match &linux {
         Some(release) => release.version.clone(),
-        None => std::process::Command::new("sw_vers")
-            .arg("-productVersion")
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .map_or_default(|s| s.trim().to_string()),
+        None => {
+            command_stdout("sw_vers", &["-productVersion"]).map_or_default(|s| s.trim().to_string())
+        }
     };
-
-    let xcode_version = std::process::Command::new("xcodebuild")
-        .arg("-version")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
+    let xcode_version = command_stdout("xcodebuild", &["-version"])
         .and_then(|s| s.lines().next().map(|l| l.trim().to_string()))
         .unwrap_or_default();
-
-    let arch = std::env::consts::ARCH.to_string();
     let version = std::env::current_exe()
         .map(|path| runner_version_for_executable(&path))
         .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());
-
     let tart_version = tart::find_tart()
         .and_then(|tart| tart::tart_version(&tart))
         .unwrap_or_default();
@@ -440,7 +462,7 @@ pub async fn detect_capabilities() -> serde_json::Value {
     let mut capabilities = serde_json::json!({
         "os": std::env::consts::OS,
         "os_version": os_version,
-        "arch": arch,
+        "arch": std::env::consts::ARCH,
         "xcode_version": xcode_version,
         "tart_version": tart_version,
         "version": version,
@@ -455,10 +477,7 @@ pub async fn detect_capabilities() -> serde_json::Value {
 }
 
 pub fn get_hostname() -> String {
-    std::process::Command::new("hostname")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
+    command_stdout("hostname", &[])
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|| "unknown".to_string())
 }
@@ -476,14 +495,12 @@ struct ExecutableIdentity {
 
 fn executable_identity(path: &Path) -> anyhow::Result<ExecutableIdentity> {
     use std::os::unix::fs::MetadataExt;
-
     let metadata = fs::metadata(path)
         .with_context(|| format!("failed to inspect runner executable {}", path.display()))?;
     anyhow::ensure!(
         metadata.is_file(),
         "runner executable is not a regular file"
     );
-
     Ok(ExecutableIdentity {
         device: metadata.dev(),
         inode: metadata.ino(),
@@ -506,19 +523,17 @@ impl ExecutableIdentity {
     }
 
     fn decode(raw: &str) -> anyhow::Result<Self> {
-        let values = raw.trim().split(':').collect::<Vec<_>>();
+        let v: Vec<_> = raw.trim().split(':').collect();
         anyhow::ensure!(
-            values.len() == 6 && values[0] == "v1",
+            v.len() == 6 && v[0] == "v1",
             "invalid runner release marker"
         );
         Ok(Self {
-            device: values[1].parse().context("invalid marker device")?,
-            inode: values[2].parse().context("invalid marker inode")?,
-            length: values[3].parse().context("invalid marker length")?,
-            modified_seconds: values[4]
-                .parse()
-                .context("invalid marker modification time")?,
-            modified_nanoseconds: values[5]
+            device: v[1].parse().context("invalid marker device")?,
+            inode: v[2].parse().context("invalid marker inode")?,
+            length: v[3].parse().context("invalid marker length")?,
+            modified_seconds: v[4].parse().context("invalid marker modification time")?,
+            modified_nanoseconds: v[5]
                 .parse()
                 .context("invalid marker modification nanoseconds")?,
         })
@@ -543,9 +558,7 @@ impl RunnerReleaseMarker {
 
     fn encode(&self) -> String {
         match self.generation.as_deref() {
-            Some(generation) => {
-                format!("v2:{generation}:{}", self.executable.encode_fields())
-            }
+            Some(generation) => format!("v2:{generation}:{}", self.executable.encode_fields()),
             None => self.executable.encode(),
         }
     }
@@ -558,14 +571,10 @@ impl RunnerReleaseMarker {
                 executable: ExecutableIdentity::decode(raw)?,
             });
         }
-
         let mut values = raw.splitn(3, ':');
         anyhow::ensure!(values.next() == Some("v2"), "invalid runner release marker");
         let generation = values.next().context("missing marker generation")?;
-        anyhow::ensure!(
-            generation.len() == 32 && generation.bytes().all(|byte| byte.is_ascii_hexdigit()),
-            "invalid marker generation"
-        );
+        anyhow::ensure!(is_hex_of_len(generation, 32), "invalid marker generation");
         let identity = values
             .next()
             .context("missing marker executable identity")?;
@@ -626,9 +635,10 @@ fn refreshed_runner_service_ack(
     template: &RunnerServiceAck,
     acknowledged_at: i64,
 ) -> RunnerServiceAck {
-    let mut ack = template.clone();
-    ack.acknowledged_at = acknowledged_at;
-    ack
+    RunnerServiceAck {
+        acknowledged_at,
+        ..template.clone()
+    }
 }
 
 fn write_runner_service_ack(path: &Path, ack: &RunnerServiceAck) -> anyhow::Result<()> {
@@ -642,41 +652,29 @@ fn write_runner_service_ack(path: &Path, ack: &RunnerServiceAck) -> anyhow::Resu
             parent.display()
         )
     })?;
-
     let mut random = [0u8; 8];
     rand::thread_rng().fill_bytes(&mut random);
     let staged = parent.join(format!(
-        ".{}.{}-{}.tmp",
-        RUNNER_SERVICE_ACK_FILE,
+        ".{RUNNER_SERVICE_ACK_FILE}.{}-{}.tmp",
         std::process::id(),
         hex::encode(random)
     ));
     let bytes = serde_json::to_vec(ack).context("failed to serialize runner acknowledgement")?;
-    if let Err(error) = write_private_file(&staged, &bytes).and_then(|()| fs::rename(&staged, path))
-    {
-        let _ = fs::remove_file(&staged);
-        return Err(error).with_context(|| {
-            format!(
-                "failed to publish runner service acknowledgement {}",
-                path.display()
-            )
-        });
-    }
-    fs::File::open(parent)?.sync_all()?;
-    Ok(())
+    write_private_atomic(path, &staged, &bytes, true).with_context(|| {
+        format!(
+            "failed to publish runner service acknowledgement {}",
+            path.display()
+        )
+    })
 }
 
 fn clear_runner_service_ack(path: &Path) -> anyhow::Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error).with_context(|| {
-            format!(
-                "failed to clear runner service acknowledgement {}",
-                path.display()
-            )
-        }),
-    }
+    remove_file_if_exists(path).with_context(|| {
+        format!(
+            "failed to clear runner service acknowledgement {}",
+            path.display()
+        )
+    })
 }
 
 fn clear_runner_service_ack_if_owned(path: &Path, pid: u32) {
@@ -697,9 +695,6 @@ pub fn verify_runner_service_ack(
     not_before: Option<i64>,
     max_age: Duration,
 ) -> anyhow::Result<RunnerServiceAck> {
-    #[cfg(unix)]
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
     let metadata = fs::symlink_metadata(path).with_context(|| {
         format!(
             "runner has not acknowledged the backend at {}",
@@ -711,61 +706,67 @@ pub fn verify_runner_service_ack(
         "runner service acknowledgement is not a regular file"
     );
     #[cfg(unix)]
-    anyhow::ensure!(
-        metadata.uid() == current_uid()? && metadata.permissions().mode() & 0o777 == 0o600,
-        "runner service acknowledgement is not a private current-user file"
-    );
-
-    let ack: RunnerServiceAck = serde_json::from_slice(&fs::read(path).with_context(|| {
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        anyhow::ensure!(
+            metadata.uid() == current_uid()? && metadata.permissions().mode() & 0o777 == 0o600,
+            "runner service acknowledgement is not a private current-user file"
+        );
+    }
+    let raw = fs::read(path).with_context(|| {
         format!(
             "failed to read runner service acknowledgement {}",
             path.display()
         )
-    })?)
-    .context("runner service acknowledgement is invalid")?;
-    anyhow::ensure!(
-        ack.schema_version == RUNNER_SERVICE_ACK_SCHEMA_VERSION,
-        "runner service acknowledgement schema is unsupported"
-    );
-    anyhow::ensure!(
-        ack.pid == expected_pid,
-        "runner has not acknowledged from the active service process"
-    );
-    anyhow::ensure!(
-        ack.runner_id == config.runner_id,
-        "runner acknowledgement belongs to a different runner"
-    );
-    anyhow::ensure!(
-        ack.daemon_url_sha256 == runner_daemon_url_fingerprint(&config.daemon_url),
-        "runner acknowledgement belongs to a different backend"
-    );
-    anyhow::ensure!(
-        ack.executable_identity == runner_executable_identity_marker(executable)?,
-        "runner acknowledgement belongs to a different executable"
-    );
-    anyhow::ensure!(
-        ack.version == runner_version_for_executable(executable),
-        "runner acknowledgement belongs to a different release"
-    );
-    anyhow::ensure!(
-        ack.protocol_version == RUNNER_PROTOCOL_VERSION,
-        "runner acknowledgement uses a different protocol"
-    );
-    if let Some(not_before) = not_before {
-        anyhow::ensure!(
-            ack.acknowledged_at >= not_before,
-            "runner acknowledgement predates this service start"
-        );
-    }
+    })?;
+    let ack: RunnerServiceAck =
+        serde_json::from_slice(&raw).context("runner service acknowledgement is invalid")?;
     let now = now_unix();
-    anyhow::ensure!(
-        ack.acknowledged_at <= now.saturating_add(30),
-        "runner acknowledgement timestamp is in the future"
-    );
-    anyhow::ensure!(
-        now.saturating_sub(ack.acknowledged_at) <= max_age.as_secs() as i64,
-        "runner has not acknowledged the backend recently"
-    );
+    let checks = [
+        (
+            ack.schema_version == RUNNER_SERVICE_ACK_SCHEMA_VERSION,
+            "runner service acknowledgement schema is unsupported",
+        ),
+        (
+            ack.pid == expected_pid,
+            "runner has not acknowledged from the active service process",
+        ),
+        (
+            ack.runner_id == config.runner_id,
+            "runner acknowledgement belongs to a different runner",
+        ),
+        (
+            ack.daemon_url_sha256 == runner_daemon_url_fingerprint(&config.daemon_url),
+            "runner acknowledgement belongs to a different backend",
+        ),
+        (
+            ack.executable_identity == runner_executable_identity_marker(executable)?,
+            "runner acknowledgement belongs to a different executable",
+        ),
+        (
+            ack.version == runner_version_for_executable(executable),
+            "runner acknowledgement belongs to a different release",
+        ),
+        (
+            ack.protocol_version == RUNNER_PROTOCOL_VERSION,
+            "runner acknowledgement uses a different protocol",
+        ),
+        (
+            not_before.is_none_or(|ts| ack.acknowledged_at >= ts),
+            "runner acknowledgement predates this service start",
+        ),
+        (
+            ack.acknowledged_at <= now.saturating_add(30),
+            "runner acknowledgement timestamp is in the future",
+        ),
+        (
+            now.saturating_sub(ack.acknowledged_at) <= max_age.as_secs() as i64,
+            "runner has not acknowledged the backend recently",
+        ),
+    ];
+    for (ok, msg) in checks {
+        anyhow::ensure!(ok, "{msg}");
+    }
     Ok(ack)
 }
 
@@ -859,15 +860,6 @@ impl Drop for AndroidSigningInputs {
     }
 }
 
-fn decode_base64_keystore(value: &str) -> anyhow::Result<Vec<u8>> {
-    base64::engine::general_purpose::STANDARD
-        .decode(value)
-        .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(value))
-        .map_err(|e| {
-            anyhow::anyhow!("invalid base64 value in {OORE_ANDROID_KEYSTORE_B64_ENV}: {e}")
-        })
-}
-
 fn android_signing_prepared_marker(source: &str, variant: AndroidSigningBuildType) -> String {
     format!(
         "[oore-signing] {}",
@@ -889,32 +881,29 @@ fn is_android_flutter_build_command(command: &str) -> bool {
 }
 
 fn android_signing_variant_for_command(command: &str) -> Option<AndroidSigningBuildType> {
-    if !is_android_flutter_build_command(command) {
-        return None;
-    }
-    if command.contains("--debug") {
-        Some(AndroidSigningBuildType::Debug)
-    } else {
-        Some(AndroidSigningBuildType::Release)
-    }
+    is_android_flutter_build_command(command).then(|| {
+        if command.contains("--debug") {
+            AndroidSigningBuildType::Debug
+        } else {
+            AndroidSigningBuildType::Release
+        }
+    })
 }
 
 fn determine_android_signing_variant(
     build_commands: &[String],
 ) -> anyhow::Result<Option<AndroidSigningBuildType>> {
     let mut current: Option<AndroidSigningBuildType> = None;
-    for command in build_commands {
-        let Some(variant) = android_signing_variant_for_command(command) else {
-            continue;
-        };
+    for variant in build_commands
+        .iter()
+        .filter_map(|cmd| android_signing_variant_for_command(cmd))
+    {
         match current {
             None => current = Some(variant),
             Some(existing) if existing == variant => {}
-            Some(_) => {
-                anyhow::bail!(
-                    "mixed Android build variants detected in one build (debug and release). Use one variant per pipeline run."
-                );
-            }
+            Some(_) => anyhow::bail!(
+                "mixed Android build variants detected in one build (debug and release). Use one variant per pipeline run."
+            ),
         }
     }
     Ok(current)
@@ -923,10 +912,12 @@ fn determine_android_signing_variant(
 fn signing_inputs_from_runner_profile(
     profile: &RunnerAndroidSigningProfile,
 ) -> anyhow::Result<AndroidSigningInputs> {
-    let keystore_bytes = decode_base64_keystore(&profile.keystore_base64)?;
-    if keystore_bytes.is_empty() {
-        anyhow::bail!("runner signing profile keystore is empty");
-    }
+    let keystore_bytes =
+        decode_runner_b64(&profile.keystore_base64, OORE_ANDROID_KEYSTORE_B64_ENV)?;
+    anyhow::ensure!(
+        !keystore_bytes.is_empty(),
+        "runner signing profile keystore is empty"
+    );
     Ok(AndroidSigningInputs {
         keystore_bytes,
         keystore_password: profile.store_password.clone(),
@@ -941,40 +932,6 @@ fn zeroize_ios_signing_bundle(bundle: &mut RunnerIosSigningBundle) {
     for profile in &mut bundle.provisioning_profiles {
         profile.profile_base64.zeroize();
     }
-}
-
-async fn fetch_job_android_signing(
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    build_id: &str,
-    signing_token: &str,
-) -> anyhow::Result<Option<RunnerAndroidSigningResponse>> {
-    let resp = client
-        .get(format!(
-            "{}/v1/runners/{}/jobs/{}/android-signing",
-            daemon_url, config.runner_id, build_id
-        ))
-        .bearer_auth(&config.runner_token)
-        .header("x-oore-signing-token", signing_token)
-        .send()
-        .await?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        // A workflow whose signing names an identity the project lacks.
-        let message = serde_json::from_str::<oore_contract::ApiError>(&body)
-            .map(|error| error.error)
-            .unwrap_or(body);
-        if message.trim().is_empty() {
-            anyhow::bail!("Android signing lookup failed: {status}");
-        }
-        anyhow::bail!("Android signing lookup failed: {status} {message}");
-    }
-
-    let payload: RunnerAndroidSigningResponse = resp.json().await?;
-    Ok(Some(payload))
 }
 
 fn select_runner_signing_profile(
@@ -1024,45 +981,33 @@ struct ResolvedAndroidJava {
     jarsigner: PathBuf,
 }
 
+const FIXED_SYSTEM_BIN_DIRS: [&str; 4] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+
 fn canonical_file(path: &Path) -> Option<PathBuf> {
-    if !path.is_file() {
-        return None;
-    }
-    fs::canonicalize(path).ok()
+    path.is_file().then(|| fs::canonicalize(path).ok())?
 }
 
 fn fixed_system_executable(name: &str) -> Option<PathBuf> {
-    ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    FIXED_SYSTEM_BIN_DIRS
         .into_iter()
         .find_map(|root| canonical_file(&Path::new(root).join(name)))
 }
 
 fn find_apksigner() -> PathBuf {
-    let roots = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
-        .into_iter()
-        .filter_map(|key| std::env::var_os(key).map(PathBuf::from));
-    #[cfg(target_os = "macos")]
-    let roots = roots.chain(
-        std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Android/sdk")),
-    );
-    #[cfg(not(target_os = "macos"))]
-    let roots =
-        roots.chain(std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Android/Sdk")));
-
-    for root in roots {
-        let build_tools = root.join("build-tools");
-        let mut candidates = fs::read_dir(build_tools)
+    for root in toolchain::android_sdk_roots() {
+        let mut candidates: Vec<_> = fs::read_dir(root.join("build-tools"))
             .into_iter()
             .flatten()
             .filter_map(Result::ok)
             .map(|entry| entry.path().join("apksigner"))
             .filter(|path| path.is_file())
-            .collect::<Vec<_>>();
+            .collect();
         candidates.sort();
-        while let Some(path) = candidates.pop() {
-            let Some(apksigner) = canonical_file(&path) else {
-                continue;
-            };
+        if let Some(apksigner) = candidates
+            .into_iter()
+            .rev()
+            .find_map(|p| canonical_file(&p))
+        {
             return apksigner;
         }
     }
@@ -1085,28 +1030,16 @@ fn find_android_signing_java() -> Option<ResolvedAndroidJava> {
 
     #[cfg(target_os = "macos")]
     {
-        let mut application_roots = Vec::new();
-        if let Some(home) = std::env::var_os("HOME") {
-            application_roots.push(PathBuf::from(home).join("Applications"));
-        }
-        application_roots.push(PathBuf::from("/Applications"));
-        for root in application_roots {
-            for app in ["Android Studio.app", "Android Studio Preview.app"] {
-                let app_root = root.join(app);
-                let home = app_root.join("Contents/jbr/Contents/Home");
-                if let Some(java) = resolve_android_signing_java(&home) {
-                    return Some(java);
-                }
-            }
-        }
-
-        if let Ok(output) = Command::new("/usr/libexec/java_home").output()
-            && output.status.success()
+        if let Some(java) = toolchain::android_studio_java_homes()
+            .iter()
+            .find_map(|home| resolve_android_signing_java(home))
         {
-            let home = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
-            if let Some(java) = resolve_android_signing_java(&home) {
-                return Some(java);
-            }
+            return Some(java);
+        }
+        if let Some(out) = command_stdout("/usr/libexec/java_home", &[])
+            && let Some(java) = resolve_android_signing_java(Path::new(out.trim()))
+        {
+            return Some(java);
         }
     }
 
@@ -1125,14 +1058,12 @@ fn find_android_signing_java() -> Option<ResolvedAndroidJava> {
 impl AndroidSigningToolchain {
     fn discover() -> Self {
         let apksigner = find_apksigner();
-        let java = find_android_signing_java();
-        let (java_home, jarsigner) = if let Some(java) = java {
-            (Some(java.home), java.jarsigner)
-        } else {
-            (
+        let (java_home, jarsigner) = match find_android_signing_java() {
+            Some(java) => (Some(java.home), java.jarsigner),
+            None => (
                 None,
                 fixed_system_executable("jarsigner").unwrap_or_else(|| PathBuf::from("jarsigner")),
-            )
+            ),
         };
         let keytool = java_home
             .as_ref()
@@ -1149,32 +1080,25 @@ impl AndroidSigningToolchain {
     }
 
     fn system_path() -> anyhow::Result<OsString> {
-        std::env::join_paths(
-            ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-                .into_iter()
-                .map(PathBuf::from),
-        )
-        .context("invalid fixed system PATH")
+        std::env::join_paths(FIXED_SYSTEM_BIN_DIRS.into_iter().map(PathBuf::from))
+            .context("invalid fixed system PATH")
     }
 
     fn signer_path(&self) -> anyhow::Result<OsString> {
-        let mut paths = Vec::new();
-        if let Some(java_home) = &self.java_home {
-            paths.push(java_home.join("bin"));
-        }
-        paths.extend(
-            ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        let java_bin = self.java_home.as_ref().map(|home| home.join("bin"));
+        std::env::join_paths(
+            java_bin
                 .into_iter()
-                .map(PathBuf::from),
-        );
-        std::env::join_paths(paths).context("invalid fixed Android signer PATH")
+                .chain(FIXED_SYSTEM_BIN_DIRS.into_iter().map(PathBuf::from)),
+        )
+        .context("invalid fixed Android signer PATH")
     }
 }
 
 fn run_android_signer_command(
     toolchain: &AndroidSigningToolchain,
     program: &Path,
-    args: &[String],
+    args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
     inputs: &AndroidSigningInputs,
     action: &str,
 ) -> anyhow::Result<String> {
@@ -1193,12 +1117,11 @@ fn run_android_signer_command(
         anyhow::anyhow!("failed to {action} with {}: {error}", program.display())
     })?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if !output.status.success() {
-        anyhow::bail!(
-            "failed to {action}: {}",
-            android_signer_failure_detail(&stdout, &output.stderr)
-        );
-    }
+    anyhow::ensure!(
+        output.status.success(),
+        "failed to {action}: {}",
+        android_signer_failure_detail(&stdout, &output.stderr)
+    );
     Ok(stdout)
 }
 
@@ -1227,12 +1150,11 @@ fn check_android_bundle_verification(stdout: &str) -> anyhow::Result<()> {
     let verified = stdout
         .lines()
         .any(|line| line.trim().starts_with("jar verified"));
-    if !verified || stdout.contains("unsigned entries") {
-        anyhow::bail!(
-            "failed to verify Android App Bundle signature: {}",
-            android_signer_failure_detail(stdout, &[])
-        );
-    }
+    anyhow::ensure!(
+        verified && !stdout.contains("unsigned entries"),
+        "failed to verify Android App Bundle signature: {}",
+        android_signer_failure_detail(stdout, &[])
+    );
     Ok(())
 }
 
@@ -1260,12 +1182,11 @@ fn strip_android_bundle_signatures(
                 toolchain.zip.display()
             )
         })?;
-    if !output.status.success() && output.status.code() != Some(12) {
-        anyhow::bail!(
-            "failed to strip existing AAB signatures: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
+    anyhow::ensure!(
+        output.status.success() || output.status.code() == Some(12),
+        "failed to strip existing AAB signatures: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
     Ok(())
 }
 
@@ -1280,18 +1201,17 @@ fn android_artifacts_for_signing(
     workspace: &Path,
     extension: &str,
 ) -> anyhow::Result<Vec<PathBuf>> {
-    let outputs = workspace.join("build").join("app").join("outputs");
-    let mut artifacts = walk_artifact_candidates(&outputs)
+    let outputs = workspace.join("build/app/outputs");
+    let mut artifacts: Vec<_> = walk_artifact_candidates(&outputs)
         .into_iter()
         .filter(|path| path.extension().and_then(|value| value.to_str()) == Some(extension))
-        .collect::<Vec<_>>();
+        .collect();
     artifacts.sort();
-    if artifacts.is_empty() {
-        anyhow::bail!(
-            "no .{extension} artifact was produced under {}",
-            outputs.display()
-        );
-    }
+    anyhow::ensure!(
+        !artifacts.is_empty(),
+        "no .{extension} artifact was produced under {}",
+        outputs.display()
+    );
     Ok(artifacts)
 }
 
@@ -1347,18 +1267,19 @@ fn managed_certificate_sha256(
     keystore_path: &Path,
     inputs: &AndroidSigningInputs,
 ) -> Option<String> {
+    let ks = keystore_path.display().to_string();
     let stdout = run_android_signer_command(
         toolchain,
         &toolchain.keytool,
-        &[
-            "-list".to_string(),
-            "-v".to_string(),
-            "-keystore".to_string(),
-            keystore_path.display().to_string(),
-            "-alias".to_string(),
-            inputs.key_alias.clone(),
-            "-storepass:env".to_string(),
-            ANDROID_SIGNER_STORE_PASSWORD_ENV.to_string(),
+        [
+            "-list",
+            "-v",
+            "-keystore",
+            &ks,
+            "-alias",
+            &inputs.key_alias,
+            "-storepass:env",
+            ANDROID_SIGNER_STORE_PASSWORD_ENV,
         ],
         inputs,
         "read the managed signing certificate",
@@ -1381,7 +1302,7 @@ fn signed_with_managed_key(
         run_android_signer_command(
             toolchain,
             &toolchain.apksigner,
-            &["verify".to_string(), "--print-certs".to_string(), artifact],
+            ["verify", "--print-certs", &artifact],
             inputs,
             "verify Android APK signature",
         )
@@ -1390,7 +1311,7 @@ fn signed_with_managed_key(
         run_android_signer_command(
             toolchain,
             &toolchain.jarsigner,
-            &["-verify".to_string(), artifact.clone()],
+            ["-verify", &artifact],
             inputs,
             "verify Android App Bundle signature",
         )
@@ -1398,7 +1319,7 @@ fn signed_with_managed_key(
             && run_android_signer_command(
                 toolchain,
                 &toolchain.keytool,
-                &["-printcert".to_string(), "-jarfile".to_string(), artifact],
+                ["-printcert", "-jarfile", &artifact],
                 inputs,
                 "read the Android App Bundle certificate",
             )
@@ -1423,6 +1344,9 @@ fn sign_android_artifacts(
     let keystore_path = signing_dir.join("managed-keystore.jks");
     write_private_file(&keystore_path, &inputs.keystore_bytes)?;
     let managed_sha256 = managed_certificate_sha256(toolchain, &keystore_path, inputs);
+    let ks = keystore_path.display().to_string();
+    let ks_pass = format!("env:{ANDROID_SIGNER_STORE_PASSWORD_ENV}");
+    let key_pass = format!("env:{ANDROID_SIGNER_KEY_PASSWORD_ENV}");
     let mut resigned = 0;
     for (index, artifact) in artifacts.iter().enumerate() {
         if managed_sha256.as_deref().is_some_and(|digest| {
@@ -1432,23 +1356,25 @@ fn sign_android_artifacts(
         }
         resigned += 1;
         let signed_artifact = signing_dir.join(format!("signed-{index}.{extension}"));
+        let signed_str = signed_artifact.display().to_string();
+        let artifact_str = artifact.display().to_string();
         if extension == "apk" {
             run_android_signer_command(
                 toolchain,
                 &toolchain.apksigner,
-                &[
-                    "sign".to_string(),
-                    "--ks".to_string(),
-                    keystore_path.display().to_string(),
-                    "--ks-key-alias".to_string(),
-                    inputs.key_alias.clone(),
-                    "--ks-pass".to_string(),
-                    format!("env:{ANDROID_SIGNER_STORE_PASSWORD_ENV}"),
-                    "--key-pass".to_string(),
-                    format!("env:{ANDROID_SIGNER_KEY_PASSWORD_ENV}"),
-                    "--out".to_string(),
-                    signed_artifact.display().to_string(),
-                    artifact.display().to_string(),
+                [
+                    "sign",
+                    "--ks",
+                    &ks,
+                    "--ks-key-alias",
+                    &inputs.key_alias,
+                    "--ks-pass",
+                    &ks_pass,
+                    "--key-pass",
+                    &key_pass,
+                    "--out",
+                    &signed_str,
+                    &artifact_str,
                 ],
                 inputs,
                 "sign Android APK",
@@ -1456,12 +1382,7 @@ fn sign_android_artifacts(
             run_android_signer_command(
                 toolchain,
                 &toolchain.apksigner,
-                &[
-                    "verify".to_string(),
-                    "--verbose".to_string(),
-                    "--print-certs".to_string(),
-                    signed_artifact.display().to_string(),
-                ],
+                ["verify", "--verbose", "--print-certs", &signed_str],
                 inputs,
                 "verify Android APK signature",
             )?;
@@ -1471,15 +1392,15 @@ fn sign_android_artifacts(
             run_android_signer_command(
                 toolchain,
                 &toolchain.jarsigner,
-                &[
-                    "-keystore".to_string(),
-                    keystore_path.display().to_string(),
-                    "-storepass:env".to_string(),
-                    ANDROID_SIGNER_STORE_PASSWORD_ENV.to_string(),
-                    "-keypass:env".to_string(),
-                    ANDROID_SIGNER_KEY_PASSWORD_ENV.to_string(),
-                    signed_artifact.display().to_string(),
-                    inputs.key_alias.clone(),
+                [
+                    "-keystore",
+                    &ks,
+                    "-storepass:env",
+                    ANDROID_SIGNER_STORE_PASSWORD_ENV,
+                    "-keypass:env",
+                    ANDROID_SIGNER_KEY_PASSWORD_ENV,
+                    &signed_str,
+                    &inputs.key_alias,
                 ],
                 inputs,
                 "sign Android App Bundle",
@@ -1487,7 +1408,7 @@ fn sign_android_artifacts(
             let verification = run_android_signer_command(
                 toolchain,
                 &toolchain.jarsigner,
-                &["-verify".to_string(), signed_artifact.display().to_string()],
+                ["-verify", &signed_str],
                 inputs,
                 "verify Android App Bundle signature",
             )?;
@@ -1966,17 +1887,14 @@ impl IosSigningCleanup {
             .journal_path
             .take()
             .expect("journal path checked before cleanup");
-        match fs::remove_file(&journal_path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            Err(error) => {
-                self.journal_path = Some(journal_path.clone());
-                Err(anyhow::anyhow!(
-                    "failed to remove iOS cleanup journal {}: {error}",
-                    journal_path.display()
-                ))
-            }
+        if let Err(error) = remove_file_if_exists(&journal_path) {
+            self.journal_path = Some(journal_path.clone());
+            anyhow::bail!(
+                "failed to remove iOS cleanup journal {}: {error}",
+                journal_path.display()
+            );
         }
+        Ok(())
     }
 }
 
@@ -2002,7 +1920,7 @@ impl IosSigningLock {
     }
 
     fn acquire_at(path: &Path) -> anyhow::Result<Self> {
-        let file = fs::OpenOptions::new()
+        let file = OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
@@ -2014,13 +1932,12 @@ impl IosSigningLock {
     }
 }
 
-fn run_security_command(args: &[&str]) -> anyhow::Result<String> {
-    run_security_command_with_strings(
-        &args
-            .iter()
-            .map(|value| value.to_string())
-            .collect::<Vec<_>>(),
-    )
+fn ios_signing_mode_str(mode: oore_contract::IosSigningMode) -> &'static str {
+    match mode {
+        oore_contract::IosSigningMode::Manual => "manual",
+        oore_contract::IosSigningMode::Api => "api",
+        oore_contract::IosSigningMode::Hybrid => "hybrid",
+    }
 }
 
 fn require_ios_signing_user_session() -> anyhow::Result<()> {
@@ -2038,64 +1955,79 @@ fn require_gui_login_session(purpose: &str) -> anyhow::Result<()> {
         output.status.success(),
         "{purpose} requires an active macOS login session. Log into the runner account and retry the build"
     );
-    if is_managed_system_runner() {
-        active_gui_session_process_id(uid, purpose)?;
+    if std::env::var_os("XPC_SERVICE_NAME").is_some_and(|name| name == MANAGED_RUNNER_SERVICE_LABEL)
+    {
+        let output = Command::new("/usr/bin/pgrep")
+            .args(["-u", &uid.to_string(), "-x", "Dock"])
+            .output()
+            .context("failed to inspect the runner account GUI session")?;
+        let has_dock = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.trim().parse::<u32>().ok())
+            .any(|pid| pid > 0);
+        anyhow::ensure!(
+            has_dock,
+            "{purpose} requires an active macOS login session. Log into the runner account and retry the build"
+        );
     }
     Ok(())
 }
 
-fn is_managed_system_runner() -> bool {
-    std::env::var_os("XPC_SERVICE_NAME").is_some_and(|name| name == MANAGED_RUNNER_SERVICE_LABEL)
-}
-
-fn active_gui_session_process_id(uid: u32, purpose: &str) -> anyhow::Result<u32> {
-    let output = Command::new("/usr/bin/pgrep")
-        .args(["-u", &uid.to_string(), "-x", "Dock"])
-        .output()
-        .context("failed to inspect the runner account GUI session")?;
-    let pid = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .find_map(|line| line.trim().parse::<u32>().ok())
-        .filter(|pid| *pid > 0);
-    pid.ok_or_else(|| {
-        anyhow::anyhow!(
-            "{purpose} requires an active macOS login session. Log into the runner account and retry the build"
-        )
-    })
-}
-
-fn ios_signing_command(program: &str, args: &[String]) -> Command {
-    let mut command = Command::new(program);
-    command.args(args);
-    command
-}
-
-fn run_security_command_with_strings(args: &[String]) -> anyhow::Result<String> {
-    let output = ios_signing_command("/usr/bin/security", args)
+fn run_security(
+    args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
+) -> anyhow::Result<String> {
+    let output = Command::new("/usr/bin/security")
+        .args(args)
         .output()
         .map_err(|e| anyhow::anyhow!("failed to execute security command: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("security command failed: {stderr}");
-    }
+    anyhow::ensure!(
+        output.status.success(),
+        "security command failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Ok(String::from_utf8_lossy_owned(output.stdout))
+}
+
+fn run_ios_signing_tool(
+    program: &str,
+    args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
+    action: &str,
+) -> anyhow::Result<String> {
+    let output = Command::new(program)
+        .args(args)
+        .output()
+        .map_err(|error| anyhow::anyhow!("failed to {action}: {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let mut detail = if stderr.is_empty() { stdout } else { stderr };
+        if detail.contains("errSecInternalComponent")
+            || detail.contains("User interaction is not allowed")
+        {
+            detail.push_str(
+                "; the build keychain could not authorize non-interactive signing. Re-import the signing credential in Oore and retry the build",
+            );
+        }
+        anyhow::bail!("failed to {action}: {detail}");
+    }
+    Ok(stdout)
 }
 
 fn cleanup_ios_signing_state(journal: &IosCleanupJournal) -> anyhow::Result<()> {
     let mut errors = Vec::new();
     let keychain_path = journal.keychain_path.display().to_string();
     if let Some(original_default_keychain) = &journal.original_default_keychain {
-        match run_security_command(&["default-keychain", "-d", "user"]) {
+        match run_security(["default-keychain", "-d", "user"]) {
             Ok(output)
-                if parse_keychain_list(&output).into_iter().next().as_deref()
+                if parse_keychain_list(&output).first().map(String::as_str)
                     == Some(keychain_path.as_str()) =>
             {
-                if let Err(error) = run_security_command_with_strings(&[
-                    "default-keychain".to_string(),
-                    "-d".to_string(),
-                    "user".to_string(),
-                    "-s".to_string(),
-                    original_default_keychain.clone(),
+                if let Err(error) = run_security([
+                    "default-keychain",
+                    "-d",
+                    "user",
+                    "-s",
+                    original_default_keychain,
                 ]) {
                     errors.push(format!("failed to restore default keychain: {error:#}"));
                 }
@@ -2104,27 +2036,22 @@ fn cleanup_ios_signing_state(journal: &IosCleanupJournal) -> anyhow::Result<()> 
             Err(error) => errors.push(format!("failed to inspect default keychain: {error:#}")),
         }
 
-        match run_security_command(&["list-keychains", "-d", "user"]) {
+        match run_security(["list-keychains", "-d", "user"]) {
             Ok(output) => {
-                let current_keychains = parse_keychain_list(&output);
-                if current_keychains.iter().any(|path| path == &keychain_path)
-                    && let Err(error) = run_security_command_with_strings(
-                        &[
-                            "list-keychains".to_string(),
-                            "-d".to_string(),
-                            "user".to_string(),
-                            "-s".to_string(),
-                        ]
-                        .into_iter()
-                        .chain(
-                            current_keychains
-                                .into_iter()
-                                .filter(|path| path != &keychain_path),
-                        )
-                        .collect::<Vec<_>>(),
-                    )
-                {
-                    errors.push(format!("failed to restore keychain search list: {error:#}"));
+                let current = parse_keychain_list(&output);
+                if current.iter().any(|path| path == &keychain_path) {
+                    let retained: Vec<&str> = current
+                        .iter()
+                        .filter(|path| *path != &keychain_path)
+                        .map(String::as_str)
+                        .collect();
+                    if let Err(error) = run_security(
+                        ["list-keychains", "-d", "user", "-s"]
+                            .into_iter()
+                            .chain(retained),
+                    ) {
+                        errors.push(format!("failed to restore keychain search list: {error:#}"));
+                    }
                 }
             }
             Err(error) => errors.push(format!("failed to inspect keychain search list: {error:#}")),
@@ -2132,58 +2059,38 @@ fn cleanup_ios_signing_state(journal: &IosCleanupJournal) -> anyhow::Result<()> 
     }
 
     if journal.keychain_path.exists() {
-        if let Err(error) =
-            run_security_command_with_strings(&["delete-keychain".to_string(), keychain_path])
-        {
+        if let Err(error) = run_security(["delete-keychain", &keychain_path]) {
             errors.push(format!("failed to delete build keychain: {error:#}"));
         }
-        match fs::remove_file(&journal.keychain_path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => errors.push(format!(
+        if let Err(error) = remove_file_if_exists(&journal.keychain_path) {
+            errors.push(format!(
                 "failed to remove iOS signing keychain {}: {error}",
                 journal.keychain_path.display()
-            )),
+            ));
         }
     }
 
     for profile in &journal.installed_profiles {
-        match fs::remove_file(profile) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => errors.push(format!(
+        if let Err(error) = remove_file_if_exists(profile) {
+            errors.push(format!(
                 "failed to remove installed provisioning profile {}: {error}",
                 profile.display()
-            )),
+            ));
         }
     }
 
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        anyhow::bail!(errors.join("; "))
-    }
+    anyhow::ensure!(errors.is_empty(), "{}", errors.join("; "));
+    Ok(())
 }
 
 fn write_ios_cleanup_journal(path: &Path, journal: &IosCleanupJournal) -> anyhow::Result<()> {
     let bytes = serde_json::to_vec(journal)?;
-    let temporary_path = path.with_extension("tmp");
-    write_private_file(&temporary_path, &bytes).map_err(|error| {
+    write_private_atomic(path, &path.with_extension("tmp"), &bytes, true).map_err(|error| {
         anyhow::anyhow!(
             "failed to write iOS cleanup journal {}: {error}",
-            temporary_path.display()
-        )
-    })?;
-    fs::rename(&temporary_path, path).map_err(|error| {
-        anyhow::anyhow!(
-            "failed to publish iOS cleanup journal {}: {error}",
             path.display()
         )
-    })?;
-    if let Some(parent) = path.parent() {
-        fs::File::open(parent)?.sync_all()?;
-    }
-    Ok(())
+    })
 }
 
 fn parse_keychain_list(raw: &str) -> Vec<String> {
@@ -2209,36 +2116,29 @@ fn is_missing_legacy_oore_keychain(path: &str) -> bool {
     if path.exists() {
         return false;
     }
-
-    let relative = path
+    let Ok(relative) = path
         .strip_prefix("/private/tmp")
-        .or_else(|_| path.strip_prefix("/tmp"));
-    let Ok(relative) = relative else {
+        .or_else(|_| path.strip_prefix("/tmp"))
+    else {
         return false;
     };
-    let components = relative.components().collect::<Vec<_>>();
-    components.len() == 5
-        && matches!(
-            components[0],
-            Component::Normal(name) if name == "oore-builds" || name == "oore-builds.noindex"
-        )
-        && matches!(components[1], Component::Normal(_))
-        && matches!(components[2], Component::Normal(name) if name == ".oore")
-        && matches!(components[3], Component::Normal(name) if name == "ios-signing")
-        && matches!(
-            components[4],
-            Component::Normal(name) if name == "oore-ci-build.keychain-db"
-        )
+    let c: Vec<_> = relative.components().collect();
+    c.len() == 5
+        && matches!(c[0], Component::Normal(n) if n == "oore-builds" || n == "oore-builds.noindex")
+        && matches!(c[1], Component::Normal(_))
+        && matches!(c[2], Component::Normal(n) if n == ".oore")
+        && matches!(c[3], Component::Normal(n) if n == "ios-signing")
+        && matches!(c[4], Component::Normal(n) if n == "oore-ci-build.keychain-db")
 }
 
 #[cfg(target_os = "macos")]
 fn remove_missing_legacy_oore_keychains_from_search_list() -> anyhow::Result<usize> {
-    let current = parse_keychain_list(&run_security_command(&["list-keychains", "-d", "user"])?);
-    let retained = current
+    let current = parse_keychain_list(&run_security(["list-keychains", "-d", "user"])?);
+    let retained: Vec<&str> = current
         .iter()
         .filter(|path| !is_missing_legacy_oore_keychain(path))
-        .cloned()
-        .collect::<Vec<_>>();
+        .map(String::as_str)
+        .collect();
     let removed = current.len().saturating_sub(retained.len());
     if removed == 0 {
         return Ok(0);
@@ -2247,17 +2147,11 @@ fn remove_missing_legacy_oore_keychains_from_search_list() -> anyhow::Result<usi
         !retained.is_empty(),
         "refusing to replace the user keychain search list with an empty list"
     );
-
-    let args = [
-        "list-keychains".to_string(),
-        "-d".to_string(),
-        "user".to_string(),
-        "-s".to_string(),
-    ]
-    .into_iter()
-    .chain(retained)
-    .collect::<Vec<_>>();
-    run_security_command_with_strings(&args)?;
+    run_security(
+        ["list-keychains", "-d", "user", "-s"]
+            .into_iter()
+            .chain(retained),
+    )?;
     Ok(removed)
 }
 
@@ -2279,8 +2173,7 @@ fn parse_distribution_certificate(raw: &str) -> Option<(String, String)> {
             .lines()
             .find_map(|line| line.trim().strip_prefix("SHA-1 hash:"))?
             .trim();
-        (sha1.len() == 40 && sha1.chars().all(|ch| ch.is_ascii_hexdigit()))
-            .then(|| (sha1.to_string(), name.to_string()))
+        is_hex_of_len(sha1, 40).then(|| (sha1.to_string(), name.to_string()))
     })
 }
 
@@ -2303,11 +2196,8 @@ fn choose_ios_export_method(help_text: &str, export_method: IosExportMethod) -> 
 }
 
 fn resolve_ios_export_method(export_method: IosExportMethod) -> String {
-    let help_text = match Command::new("xcodebuild").arg("-help").output() {
-        Ok(output) if output.status.success() => String::from_utf8_lossy_owned(output.stdout),
-        _ => String::new(),
-    };
-    choose_ios_export_method(&help_text, export_method).to_string()
+    let help = command_stdout("xcodebuild", &["-help"]).unwrap_or_default();
+    choose_ios_export_method(&help, export_method).to_string()
 }
 
 fn decode_runner_b64(value: &str, field_name: &str) -> anyhow::Result<Vec<u8>> {
@@ -2329,13 +2219,12 @@ fn safe_ios_signing_filename(
         trimmed
     };
     let mut components = Path::new(candidate).components();
-    let is_single_normal_component =
+    let single_normal =
         matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none();
-
-    if !is_single_normal_component || candidate.contains('/') || candidate.contains('\\') {
-        anyhow::bail!("{field_name} must be a filename, not a path");
-    }
-
+    anyhow::ensure!(
+        single_normal && !candidate.contains(['/', '\\']),
+        "{field_name} must be a filename, not a path"
+    );
     Ok(candidate.to_string())
 }
 
@@ -2346,20 +2235,15 @@ fn write_export_options_plist(
     mapping: &[(String, String)],
     signing_identity_sha1: Option<&str>,
 ) -> anyhow::Result<()> {
-    let mut provisioning_dict = String::new();
-    for (bundle_id, profile) in mapping {
-        provisioning_dict.push_str("    <key>");
-        provisioning_dict.push_str(bundle_id);
-        provisioning_dict.push_str("</key>\n");
-        provisioning_dict.push_str("    <string>");
-        provisioning_dict.push_str(profile);
-        provisioning_dict.push_str("</string>\n");
-    }
-
+    let provisioning_dict: String = mapping
+        .iter()
+        .map(|(bundle_id, profile)| {
+            format!("    <key>{bundle_id}</key>\n    <string>{profile}</string>\n")
+        })
+        .collect();
     let signing_cert_entry = signing_identity_sha1.map_or_default(|sha1| {
         format!("  <key>signingCertificate</key>\n  <string>{sha1}</string>\n")
     });
-
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -2392,101 +2276,79 @@ fn install_ios_signing_bundle(
     signing_workspace: &Path,
     bundle: &RunnerIosSigningBundle,
 ) -> anyhow::Result<(IosSigningMaterialization, IosSigningCleanup)> {
-    install_ios_signing_bundle_with_session_check(
-        signing_workspace,
-        bundle,
-        require_ios_signing_user_session,
-    )
-}
-
-fn install_ios_signing_bundle_with_session_check(
-    signing_workspace: &Path,
-    bundle: &RunnerIosSigningBundle,
-    require_session: impl FnOnce() -> anyhow::Result<()>,
-) -> anyhow::Result<(IosSigningMaterialization, IosSigningCleanup)> {
-    require_session()?;
-    if bundle.team_id.trim().is_empty() {
-        anyhow::bail!("iOS signing bundle team_id is empty");
-    }
-    if bundle.p12_base64.trim().is_empty() {
-        anyhow::bail!("iOS signing bundle p12 payload is empty");
-    }
-    if bundle.p12_password.trim().is_empty() {
-        anyhow::bail!("iOS signing bundle p12 password is empty");
-    }
-    if bundle.provisioning_profiles.is_empty() {
-        anyhow::bail!("iOS signing bundle has no provisioning profiles");
-    }
+    require_ios_signing_user_session()?;
+    anyhow::ensure!(
+        !bundle.team_id.trim().is_empty(),
+        "iOS signing bundle team_id is empty"
+    );
+    anyhow::ensure!(
+        !bundle.p12_base64.trim().is_empty(),
+        "iOS signing bundle p12 payload is empty"
+    );
+    anyhow::ensure!(
+        !bundle.p12_password.trim().is_empty(),
+        "iOS signing bundle p12 password is empty"
+    );
+    anyhow::ensure!(
+        !bundle.provisioning_profiles.is_empty(),
+        "iOS signing bundle has no provisioning profiles"
+    );
 
     let signing_dir = signing_workspace.join(IOS_SIGNING_DIR);
-    fs::create_dir_all(&signing_dir).map_err(|e| {
-        anyhow::anyhow!(
-            "failed to create iOS signing working directory {}: {e}",
-            signing_dir.display()
-        )
-    })?;
-
-    let p12_filename =
-        safe_ios_signing_filename(&bundle.p12_filename, "distribution.p12", "p12_filename")?;
-    let p12_path = signing_dir.join(p12_filename);
-    let p12_bytes = decode_runner_b64(&bundle.p12_base64, "p12")?;
-    if p12_bytes.is_empty() {
-        anyhow::bail!("decoded iOS p12 is empty");
-    }
-    fs::write(&p12_path, p12_bytes)
-        .map_err(|e| anyhow::anyhow!("failed to write p12 {}: {e}", p12_path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&p12_path, fs::Permissions::from_mode(0o600));
-    }
-
     let profile_work_dir = signing_dir.join("profiles");
     fs::create_dir_all(&profile_work_dir).map_err(|e| {
         anyhow::anyhow!(
-            "failed to create profile work directory {}: {e}",
+            "failed to create iOS signing working directory {}: {e}",
             profile_work_dir.display()
         )
     })?;
 
-    let keychain_password = random_password_hex();
-    let keychain_path = signing_dir.join("oore-ci-build.keychain-db");
-    let keychain_path_str = keychain_path.display().to_string();
-    let mut prepared_profiles = Vec::new();
+    let p12_path = signing_dir.join(safe_ios_signing_filename(
+        &bundle.p12_filename,
+        "distribution.p12",
+        "p12_filename",
+    )?);
+    let p12_bytes = decode_runner_b64(&bundle.p12_base64, "p12")?;
+    anyhow::ensure!(!p12_bytes.is_empty(), "decoded iOS p12 is empty");
+    write_private_file(&p12_path, &p12_bytes)
+        .map_err(|e| anyhow::anyhow!("failed to write p12 {}: {e}", p12_path.display()))?;
+
+    let mut bundle_profile_mapping = Vec::new();
+    let mut bundle_profile_paths = Vec::new();
     for profile in &bundle.provisioning_profiles {
-        if profile.bundle_id.trim().is_empty() {
-            anyhow::bail!("iOS signing bundle has profile with empty bundle_id");
-        }
+        anyhow::ensure!(
+            !profile.bundle_id.trim().is_empty(),
+            "iOS signing bundle has profile with empty bundle_id"
+        );
         let profile_bytes = decode_runner_b64(
             &profile.profile_base64,
             &format!("provisioning profile '{}'", profile.bundle_id),
         )?;
-        if profile_bytes.is_empty() {
-            anyhow::bail!(
-                "decoded provisioning profile '{}' is empty",
-                profile.bundle_id
-            );
-        }
-
-        let fallback_profile_name = format!("{}.mobileprovision", profile.bundle_id);
-        let work_file_name = safe_ios_signing_filename(
+        anyhow::ensure!(
+            !profile_bytes.is_empty(),
+            "decoded provisioning profile '{}' is empty",
+            profile.bundle_id
+        );
+        let work_path = profile_work_dir.join(safe_ios_signing_filename(
             &profile.profile_filename,
-            &fallback_profile_name,
+            &format!("{}.mobileprovision", profile.bundle_id),
             "profile_filename",
-        )?;
-        let work_path = profile_work_dir.join(work_file_name);
+        )?);
         write_private_file(&work_path, &profile_bytes).map_err(|error| {
             anyhow::anyhow!("failed to write profile {}: {error}", work_path.display())
         })?;
-
         let profile_ref = profile
             .profile_uuid
             .clone()
             .or_else(|| profile.profile_name.clone())
             .unwrap_or_else(|| hex::encode(Sha256::digest(&profile_bytes)));
-        prepared_profiles.push((profile.bundle_id.clone(), profile_ref, work_path));
+        bundle_profile_mapping.push((profile.bundle_id.clone(), profile_ref));
+        bundle_profile_paths.push((profile.bundle_id.clone(), work_path));
     }
 
+    let keychain_password = random_password_hex();
+    let keychain_path = signing_dir.join("oore-ci-build.keychain-db");
+    let kc = keychain_path.display().to_string();
     let lock = IosSigningLock::acquire()?;
     let mut journal = IosCleanupJournal {
         keychain_path: keychain_path.clone(),
@@ -2498,46 +2360,18 @@ fn install_ios_signing_bundle_with_session_check(
     write_ios_cleanup_journal(&journal_path, &journal)?;
 
     let install_result: anyhow::Result<IosSigningMaterialization> = (|| {
-        let mut bundle_profile_mapping = Vec::new();
-        let mut bundle_profile_paths = Vec::new();
-        for (bundle_id, profile_ref, work_path) in &prepared_profiles {
-            bundle_profile_mapping.push((bundle_id.clone(), profile_ref.clone()));
-            bundle_profile_paths.push((bundle_id.clone(), work_path.clone()));
-        }
-
-        run_security_command_with_strings(&[
-            "create-keychain".to_string(),
-            "-p".to_string(),
-            keychain_password.clone(),
-            keychain_path_str.clone(),
-        ])?;
-
-        run_security_command_with_strings(&[
-            "set-keychain-settings".to_string(),
-            "-lut".to_string(),
-            "21600".to_string(),
-            keychain_path_str.clone(),
-        ])?;
-        run_security_command_with_strings(&[
-            "unlock-keychain".to_string(),
-            "-p".to_string(),
-            keychain_password.clone(),
-            keychain_path_str.clone(),
-        ])?;
-        run_security_command_with_strings(&[
-            "set-keychain-settings".to_string(),
-            "-lut".to_string(),
-            "21600".to_string(),
-            keychain_path_str.clone(),
-        ])?;
+        run_security(["create-keychain", "-p", &keychain_password, &kc])?;
+        run_security(["set-keychain-settings", "-lut", "21600", &kc])?;
+        run_security(["unlock-keychain", "-p", &keychain_password, &kc])?;
+        run_security(["set-keychain-settings", "-lut", "21600", &kc])?;
 
         let original_default_keychain =
-            parse_keychain_list(&run_security_command(&["default-keychain", "-d", "user"])?)
+            parse_keychain_list(&run_security(["default-keychain", "-d", "user"])?)
                 .into_iter()
                 .next()
                 .context("user keychain domain has no default keychain")?;
         let original_keychains =
-            parse_keychain_list(&run_security_command(&["list-keychains", "-d", "user"])?);
+            parse_keychain_list(&run_security(["list-keychains", "-d", "user"])?);
         anyhow::ensure!(
             !original_keychains.is_empty(),
             "user keychain search list is empty"
@@ -2545,59 +2379,39 @@ fn install_ios_signing_bundle_with_session_check(
         journal.original_default_keychain = Some(original_default_keychain);
         journal.original_keychains = original_keychains.clone();
         write_ios_cleanup_journal(&journal_path, &journal)?;
-        run_security_command_with_strings(
-            &[
-                "list-keychains".to_string(),
-                "-d".to_string(),
-                "user".to_string(),
-                "-s".to_string(),
-                keychain_path_str.clone(),
-            ]
-            .into_iter()
-            .chain(original_keychains)
-            .collect::<Vec<_>>(),
+
+        run_security(
+            ["list-keychains", "-d", "user", "-s", &kc]
+                .into_iter()
+                .chain(original_keychains.iter().map(String::as_str)),
         )?;
-        run_security_command_with_strings(&[
-            "default-keychain".to_string(),
-            "-d".to_string(),
-            "user".to_string(),
-            "-s".to_string(),
-            keychain_path_str.clone(),
-        ])?;
-
-        run_security_command_with_strings(&ios_keychain_import_arguments(
-            &p12_path,
-            &keychain_path,
+        run_security(["default-keychain", "-d", "user", "-s", &kc])?;
+        let p12 = p12_path.display().to_string();
+        run_security([
+            "import",
+            &p12,
+            "-f",
+            "pkcs12",
+            "-k",
+            &kc,
+            "-P",
             &bundle.p12_password,
-        ))?;
-
-        run_security_command_with_strings(&[
-            "set-key-partition-list".to_string(),
-            "-S".to_string(),
-            "apple-tool:,apple:,codesign:".to_string(),
-            "-s".to_string(),
-            "-k".to_string(),
-            keychain_password.clone(),
-            keychain_path_str.clone(),
+            "-T",
+            "/usr/bin/codesign",
         ])?;
-
-        run_security_command_with_strings(&[
-            "find-key".to_string(),
-            "-s".to_string(),
-            "-t".to_string(),
-            "private".to_string(),
-            keychain_path_str.clone(),
-        ])
-        .map_err(|error| {
+        run_security([
+            "set-key-partition-list",
+            "-S",
+            "apple-tool:,apple:,codesign:",
+            "-s",
+            "-k",
+            &keychain_password,
+            &kc,
+        ])?;
+        run_security(["find-key", "-s", "-t", "private", &kc]).map_err(|error| {
             anyhow::anyhow!("no sign-capable private key found after importing p12: {error}")
         })?;
-
-        let certificates = run_security_command_with_strings(&[
-            "find-certificate".to_string(),
-            "-a".to_string(),
-            "-Z".to_string(),
-            keychain_path_str.clone(),
-        ])?;
+        let certificates = run_security(["find-certificate", "-a", "-Z", &kc])?;
         let (signing_identity_sha1, signing_identity_name) =
             parse_distribution_certificate(&certificates).ok_or_else(|| {
                 anyhow::anyhow!(
@@ -2606,33 +2420,30 @@ fn install_ios_signing_bundle_with_session_check(
                 )
             })?;
 
-        let signing_preflight_path = signing_dir.join("oore-signing-preflight");
-        fs::copy("/usr/bin/true", &signing_preflight_path).map_err(|error| {
+        let preflight_path = signing_dir.join("oore-signing-preflight");
+        fs::copy("/usr/bin/true", &preflight_path).map_err(|error| {
             anyhow::anyhow!("failed to prepare iOS signing identity preflight: {error}")
         })?;
+        let preflight = preflight_path.display().to_string();
         run_ios_signing_tool(
             "/usr/bin/codesign",
-            vec![
-                "--force".to_string(),
-                "--sign".to_string(),
-                signing_identity_sha1.clone(),
-                "--keychain".to_string(),
-                keychain_path_str.clone(),
-                "--timestamp=none".to_string(),
-                signing_preflight_path.display().to_string(),
+            [
+                "--force",
+                "--sign",
+                &signing_identity_sha1,
+                "--keychain",
+                &kc,
+                "--timestamp=none",
+                &preflight,
             ],
             "use the imported iOS signing identity from the build keychain",
         )?;
         run_ios_signing_tool(
             "/usr/bin/codesign",
-            vec![
-                "--verify".to_string(),
-                "--strict".to_string(),
-                signing_preflight_path.display().to_string(),
-            ],
+            ["--verify", "--strict", &preflight],
             "verify imported iOS signing identity access",
         )?;
-        let _ = fs::remove_file(signing_preflight_path);
+        let _ = fs::remove_file(preflight_path);
 
         let effective_export_method = resolve_ios_export_method(bundle.export_method);
         let export_options_plist_path = signing_dir.join("ExportOptions.plist");
@@ -2677,45 +2488,6 @@ fn install_ios_signing_bundle_with_session_check(
     }
 }
 
-fn ios_keychain_import_arguments(
-    p12_path: &Path,
-    keychain_path: &Path,
-    password: &str,
-) -> Vec<String> {
-    vec![
-        "import".to_string(),
-        p12_path.display().to_string(),
-        "-f".to_string(),
-        "pkcs12".to_string(),
-        "-k".to_string(),
-        keychain_path.display().to_string(),
-        "-P".to_string(),
-        password.to_string(),
-        "-T".to_string(),
-        "/usr/bin/codesign".to_string(),
-    ]
-}
-
-fn run_ios_signing_tool(program: &str, args: Vec<String>, action: &str) -> anyhow::Result<String> {
-    let output = ios_signing_command(program, &args)
-        .output()
-        .map_err(|error| anyhow::anyhow!("failed to {action}: {error}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        let mut detail = if stderr.is_empty() { stdout } else { stderr };
-        if detail.contains("errSecInternalComponent")
-            || detail.contains("User interaction is not allowed")
-        {
-            detail.push_str(
-                "; the build keychain could not authorize non-interactive signing. Re-import the signing credential in Oore and retry the build",
-            );
-        }
-        anyhow::bail!("failed to {action}: {detail}");
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
 fn collect_paths_with_extension(
     root: &Path,
     extension: &str,
@@ -2724,8 +2496,7 @@ fn collect_paths_with_extension(
     for entry in fs::read_dir(root)
         .map_err(|error| anyhow::anyhow!("failed to inspect {}: {error}", root.display()))?
     {
-        let entry = entry?;
-        let path = entry.path();
+        let path = entry?.path();
         if path.is_dir() {
             if matches!(
                 path.file_name().and_then(|value| value.to_str()),
@@ -2747,11 +2518,7 @@ fn find_newest_path_with_extension(root: &Path, extension: &str) -> anyhow::Resu
     collect_paths_with_extension(root, extension, &mut candidates)?;
     candidates
         .into_iter()
-        .max_by_key(|path| {
-            fs::metadata(path)
-                .and_then(|metadata| metadata.modified())
-                .ok()
-        })
+        .max_by_key(|path| fs::metadata(path).and_then(|m| m.modified()).ok())
         .ok_or_else(|| {
             anyhow::anyhow!(
                 "no .{extension} bundle was produced under {}",
@@ -2777,30 +2544,25 @@ fn find_direct_path_with_extension(root: &Path, extension: &str) -> anyhow::Resu
 }
 
 fn read_apple_bundle_identifier(bundle_path: &Path) -> anyhow::Result<String> {
+    let plist = bundle_path.join("Info.plist");
     run_ios_signing_tool(
         "/usr/libexec/PlistBuddy",
-        vec![
-            "-c".to_string(),
-            "Print :CFBundleIdentifier".to_string(),
-            bundle_path.join("Info.plist").display().to_string(),
+        [
+            "-c",
+            "Print :CFBundleIdentifier",
+            &plist.display().to_string(),
         ],
         &format!("read bundle identifier from {}", bundle_path.display()),
     )
 }
 
 fn read_apple_bundle_value(bundle_path: &Path, key: &str) -> Option<String> {
-    let output = Command::new("/usr/libexec/PlistBuddy")
-        .args([
-            "-c".to_string(),
-            format!("Print :{key}"),
-            bundle_path.join("Info.plist").display().to_string(),
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let plist = bundle_path.join("Info.plist").display().to_string();
+    let out = command_stdout(
+        "/usr/libexec/PlistBuddy",
+        &["-c", &format!("Print :{key}"), &plist],
+    )?;
+    let value = out.trim().to_string();
     (!value.is_empty()).then_some(value)
 }
 
@@ -2811,19 +2573,17 @@ fn read_ios_app_metadata(bundle_path: &Path) -> anyhow::Result<IosAppMetadata> {
         .or_else(|| {
             bundle_path
                 .file_stem()
-                .and_then(|value| value.to_str())
+                .and_then(|v| v.to_str())
                 .map(str::to_string)
         })
         .ok_or_else(|| anyhow::anyhow!("app bundle is missing a display name"))?;
     let version = read_apple_bundle_value(bundle_path, "CFBundleShortVersionString")
         .ok_or_else(|| anyhow::anyhow!("app bundle is missing CFBundleShortVersionString"))?;
-    let build_number = read_apple_bundle_value(bundle_path, "CFBundleVersion")
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "The app has no build number (CFBundleVersion is missing from its Info.plist). In a Flutter app, set version: {version}+N in pubspec.yaml with N a whole number such as 12; in a native app, set Current Project Version in Xcode."
-            )
-        })?;
-
+    let build_number = read_apple_bundle_value(bundle_path, "CFBundleVersion").ok_or_else(|| {
+        anyhow::anyhow!(
+            "The app has no build number (CFBundleVersion is missing from its Info.plist). In a Flutter app, set version: {version}+N in pubspec.yaml with N a whole number such as 12; in a native app, set Current Project Version in Xcode."
+        )
+    })?;
     Ok(IosAppMetadata {
         bundle_identifier,
         display_name,
@@ -2848,29 +2608,18 @@ fn profile_path_for_bundle<'a>(
 
 fn extract_profile_entitlements(profile_path: &Path, output_path: &Path) -> anyhow::Result<()> {
     let decoded_path = output_path.with_extension("profile.plist");
+    let profile = profile_path.display().to_string();
+    let decoded = decoded_path.display().to_string();
+    let output = output_path.display().to_string();
     run_ios_signing_tool(
         "/usr/bin/security",
-        vec![
-            "cms".to_string(),
-            "-D".to_string(),
-            "-i".to_string(),
-            profile_path.display().to_string(),
-            "-o".to_string(),
-            decoded_path.display().to_string(),
-        ],
-        &format!("decode provisioning profile {}", profile_path.display()),
+        ["cms", "-D", "-i", &profile, "-o", &decoded],
+        &format!("decode provisioning profile {profile}"),
     )?;
     run_ios_signing_tool(
         "/usr/bin/plutil",
-        vec![
-            "-extract".to_string(),
-            "Entitlements".to_string(),
-            "xml1".to_string(),
-            "-o".to_string(),
-            output_path.display().to_string(),
-            decoded_path.display().to_string(),
-        ],
-        &format!("extract entitlements from {}", profile_path.display()),
+        ["-extract", "Entitlements", "xml1", "-o", &output, &decoded],
+        &format!("extract entitlements from {profile}"),
     )?;
     let _ = fs::remove_file(decoded_path);
     Ok(())
@@ -2881,24 +2630,22 @@ fn codesign_path(
     materialization: &IosSigningMaterialization,
     entitlements: Option<&Path>,
 ) -> anyhow::Result<()> {
+    let kc = materialization.keychain_path.display().to_string();
+    let target = path.display().to_string();
+    let ent_str = entitlements.map(|p| p.display().to_string());
     let mut args = vec![
-        "--force".to_string(),
-        "--sign".to_string(),
-        materialization.signing_identity_sha1.clone(),
-        "--keychain".to_string(),
-        materialization.keychain_path.display().to_string(),
-        "--timestamp=none".to_string(),
+        "--force",
+        "--sign",
+        &materialization.signing_identity_sha1,
+        "--keychain",
+        &kc,
+        "--timestamp=none",
     ];
-    if let Some(entitlements) = entitlements {
-        args.push("--entitlements".to_string());
-        args.push(entitlements.display().to_string());
+    if let Some(ent) = ent_str.as_deref() {
+        args.extend(["--entitlements", ent]);
     }
-    args.push(path.display().to_string());
-    run_ios_signing_tool(
-        "/usr/bin/codesign",
-        args,
-        &format!("sign {}", path.display()),
-    )?;
+    args.push(&target);
+    run_ios_signing_tool("/usr/bin/codesign", args, &format!("sign {target}"))?;
     Ok(())
 }
 
@@ -2906,17 +2653,14 @@ fn collect_nested_code(root: &Path, output: &mut Vec<PathBuf>) -> anyhow::Result
     for entry in fs::read_dir(root)
         .map_err(|error| anyhow::anyhow!("failed to inspect {}: {error}", root.display()))?
     {
-        let entry = entry?;
-        let path = entry.path();
+        let path = entry?.path();
+        let ext = path.extension().and_then(|value| value.to_str());
         if path.is_dir() {
             collect_nested_code(&path, output)?;
-            if matches!(
-                path.extension().and_then(|value| value.to_str()),
-                Some("framework" | "xpc")
-            ) {
+            if matches!(ext, Some("framework" | "xpc")) {
                 output.push(path);
             }
-        } else if path.extension().and_then(|value| value.to_str()) == Some("dylib") {
+        } else if ext == Some("dylib") {
             output.push(path);
         }
     }
@@ -2954,8 +2698,7 @@ fn manually_sign_ios_archive(
     materialization: &IosSigningMaterialization,
 ) -> anyhow::Result<SignedIosArchive> {
     let archive = find_newest_path_with_extension(workspace, "xcarchive")?;
-    let applications = archive.join("Products").join("Applications");
-    let app = find_direct_path_with_extension(&applications, "app")?;
+    let app = find_direct_path_with_extension(&archive.join("Products/Applications"), "app")?;
     let entitlements_dir = materialization
         .export_options_plist_path
         .parent()
@@ -2969,23 +2712,16 @@ fn manually_sign_ios_archive(
     for path in nested_code {
         codesign_path(&path, materialization, None)?;
     }
-
     for bundle in collect_provisioned_bundles_deepest_first(&app)? {
         provision_and_sign_bundle(&bundle, &entitlements_dir, materialization)?;
     }
 
+    let app_str = app.display().to_string();
     run_ios_signing_tool(
         "/usr/bin/codesign",
-        vec![
-            "--verify".to_string(),
-            "--deep".to_string(),
-            "--strict".to_string(),
-            "--verbose=2".to_string(),
-            app.display().to_string(),
-        ],
-        &format!("verify signed app {}", app.display()),
+        ["--verify", "--deep", "--strict", "--verbose=2", &app_str],
+        &format!("verify signed app {app_str}"),
     )?;
-
     let app_metadata = read_ios_app_metadata(&app)?;
 
     let package_root = entitlements_dir.join("package");
@@ -3000,10 +2736,7 @@ fn manually_sign_ios_archive(
     );
     run_ios_signing_tool(
         "/usr/bin/ditto",
-        vec![
-            app.display().to_string(),
-            packaged_app.display().to_string(),
-        ],
+        [app.as_os_str(), packaged_app.as_os_str()],
         "copy signed app into IPA payload",
     )?;
 
@@ -3015,22 +2748,18 @@ fn manually_sign_ios_archive(
     fs::create_dir_all(&ipa_dir)?;
     let ipa_path = ipa_dir.join(format!(
         "{}.ipa",
-        app.file_stem()
-            .and_then(|value| value.to_str())
-            .unwrap_or("Runner")
+        app.file_stem().and_then(|v| v.to_str()).unwrap_or("Runner")
     ));
-    if ipa_path.exists() {
-        fs::remove_file(&ipa_path)?;
-    }
+    remove_file_if_exists(&ipa_path)?;
     run_ios_signing_tool(
         "/usr/bin/ditto",
-        vec![
-            "-c".to_string(),
-            "-k".to_string(),
-            "--sequesterRsrc".to_string(),
-            "--keepParent".to_string(),
-            payload.display().to_string(),
-            ipa_path.display().to_string(),
+        [
+            "-c",
+            "-k",
+            "--sequesterRsrc",
+            "--keepParent",
+            &payload.display().to_string(),
+            &ipa_path.display().to_string(),
         ],
         "package signed IPA",
     )?;
@@ -3052,11 +2781,7 @@ fn ios_signing_prepared_marker(
         serde_json::json!({
             "event": "ios_signing_prepared",
             "source": source,
-            "mode": match bundle.mode {
-                oore_contract::IosSigningMode::Manual => "manual",
-                oore_contract::IosSigningMode::Api => "api",
-                oore_contract::IosSigningMode::Hybrid => "hybrid",
-            },
+            "mode": ios_signing_mode_str(bundle.mode),
             "team_id": bundle.team_id,
             "profiles_count": bundle.provisioning_profiles.len(),
             "export_options_plist_path": materialization.export_options_plist_path,
@@ -3069,26 +2794,14 @@ fn ios_signing_prepared_marker(
 
 fn is_ios_flutter_build_command(command: &str) -> bool {
     let args: Vec<&str> = command.split_whitespace().collect();
-    let has_flutter_target = |target: &str| -> bool {
-        args.windows(3)
-            .any(|window| window == ["flutter", "build", target])
-    };
-    has_flutter_target("ios") || has_flutter_target("ipa")
-}
-
-fn contains_flutter_build_target(args: &[String], target: &str) -> bool {
     args.windows(3)
-        .any(|window| window == ["flutter", "build", target])
+        .any(|w| w == ["flutter", "build", "ios"] || w == ["flutter", "build", "ipa"])
 }
 
 fn rewrite_flutter_ios_target_to_ipa(args: &mut [String]) -> bool {
     let mut rewritten = false;
-    for i in 0..args.len() {
-        if i + 2 < args.len()
-            && args[i] == "flutter"
-            && args[i + 1] == "build"
-            && args[i + 2] == "ios"
-        {
+    for i in 0..args.len().saturating_sub(2) {
+        if args[i] == "flutter" && args[i + 1] == "build" && args[i + 2] == "ios" {
             args[i + 2] = "ipa".to_string();
             rewritten = true;
         }
@@ -3120,27 +2833,18 @@ fn adapt_ios_command_for_signing(
     if !is_ios_flutter_build_command(command) {
         return Ok(command.to_string());
     }
-
-    let mut args: Vec<String> = command
-        .split_whitespace()
-        .map(|part| part.to_string())
-        .collect();
+    let mut args: Vec<String> = command.split_whitespace().map(str::to_string).collect();
     if args.len() < 3 {
         return Ok(command.to_string());
     }
-
-    if args.iter().any(|arg| arg == "--simulator") {
-        anyhow::bail!(
-            "iOS signing is enabled, but command uses --simulator which cannot produce installable ad-hoc IPA"
-        );
-    }
+    anyhow::ensure!(
+        !args.iter().any(|arg| arg == "--simulator"),
+        "iOS signing is enabled, but command uses --simulator which cannot produce installable ad-hoc IPA"
+    );
 
     // Oore exports with the signing identity's profiles, so the command's
     // own export flags are dropped. One that asks for the other kind of
     // export would silently build the wrong IPA, so it fails instead.
-    let contradicts = |value: &str| {
-        requested_export_method(value).is_some_and(|requested| requested != export_method)
-    };
     for (index, arg) in args.iter().enumerate() {
         let value = arg.strip_prefix("--export-method=").or_else(|| {
             (arg == "--export-method")
@@ -3148,7 +2852,7 @@ fn adapt_ios_command_for_signing(
                 .flatten()
         });
         if let Some(value) = value
-            && contradicts(value)
+            && requested_export_method(value).is_some_and(|req| req != export_method)
         {
             anyhow::bail!(
                 "The build command asks for --export-method {value}, but its iOS signing exports {} IPAs. Remove --export-method; the signing identity's profiles decide the export",
@@ -3157,50 +2861,47 @@ fn adapt_ios_command_for_signing(
         }
     }
 
-    let mut filtered_args = Vec::with_capacity(args.len());
-    let mut remove_next_value = false;
+    let mut filtered = Vec::with_capacity(args.len());
+    let mut skip_next = false;
     for arg in args {
-        if remove_next_value {
-            remove_next_value = false;
+        if std::mem::take(&mut skip_next) {
             continue;
         }
         if arg == "--export-method" || arg == "--export-options-plist" {
-            remove_next_value = true;
+            skip_next = true;
             continue;
         }
-        if arg == "--codesign"
-            || arg == "--no-codesign"
+        if matches!(arg.as_str(), "--codesign" | "--no-codesign")
             || arg.starts_with("--export-method=")
             || arg.starts_with("--export-options-plist=")
         {
             continue;
         }
-        filtered_args.push(arg);
+        filtered.push(arg);
     }
-    args = filtered_args;
+    args = filtered;
 
-    let rewrote_ios_target = rewrite_flutter_ios_target_to_ipa(&mut args);
-    if !rewrote_ios_target && !contains_flutter_build_target(&args, "ipa") {
-        anyhow::bail!(
-            "iOS signing is enabled, but command did not contain a Flutter iOS build target that can be rewritten to ipa export"
-        );
-    }
+    let rewrote = rewrite_flutter_ios_target_to_ipa(&mut args);
+    let has_ipa = args.windows(3).any(|w| w == ["flutter", "build", "ipa"]);
+    anyhow::ensure!(
+        rewrote || has_ipa,
+        "iOS signing is enabled, but command did not contain a Flutter iOS build target that can be rewritten to ipa export"
+    );
 
     // Xcode's certificate discovery is tied to a GUI security session on some
     // headless macOS runners. Build an unsigned archive first; Oore then embeds
     // the stored profiles and signs every nested bundle directly with the exact
     // managed identity and temporary keychain.
     args.push("--no-codesign".to_string());
-
     Ok(args.join(" "))
 }
 
 fn xcode_build_setting_identifier(value: &str) -> String {
     value
         .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || character == '_' {
-                character
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
             } else {
                 '_'
             }
@@ -3214,55 +2915,22 @@ fn normalize_stage_command_for_execution(
     dart_define_file: Option<&str>,
     ios_export_method: Option<IosExportMethod>,
 ) -> anyhow::Result<(String, bool)> {
-    let mut normalized_command = normalize_legacy_env_syntax(command);
-
+    let mut normalized = normalize_legacy_env_syntax(command);
     if stage_name == "build"
         && let Some(define_file) = dart_define_file
-        && is_flutter_build_command(&normalized_command)
+        && is_flutter_build_command(&normalized)
     {
-        normalized_command = with_dart_define_file(&normalized_command, define_file);
+        normalized = with_dart_define_file(&normalized, define_file);
     }
-
-    let mut ios_signing_command_applied = false;
+    let mut ios_applied = false;
     if stage_name == "build"
         && let Some(export_method) = ios_export_method
-        && is_ios_flutter_build_command(&normalized_command)
+        && is_ios_flutter_build_command(&normalized)
     {
-        normalized_command = adapt_ios_command_for_signing(&normalized_command, export_method)?;
-        ios_signing_command_applied = true;
+        normalized = adapt_ios_command_for_signing(&normalized, export_method)?;
+        ios_applied = true;
     }
-
-    Ok((normalized_command, ios_signing_command_applied))
-}
-
-async fn fetch_job_ios_signing(
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    build_id: &str,
-    signing_token: &str,
-) -> anyhow::Result<Option<RunnerIosSigningResponse>> {
-    let resp = client
-        .get(format!(
-            "{}/v1/runners/{}/jobs/{}/ios-signing",
-            daemon_url, config.runner_id, build_id
-        ))
-        .bearer_auth(&config.runner_token)
-        .header("x-oore-signing-token", signing_token)
-        .send()
-        .await?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        if body.trim().is_empty() {
-            anyhow::bail!("iOS signing lookup failed: {status}");
-        }
-        anyhow::bail!("iOS signing lookup failed: {status} {body}");
-    }
-
-    let payload: RunnerIosSigningResponse = resp.json().await?;
-    Ok(Some(payload))
+    Ok((normalized, ios_applied))
 }
 
 fn validate_ios_cleanup_journal(
@@ -3284,8 +2952,7 @@ fn validate_ios_cleanup_journal(
     anyhow::ensure!(
         journal.installed_profiles.iter().all(|path| {
             path.parent() == Some(profile_root.as_path())
-                && path.extension().and_then(|extension| extension.to_str())
-                    == Some("mobileprovision")
+                && path.extension().and_then(|e| e.to_str()) == Some("mobileprovision")
         }),
         "iOS cleanup journal contains an invalid provisioning profile path"
     );
@@ -3314,13 +2981,11 @@ fn ensure_legacy_workspace_has_no_residue(path: &Path) -> anyhow::Result<()> {
         path.display()
     );
     for entry in fs::read_dir(path)? {
-        let entry = entry?;
-        if entry.file_name() != SPOTLIGHT_NO_INDEX_SENTINEL {
-            anyhow::bail!(
-                "legacy runner workspace {} contains unreconciled build state; clean it before starting the runner",
-                path.display()
-            );
-        }
+        anyhow::ensure!(
+            entry?.file_name() == SPOTLIGHT_NO_INDEX_SENTINEL,
+            "legacy runner workspace {} contains unreconciled build state; clean it before starting the runner",
+            path.display()
+        );
     }
     Ok(())
 }
@@ -3332,14 +2997,37 @@ fn current_uid() -> anyhow::Result<u32> {
 }
 
 #[cfg(unix)]
-fn legacy_reconciliation_complete(root: &Path) -> anyhow::Result<bool> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-
-    let mut root_options = OpenOptions::new();
-    root_options
+fn open_dir_no_follow(path: &Path) -> std::io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_DIRECTORY | libc::O_NOFOLLOW);
-    let root = root_options.open(root)?;
+        .custom_flags(libc::O_CLOEXEC | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
+}
+
+#[cfg(unix)]
+fn openat_no_follow(parent: &fs::File, name: &str, directory: bool) -> std::io::Result<fs::File> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    let name = CString::new(name).expect("static path component");
+    let flags = libc::O_RDONLY
+        | libc::O_CLOEXEC
+        | libc::O_NOFOLLOW
+        | if directory { libc::O_DIRECTORY } else { 0 };
+    // SAFETY: The parent descriptor is live, and `name` is a valid C string.
+    let descriptor = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
+    if descriptor < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        // SAFETY: `openat` returned a new owned descriptor, which this `File` now owns.
+        Ok(unsafe { fs::File::from_raw_fd(descriptor) })
+    }
+}
+
+#[cfg(unix)]
+fn legacy_reconciliation_complete(root: &Path) -> anyhow::Result<bool> {
+    let root = open_dir_no_follow(root)?;
     let mut marker = match openat_no_follow(&root, LEGACY_RECONCILIATION_MARKER, false) {
         Ok(marker) => marker,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
@@ -3347,9 +3035,7 @@ fn legacy_reconciliation_complete(root: &Path) -> anyhow::Result<bool> {
     };
     let metadata = marker.metadata()?;
     anyhow::ensure!(
-        metadata.uid() == current_uid()?
-            && metadata.is_file()
-            && metadata.permissions().mode() & 0o077 == 0,
+        metadata.is_file() && is_private_owned(&metadata, current_uid()?),
         "legacy reconciliation marker is not a private owned file"
     );
     let mut content = Vec::new();
@@ -3397,8 +3083,7 @@ impl OpenIosCleanupJournal {
 
             let name = CString::new("cleanup-journal.json").expect("static filename");
             // SAFETY: The directory descriptor is live, and `name` is a valid C string.
-            let result = unsafe { libc::unlinkat(self.directory.as_raw_fd(), name.as_ptr(), 0) };
-            if result == 0 {
+            if unsafe { libc::unlinkat(self.directory.as_raw_fd(), name.as_ptr(), 0) } == 0 {
                 return Ok(());
             }
             let error = std::io::Error::last_os_error();
@@ -3410,78 +3095,64 @@ impl OpenIosCleanupJournal {
         }
         #[cfg(not(unix))]
         {
-            match fs::remove_file(self.path) {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(error.into()),
-            }
+            Ok(remove_file_if_exists(&self.path)?)
         }
     }
 }
 
 #[cfg(unix)]
-fn openat_no_follow(parent: &fs::File, name: &str, directory: bool) -> std::io::Result<fs::File> {
-    use std::ffi::CString;
-    use std::os::fd::{AsRawFd, FromRawFd};
-
-    let name = CString::new(name).expect("static path component");
-    let mut flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW;
-    if directory {
-        flags |= libc::O_DIRECTORY;
-    }
-    // SAFETY: The parent descriptor is live, and `name` is a valid C string.
-    let descriptor = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
-    if descriptor < 0 {
-        Err(std::io::Error::last_os_error())
-    } else {
-        // SAFETY: `openat` returned a new owned descriptor, which this `File` now owns.
-        Ok(unsafe { fs::File::from_raw_fd(descriptor) })
-    }
-}
-
-#[cfg(unix)]
 fn open_ios_cleanup_journal(workspace: &Path) -> anyhow::Result<Option<OpenIosCleanupJournal>> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-
-    let mut root_options = OpenOptions::new();
-    root_options
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_DIRECTORY | libc::O_NOFOLLOW);
-    let root = root_options.open(workspace).with_context(|| {
+    let uid = current_uid()?;
+    let root = open_dir_no_follow(workspace).with_context(|| {
         format!(
             "failed to open runner workspace without following links: {}",
             workspace.display()
         )
     })?;
-    let root_metadata = root.metadata()?;
+    let root_meta = root.metadata()?;
     anyhow::ensure!(
-        root_metadata.uid() == current_uid()?
-            && root_metadata.is_dir()
-            && root_metadata.permissions().mode() & 0o077 == 0,
+        root_meta.is_dir() && is_private_owned(&root_meta, uid),
         "runner workspace {} is not a private owned directory",
         workspace.display()
     );
-
-    let oore_dir = match openat_no_follow(&root, ".oore", true) {
-        Ok(directory) => directory,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).context("failed to open runner metadata directory"),
+    let open_step =
+        |parent: &fs::File, name: &str, dir: bool, ctx: &str| -> anyhow::Result<Option<fs::File>> {
+            match openat_no_follow(parent, name, dir) {
+                Ok(file) => Ok(Some(file)),
+                Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error).with_context(|| ctx.to_string()),
+            }
+        };
+    let Some(oore_dir) = open_step(
+        &root,
+        ".oore",
+        true,
+        "failed to open runner metadata directory",
+    )?
+    else {
+        return Ok(None);
     };
-    let signing_dir = match openat_no_follow(&oore_dir, "ios-signing", true) {
-        Ok(directory) => directory,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).context("failed to open iOS signing journal directory"),
+    let Some(signing_dir) = open_step(
+        &oore_dir,
+        "ios-signing",
+        true,
+        "failed to open iOS signing journal directory",
+    )?
+    else {
+        return Ok(None);
     };
-    let mut journal_file = match openat_no_follow(&signing_dir, "cleanup-journal.json", false) {
-        Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).context("failed to open iOS cleanup journal"),
+    let Some(mut journal_file) = open_step(
+        &signing_dir,
+        "cleanup-journal.json",
+        false,
+        "failed to open iOS cleanup journal",
+    )?
+    else {
+        return Ok(None);
     };
-    let metadata = journal_file.metadata()?;
+    let meta = journal_file.metadata()?;
     anyhow::ensure!(
-        metadata.uid() == current_uid()?
-            && metadata.is_file()
-            && metadata.permissions().mode() & 0o077 == 0,
+        meta.is_file() && is_private_owned(&meta, uid),
         "iOS cleanup journal is not a private owned file"
     );
     let mut bytes = Vec::new();
@@ -3537,23 +3208,19 @@ fn reconcile_stale_workspaces_with(
     for entry in entries {
         let entry = entry?;
         let file_name = entry.file_name();
-        let Some(file_name) = file_name.to_str() else {
-            continue;
-        };
-        if !is_runner_workspace_name(file_name) {
+        if !file_name.to_str().is_some_and(is_runner_workspace_name) {
             continue;
         }
-
         let workspace = entry.path();
         let metadata = fs::symlink_metadata(&workspace)?;
         #[cfg(unix)]
         {
-            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            use std::os::unix::fs::MetadataExt;
             if metadata.uid() != uid {
                 continue;
             }
             anyhow::ensure!(
-                metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0,
+                metadata.is_dir() && is_private_owned(&metadata, uid),
                 "runner workspace {} is not a private directory",
                 workspace.display()
             );
@@ -3583,16 +3250,14 @@ fn reconcile_stale_runner_mutations() -> anyhow::Result<()> {
     // ponytail: one process per runner account; add a process lease if replicas become supported.
     ensure_legacy_workspace_has_no_residue(Path::new(LEGACY_BUILD_WORKSPACE_ROOT))?;
     let runner_root = prepare_runner_workspace_root()?;
-    reconcile_stale_workspaces_with(&runner_root, |workspace, journal| {
+    let reconcile = |workspace: &Path, journal: &IosCleanupJournal| {
         validate_ios_cleanup_journal(workspace, journal)?;
         cleanup_ios_signing_state(journal)
-    })?;
+    };
+    reconcile_stale_workspaces_with(&runner_root, reconcile)?;
     if !legacy_reconciliation_complete(&runner_root)? {
         // One-time migration for generations created before the private runner root existed.
-        reconcile_stale_workspaces_with(&std::env::temp_dir(), |workspace, journal| {
-            validate_ios_cleanup_journal(workspace, journal)?;
-            cleanup_ios_signing_state(journal)
-        })?;
+        reconcile_stale_workspaces_with(&std::env::temp_dir(), reconcile)?;
         write_private_file(
             &runner_root.join(LEGACY_RECONCILIATION_MARKER),
             b"complete\n",
@@ -4247,12 +3912,9 @@ async fn execute_claimed_job(
     caches: Option<&RunnerCaches>,
     finished_build: &mut Option<(CacheObservation, bool)>,
 ) -> anyhow::Result<()> {
-    report_status_with_retry(
-        client,
-        daemon_url,
-        config,
+    let rjob = RunnerJob::for_job(client, daemon_url, config, job);
+    rjob.report_status_with_retry(
         &StatusReport {
-            build_id: job.build_id.as_str(),
             status: "running",
             exit_code: None,
             error_message: None,
@@ -4267,9 +3929,7 @@ async fn execute_claimed_job(
     let mut file_size_budgets = None;
     let (steps, result) = execute_build(
         job,
-        client,
-        daemon_url,
-        config,
+        rjob,
         caches,
         &mut cache_observation,
         &mut file_size_budgets,
@@ -4279,7 +3939,6 @@ async fn execute_claimed_job(
 
     let final_report = match &result {
         Ok(()) => Some(StatusReport {
-            build_id: job.build_id.as_str(),
             status: "succeeded",
             exit_code: Some(0),
             error_message: None,
@@ -4288,7 +3947,6 @@ async fn execute_claimed_job(
         }),
         Err(e) => match e.downcast_ref::<BuildTerminated>() {
             Some(terminated) if terminated.status == CONTROLLER_UNAVAILABLE => Some(StatusReport {
-                build_id: job.build_id.as_str(),
                 status: "failed",
                 exit_code: Some(1),
                 error_message: Some(format!(
@@ -4306,7 +3964,6 @@ async fn execute_claimed_job(
                 None
             }
             None => Some(StatusReport {
-                build_id: job.build_id.as_str(),
                 status: "failed",
                 exit_code: Some(1),
                 error_message: Some(e.to_string()),
@@ -4317,29 +3974,22 @@ async fn execute_claimed_job(
     };
     let reported = match &final_report {
         Some(report) => {
-            report_status_with_retry(
-                client,
-                daemon_url,
-                config,
-                report,
-                RetryPolicy::within(FINAL_REPORT_WINDOW),
-            )
-            .await
+            rjob.report_status_with_retry(report, RetryPolicy::within(FINAL_REPORT_WINDOW))
+                .await
         }
         None => Ok(()),
     };
-    match (&final_report, &reported) {
-        (Some(report), Ok(())) if report.status == "succeeded" => {
-            println!("Build {} succeeded", job.build_id)
+    if let (Some(report), Ok(())) = (&final_report, &reported) {
+        if report.status == "succeeded" {
+            println!("Build {} succeeded", job.build_id);
+        } else {
+            eprintln!(
+                "Build {} failed: {}",
+                job.build_id,
+                report.error_message.as_deref().unwrap_or_default()
+            );
         }
-        (Some(report), Ok(())) => eprintln!(
-            "Build {} failed: {}",
-            job.build_id,
-            report.error_message.as_deref().unwrap_or_default()
-        ),
-        _ => {}
     }
-
     reported
 }
 
@@ -4360,9 +4010,8 @@ impl Drop for WorkspaceCleanup {
             && let Err(e) = fs::remove_dir_all(&self.path)
         {
             eprintln!(
-                "Warning: failed to clean up workspace {}: {}",
-                self.path.display(),
-                e
+                "Warning: failed to clean up workspace {}: {e}",
+                self.path.display()
             );
         }
     }
@@ -4426,6 +4075,36 @@ struct ResolvedExecutionPlan {
     release_notes: Option<oore_contract::pipeline_config::ReleaseNotesSpec>,
 }
 
+impl ResolvedExecutionPlan {
+    fn from_plan(
+        plan: oore_contract::pipeline_config::PipelinePlan,
+        fvmrc_version: Option<String>,
+        fallback_flutter: Option<String>,
+        source: String,
+    ) -> Self {
+        let flutter_version = fvmrc_version
+            .or(plan.flutter_version)
+            .or(fallback_flutter)
+            .unwrap_or_else(|| DEFAULT_FLUTTER_VERSION.to_string());
+        Self {
+            needs_xcode: needs_xcode(&plan.platforms),
+            platforms: plan.platforms,
+            steps: plan.steps,
+            artifact_patterns: plan.artifact_patterns,
+            env: plan.env,
+            secret_env: Vec::new(),
+            secret_env_keys: Default::default(),
+            build_number_offset: plan.build_number_offset,
+            isolation: plan.isolation,
+            flutter_version,
+            source,
+            publish: plan.publish,
+            size_budgets: plan.size_budgets,
+            release_notes: plan.release_notes,
+        }
+    }
+}
+
 fn secret_env_var(name: &str) -> String {
     format!("OORE_SECRET_{name}")
 }
@@ -4473,24 +4152,20 @@ fn apply_secret_references(
 
     let mut referenced = std::collections::BTreeSet::new();
     for step in &mut plan.steps {
-        let path = step.source.clone();
         let mut names = Vec::new();
         step.run = replace_secret_references(&step.run, |name| {
             names.push(name.to_string());
             format!("${{{}}}", secret_env_var(name))
         })
-        .map_err(|error| anyhow::anyhow!("{path} {error}"))?;
+        .map_err(|error| anyhow::anyhow!("{} {error}", step.source))?;
         for name in names {
-            lookup_secret(secrets, &name, &path)?;
+            lookup_secret(secrets, &name, &step.source)?;
             referenced.insert(name);
         }
     }
     plan.secret_env = referenced
         .into_iter()
-        .map(|name| {
-            let value = secrets[&name].clone();
-            (secret_env_var(&name), value)
-        })
+        .map(|name| (secret_env_var(&name), secrets[&name].clone()))
         .collect();
     Ok(plan)
 }
@@ -4504,18 +4179,17 @@ struct SecretMasker {
 impl SecretMasker {
     fn new<'a>(values: impl Iterator<Item = &'a str>) -> Self {
         let mut patterns = std::collections::BTreeSet::new();
-        for value in values {
-            if value.is_empty() {
-                continue;
-            }
+        for value in values.filter(|v| !v.is_empty()) {
             patterns.insert(value.to_string());
             // Multi-line values (JSON keys, PEM blocks) are printed line by line.
             if value.contains('\n') {
-                for line in value.lines().map(str::trim) {
-                    if line.len() >= 8 {
-                        patterns.insert(line.to_string());
-                    }
-                }
+                patterns.extend(
+                    value
+                        .lines()
+                        .map(str::trim)
+                        .filter(|line| line.len() >= 8)
+                        .map(str::to_string),
+                );
             }
         }
         let mut patterns: Vec<String> = patterns.into_iter().collect();
@@ -4569,61 +4243,26 @@ struct BuildLogCursor {
     masker: SecretMasker,
 }
 
-async fn fetch_job_secrets(
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    build_id: &str,
-    signing_token: &str,
-) -> anyhow::Result<std::collections::BTreeMap<String, String>> {
-    let resp = client
-        .get(format!(
-            "{}/v1/runners/{}/jobs/{}/secrets",
-            daemon_url, config.runner_id, build_id
-        ))
-        .bearer_auth(&config.runner_token)
-        .header("x-oore-signing-token", signing_token)
-        .send()
-        .await?;
-
-    if !resp.status().is_success() {
-        anyhow::bail!("secret lookup failed: {}", resp.status());
-    }
-
-    let payload: RunnerJobSecretsResponse = resp.json().await?;
-    Ok(payload
-        .secrets
-        .into_iter()
-        .map(|secret| (secret.name, secret.value))
-        .collect())
-}
-
 fn validate_command_list(path: &str, commands: &[String]) -> anyhow::Result<Vec<String>> {
-    let mut cleaned = Vec::with_capacity(commands.len());
-    for (idx, command) in commands.iter().enumerate() {
-        let trimmed = command.trim();
-        if trimmed.is_empty() {
-            anyhow::bail!("{path}[{idx}] must not be empty");
-        }
-        cleaned.push(trimmed.to_string());
-    }
-    Ok(cleaned)
+    commands
+        .iter()
+        .enumerate()
+        .map(|(idx, command)| {
+            let trimmed = command.trim();
+            anyhow::ensure!(!trimmed.is_empty(), "{path}[{idx}] must not be empty");
+            Ok(trimmed.to_string())
+        })
+        .collect()
 }
 
-fn normalize_flutter_version(
-    value: Option<&str>,
-    field_path: &str,
-) -> anyhow::Result<Option<String>> {
-    match value {
-        None => Ok(None),
-        Some(raw) => {
+fn normalize_non_empty(value: Option<&str>, error_message: &str) -> anyhow::Result<Option<String>> {
+    value
+        .map(|raw| {
             let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                anyhow::bail!("{field_path} must not be empty");
-            }
-            Ok(Some(trimmed.to_string()))
-        }
-    }
+            anyhow::ensure!(!trimmed.is_empty(), "{error_message}");
+            Ok(trimmed.to_string())
+        })
+        .transpose()
 }
 
 fn read_fvmrc_version(workspace: &Path) -> anyhow::Result<Option<String>> {
@@ -4631,13 +4270,10 @@ fn read_fvmrc_version(workspace: &Path) -> anyhow::Result<Option<String>> {
     if !fvmrc_path.exists() {
         return Ok(None);
     }
-
     let raw = fs::read_to_string(&fvmrc_path)
         .map_err(|e| anyhow::anyhow!("failed to read {}: {e}", fvmrc_path.display()))?;
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        anyhow::bail!("{} is empty", fvmrc_path.display());
-    }
+    anyhow::ensure!(!trimmed.is_empty(), "{} is empty", fvmrc_path.display());
 
     if trimmed.starts_with('{') {
         let parsed: FvmRcConfig = serde_json::from_str(trimmed).map_err(|e| {
@@ -4646,9 +4282,8 @@ fn read_fvmrc_version(workspace: &Path) -> anyhow::Result<Option<String>> {
                 fvmrc_path.display()
             )
         })?;
-        return normalize_flutter_version(Some(parsed.flutter.as_str()), ".fvmrc.flutter");
+        return normalize_non_empty(Some(&parsed.flutter), ".fvmrc.flutter must not be empty");
     }
-
     if trimmed.starts_with('"') {
         let parsed: String = serde_json::from_str(trimmed).map_err(|e| {
             anyhow::anyhow!(
@@ -4656,83 +4291,65 @@ fn read_fvmrc_version(workspace: &Path) -> anyhow::Result<Option<String>> {
                 fvmrc_path.display()
             )
         })?;
-        return normalize_flutter_version(Some(parsed.as_str()), ".fvmrc");
+        return normalize_non_empty(Some(&parsed), ".fvmrc must not be empty");
     }
-
-    normalize_flutter_version(Some(trimmed), ".fvmrc")
+    normalize_non_empty(Some(trimmed), ".fvmrc must not be empty")
 }
 
 /// The version name from `pubspec.yaml` (`version: 1.4.0+12` gives `1.4.0`),
 /// when the workspace root has one.
 fn read_pubspec_version_name(workspace: &Path) -> Option<String> {
-    let raw = fs::read_to_string(workspace.join("pubspec.yaml")).ok()?;
-    pubspec_version_name(&raw)
+    pubspec_version_name(&fs::read_to_string(workspace.join("pubspec.yaml")).ok()?)
 }
 
 fn pubspec_version_name(raw: &str) -> Option<String> {
-    let value = raw.lines().find_map(|line| line.strip_prefix("version:"))?;
-    let value = value.split(" #").next()?.trim().trim_matches(['"', '\'']);
-    let name = value.split('+').next()?.trim();
+    let name = pubspec_version_raw(raw)?.split('+').next()?.trim();
     (!name.is_empty()).then(|| name.to_string())
 }
 
 fn validate_artifact_patterns(patterns: &[String]) -> anyhow::Result<Vec<String>> {
-    let mut cleaned = Vec::with_capacity(patterns.len());
-    for (idx, pattern) in patterns.iter().enumerate() {
-        let trimmed = pattern.trim();
-        validate_artifact_pattern(trimmed)
-            .map_err(|error| anyhow::anyhow!("artifacts.patterns[{idx}] {error}"))?;
-        cleaned.push(trimmed.to_string());
-    }
-    Ok(cleaned)
-}
-
-fn validate_platform_command(
-    command: &Option<String>,
-    path: &str,
-) -> anyhow::Result<Option<String>> {
-    match command {
-        None => Ok(None),
-        Some(value) => {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                anyhow::bail!("{path} must not be empty when provided");
-            }
-            Ok(Some(trimmed.to_string()))
-        }
-    }
+    patterns
+        .iter()
+        .enumerate()
+        .map(|(idx, pattern)| {
+            let trimmed = pattern.trim();
+            validate_artifact_pattern(trimmed)
+                .map_err(|error| anyhow::anyhow!("artifacts.patterns[{idx}] {error}"))?;
+            Ok(trimmed.to_string())
+        })
+        .collect()
 }
 
 fn validate_env_vars(env: &[PipelineEnvVar]) -> anyhow::Result<Vec<PipelineEnvVar>> {
-    let mut validated = Vec::with_capacity(env.len());
     let mut seen = std::collections::HashSet::new();
-    for (idx, pair) in env.iter().enumerate() {
-        let key = pair.key.trim();
-        let value = pair.value.trim();
-        if key.is_empty() {
-            anyhow::bail!("env[{idx}].key must not be empty");
-        }
-        if !is_valid_pipeline_env_key(key) {
-            anyhow::bail!("env[{idx}].key must match [A-Za-z_][A-Za-z0-9_]*");
-        }
-        if !seen.insert(key.to_string()) {
-            anyhow::bail!("env contains duplicate key '{key}'");
-        }
-        validated.push(PipelineEnvVar {
-            key: key.to_string(),
-            value: value.to_string(),
-        });
-    }
-    Ok(validated)
+    env.iter()
+        .enumerate()
+        .map(|(idx, pair)| {
+            let key = pair.key.trim();
+            anyhow::ensure!(!key.is_empty(), "env[{idx}].key must not be empty");
+            anyhow::ensure!(
+                is_valid_pipeline_env_key(key),
+                "env[{idx}].key must match [A-Za-z_][A-Za-z0-9_]*"
+            );
+            anyhow::ensure!(
+                seen.insert(key.to_string()),
+                "env contains duplicate key '{key}'"
+            );
+            Ok(PipelineEnvVar {
+                key: key.to_string(),
+                value: pair.value.trim().to_string(),
+            })
+        })
+        .collect()
 }
 
 fn normalize_execution_config(
     config: PipelineExecutionConfig,
 ) -> anyhow::Result<PipelineExecutionConfig> {
-    if config.platforms.is_empty() {
-        anyhow::bail!("platforms must include at least one target");
-    }
-
+    anyhow::ensure!(
+        !config.platforms.is_empty(),
+        "platforms must include at least one target"
+    );
     let commands = PipelineCommandStages {
         pre_build: validate_command_list("commands.pre_build", &config.commands.pre_build)?,
         build: validate_command_list("commands.build", &config.commands.build)?,
@@ -4750,25 +4367,29 @@ fn normalize_execution_config(
         )?,
     };
     let platform_commands = PlatformBuildCommands {
-        android: validate_platform_command(
-            &config.platform_commands.android,
-            "platform_commands.android",
+        android: normalize_non_empty(
+            config.platform_commands.android.as_deref(),
+            "platform_commands.android must not be empty when provided",
         )?,
-        ios: validate_platform_command(&config.platform_commands.ios, "platform_commands.ios")?,
-        macos: validate_platform_command(
-            &config.platform_commands.macos,
-            "platform_commands.macos",
+        ios: normalize_non_empty(
+            config.platform_commands.ios.as_deref(),
+            "platform_commands.ios must not be empty when provided",
+        )?,
+        macos: normalize_non_empty(
+            config.platform_commands.macos.as_deref(),
+            "platform_commands.macos must not be empty when provided",
         )?,
     };
     let env = validate_env_vars(&config.env)?;
     let artifact_patterns = validate_artifact_patterns(&config.artifact_patterns)?;
-    let flutter_version =
-        normalize_flutter_version(config.flutter_version.as_deref(), "flutter_version")?;
+    let flutter_version = normalize_non_empty(
+        config.flutter_version.as_deref(),
+        "flutter_version must not be empty",
+    )?;
     validate_build_number_offset(config.build_number_offset)
         .map_err(|error| anyhow::anyhow!("build_number_offset {error}"))?;
     let runs_on = normalize_runner_labels(&config.runs_on)
         .map_err(|error| anyhow::anyhow!("runs_on {error}"))?;
-
     Ok(PipelineExecutionConfig {
         platforms: config.platforms,
         flutter_version,
@@ -4820,13 +4441,12 @@ fn require_runner_labels(
         .filter_map(|label| label.as_str().map(str::to_string))
         .collect();
     let missing = missing_runner_labels(runs_on, &runner_labels);
-    if !missing.is_empty() {
-        anyhow::bail!(
-            "{config_path} sets runs_on [{}], but this runner lacks [{}]. Set the same runs_on on the pipeline so the scheduler picks a matching runner",
-            runs_on.join(", "),
-            missing.join(", ")
-        );
-    }
+    anyhow::ensure!(
+        missing.is_empty(),
+        "{config_path} sets runs_on [{}], but this runner lacks [{}]. Set the same runs_on on the pipeline so the scheduler picks a matching runner",
+        runs_on.join(", "),
+        missing.join(", ")
+    );
     Ok(())
 }
 
@@ -4841,19 +4461,18 @@ fn require_host_can_build(
     if os == "macos" || !oore_contract::needs_macos_host(platforms, isolation) {
         return Ok(());
     }
-    if isolation == BuildIsolation::Vm {
-        anyhow::bail!(
-            "This runner runs {os}, and isolation: vm needs a Mac with Tart. Use isolation: host, or run the pipeline on a macOS runner"
-        );
-    }
-    let apple = platforms
+    anyhow::ensure!(
+        isolation != BuildIsolation::Vm,
+        "This runner runs {os}, and isolation: vm needs a Mac with Tart. Use isolation: host, or run the pipeline on a macOS runner"
+    );
+    let apple: Vec<&str> = platforms
         .iter()
         .filter_map(|platform| match platform {
             BuildPlatform::Ios => Some("iOS"),
             BuildPlatform::Macos => Some("macOS"),
             BuildPlatform::Android => None,
         })
-        .collect::<Vec<_>>();
+        .collect();
     anyhow::bail!(
         "This runner runs {os}, and {} builds need a Mac. Build only Android on this runner, or add `macos` to the pipeline's runner labels",
         apple.join(" and ")
@@ -4898,25 +4517,22 @@ fn resolve_execution_plan(
         if !full_path.exists() {
             continue;
         }
-
         let canonical_path = full_path.canonicalize().map_err(|error| {
             anyhow::anyhow!(
                 "Failed to resolve repository config file {}: {error}",
                 full_path.display()
             )
         })?;
-        if !canonical_path.starts_with(&canonical_workspace) {
-            anyhow::bail!(
-                "Repository config path resolves outside the build workspace: {}",
-                full_path.display()
-            );
-        }
-
+        anyhow::ensure!(
+            canonical_path.starts_with(&canonical_workspace),
+            "Repository config path resolves outside the build workspace: {}",
+            full_path.display()
+        );
         let content = fs::read_to_string(&full_path).map_err(|e| {
             anyhow::anyhow!("Failed to read config file {}: {e}", full_path.display())
         })?;
         let file_config = parse_repository_config(&content).map_err(|e| {
-            anyhow::anyhow!("Invalid pipeline config in {}: {}", full_path.display(), e)
+            anyhow::anyhow!("Invalid pipeline config in {}: {e}", full_path.display())
         })?;
         require_runner_labels(file_config.runs_on(), snapshot, rel_path)?;
         let selected = selected_platforms(snapshot)?;
@@ -4928,52 +4544,26 @@ fn resolve_execution_plan(
                 build_play_bundle,
             })
             .map_err(|e| anyhow::anyhow!("{rel_path}: {e}"))?;
-        let resolved_flutter_version = fvmrc_version
-            .or_else(|| plan.flutter_version.clone())
-            .unwrap_or_else(|| DEFAULT_FLUTTER_VERSION.to_string());
-
-        return Ok(ResolvedExecutionPlan {
-            needs_xcode: needs_xcode(&plan.platforms),
-            platforms: plan.platforms,
-            steps: plan.steps,
-            artifact_patterns: plan.artifact_patterns,
-            env: plan.env,
-            secret_env: Vec::new(),
-            secret_env_keys: Default::default(),
-            build_number_offset: plan.build_number_offset,
-            isolation: plan.isolation,
-            flutter_version: resolved_flutter_version,
-            source: format!("file:{}", full_path.display()),
-            publish: plan.publish,
-            size_budgets: plan.size_budgets,
-            release_notes: plan.release_notes,
-        });
+        return Ok(ResolvedExecutionPlan::from_plan(
+            plan,
+            fvmrc_version,
+            None,
+            format!("file:{}", full_path.display()),
+        ));
     }
 
     let mut fallback = load_ui_execution_config(snapshot)?;
     if let Some(selected) = selected_platforms(snapshot)? {
         fallback = select_v1_platforms(fallback, &selected).map_err(anyhow::Error::msg)?;
     }
-    let resolved_flutter_version = fvmrc_version
-        .or_else(|| fallback.flutter_version.clone())
-        .unwrap_or_else(|| DEFAULT_FLUTTER_VERSION.to_string());
+    let fallback_flutter = fallback.flutter_version.clone();
     let plan = plan_execution_config(&fallback, true, build_play_bundle);
-    Ok(ResolvedExecutionPlan {
-        needs_xcode: needs_xcode(&plan.platforms),
-        platforms: plan.platforms,
-        steps: plan.steps,
-        artifact_patterns: plan.artifact_patterns,
-        env: plan.env,
-        secret_env: Vec::new(),
-        secret_env_keys: Default::default(),
-        build_number_offset: plan.build_number_offset,
-        isolation: plan.isolation,
-        flutter_version: resolved_flutter_version,
-        source: "ui_fallback".to_string(),
-        publish: PlanPublish::default(),
-        size_budgets: Vec::new(),
-        release_notes: None,
-    })
+    Ok(ResolvedExecutionPlan::from_plan(
+        plan,
+        fvmrc_version,
+        fallback_flutter,
+        "ui_fallback".to_string(),
+    ))
 }
 
 /// What the runner last heard from the backend about the build it runs.
@@ -5061,75 +4651,6 @@ fn is_transient_authority_status(status: reqwest::StatusCode) -> bool {
         )
 }
 
-async fn check_build_active(
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    build_id: &str,
-    authority: &BuildAuthorityState,
-) -> anyhow::Result<()> {
-    let resp = client
-        .get(format!(
-            "{}/v1/runners/{}/jobs/{}",
-            daemon_url, config.runner_id, build_id
-        ))
-        .bearer_auth(&config.runner_token)
-        .json(&ClaimJobRequest {
-            protocol_version: RUNNER_PROTOCOL_VERSION,
-            active_build_ids: Vec::new(),
-        })
-        .timeout(CONTROL_REQUEST_TIMEOUT)
-        .send()
-        .await;
-
-    let result = match resp {
-        Ok(r) if r.status().is_success() => match r.json::<JobStatusResponse>().await {
-            Ok(status_resp) => {
-                let status: BuildStatus = status_resp
-                    .status
-                    .parse()
-                    .map_err(|e: String| anyhow::anyhow!(e))?;
-                if status.is_terminal() {
-                    Err(BuildTerminated {
-                        status: status_resp.status,
-                    }
-                    .into())
-                } else {
-                    authority.confirmed_active();
-                    Ok(())
-                }
-            }
-            // A body cut off mid-read is the connection's fault, not the build's.
-            Err(_) => authority.transient_failure(),
-        },
-        Ok(response) if is_transient_authority_status(response.status()) => {
-            authority.transient_failure()
-        }
-        Ok(response) => Err(authority_loss(response.status())),
-        Err(_) => authority.transient_failure(),
-    };
-    authority.record(&result);
-    result
-}
-
-async fn poll_cancellation(
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    build_id: &str,
-    authority: Arc<BuildAuthorityState>,
-) {
-    loop {
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        if check_build_active(client, daemon_url, config, build_id, &authority)
-            .await
-            .is_err()
-        {
-            return;
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 struct CheckoutInvocation {
     preview_command: String,
@@ -5142,17 +4663,9 @@ fn build_checkout_invocation(
     commit_sha: Option<&str>,
     branch: Option<&str>,
 ) -> anyhow::Result<CheckoutInvocation> {
-    if let Some(sha) = commit_sha {
-        return Ok(CheckoutInvocation {
-            preview_command: format!(
-                "git fetch --depth 1 <repo> {sha} && git checkout FETCH_HEAD && \
-                 git submodule sync --recursive && git submodule update --init --recursive"
-            ),
-            shell_script: r#"set -eu
-git init
-git fetch --depth 1 "$OORE_REPO" "$OORE_SHA"
-git checkout FETCH_HEAD
-echo "[oore-checkout] syncing submodules (recursive)"
+    const SUBMODULE_PREVIEW: &str =
+        "git submodule sync --recursive && git submodule update --init --recursive";
+    const SUBMODULE_SCRIPT: &str = r#"echo "[oore-checkout] syncing submodules (recursive)"
 if ! git submodule sync --recursive; then
   echo "[oore-checkout] submodule sync failed" >&2
   exit 91
@@ -5162,43 +4675,30 @@ if ! git submodule update --init --recursive; then
   echo "[oore-checkout] submodule update failed" >&2
   exit 92
 fi
-"#
-            .to_string(),
-            env: vec![
-                ("OORE_REPO".to_string(), repo_url.to_string()),
-                ("OORE_SHA".to_string(), sha.to_string()),
-            ],
-        });
-    }
-
-    if let Some(branch) = branch {
-        return Ok(CheckoutInvocation {
-            preview_command: format!(
-                "git clone --depth 1 --branch {branch} <repo> . && \
-                 git submodule sync --recursive && git submodule update --init --recursive"
-            ),
-            shell_script: r#"set -eu
-git clone --depth 1 --branch "$OORE_BRANCH" "$OORE_REPO" .
-echo "[oore-checkout] syncing submodules (recursive)"
-if ! git submodule sync --recursive; then
-  echo "[oore-checkout] submodule sync failed" >&2
-  exit 91
-fi
-echo "[oore-checkout] updating submodules (init + recursive)"
-if ! git submodule update --init --recursive; then
-  echo "[oore-checkout] submodule update failed" >&2
-  exit 92
-fi
-"#
-            .to_string(),
-            env: vec![
-                ("OORE_REPO".to_string(), repo_url.to_string()),
-                ("OORE_BRANCH".to_string(), branch.to_string()),
-            ],
-        });
-    }
-
-    anyhow::bail!("Build has neither commit_sha nor branch — cannot checkout source")
+"#;
+    let (preview_prefix, script_prefix, extra_env) = if let Some(sha) = commit_sha {
+        (
+            format!("git fetch --depth 1 <repo> {sha} && git checkout FETCH_HEAD"),
+            "set -eu\ngit init\ngit fetch --depth 1 \"$OORE_REPO\" \"$OORE_SHA\"\ngit checkout FETCH_HEAD\n",
+            ("OORE_SHA", sha),
+        )
+    } else if let Some(branch) = branch {
+        (
+            format!("git clone --depth 1 --branch {branch} <repo> ."),
+            "set -eu\ngit clone --depth 1 --branch \"$OORE_BRANCH\" \"$OORE_REPO\" .\n",
+            ("OORE_BRANCH", branch),
+        )
+    } else {
+        anyhow::bail!("Build has neither commit_sha nor branch — cannot checkout source");
+    };
+    Ok(CheckoutInvocation {
+        preview_command: format!("{preview_prefix} && {SUBMODULE_PREVIEW}"),
+        shell_script: format!("{script_prefix}{SUBMODULE_SCRIPT}"),
+        env: vec![
+            ("OORE_REPO".to_string(), repo_url.to_string()),
+            (extra_env.0.to_string(), extra_env.1.to_string()),
+        ],
+    })
 }
 
 fn add_checkout_proxy_config(
@@ -5241,9 +4741,7 @@ fn snapshot_requests_ios(snapshot: &serde_json::Value) -> bool {
 
 async fn execute_build(
     job: &ClaimedJob,
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
+    rjob: RunnerJob<'_>,
     caches: Option<&RunnerCaches>,
     cache_observation: &mut Option<CacheObservation>,
     file_size_budgets: &mut Option<Vec<TargetSizeBudget>>,
@@ -5252,9 +4750,7 @@ async fn execute_build(
     let mut build_vm = None;
     let (steps, result) = execute_build_steps(
         job,
-        client,
-        daemon_url,
-        config,
+        rjob,
         caches,
         cache_observation,
         &mut log_seq,
@@ -5270,17 +4766,7 @@ async fn execute_build(
             .as_ref()
             .err()
             .is_some_and(|error| error.downcast_ref::<BuildTerminated>().is_some());
-        shutdown_build_vm(
-            vm,
-            !terminated,
-            false,
-            client,
-            daemon_url,
-            config,
-            &job.build_id,
-            &mut log_seq,
-        )
-        .await;
+        shutdown_build_vm(vm, !terminated, false, rjob, &mut log_seq).await;
     }
     // Error text reaches the build record and the runner log, so mask it too.
     let result = result.map_err(|error| {
@@ -5354,28 +4840,6 @@ async fn download_retry_artifact(
     Ok(())
 }
 
-async fn fetch_job_retry_artifacts(
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    build_id: &str,
-    signing_token: &str,
-) -> anyhow::Result<RunnerRetryArtifactsResponse> {
-    let resp = client
-        .get(format!(
-            "{}/v1/runners/{}/jobs/{}/retry-artifacts",
-            daemon_url, config.runner_id, build_id
-        ))
-        .bearer_auth(&config.runner_token)
-        .header("x-oore-signing-token", signing_token)
-        .send()
-        .await?;
-    if !resp.status().is_success() {
-        anyhow::bail!("artifact lookup failed: {}", resp.status());
-    }
-    Ok(resp.json().await?)
-}
-
 /// The retry job's private directories.
 struct RetryWorkspace<'a> {
     workspace: &'a Path,
@@ -5386,47 +4850,39 @@ struct RetryWorkspace<'a> {
 /// Runs only the retried store uploads, with the source build's stored
 /// artifacts instead of a build. The artifacts are stored again as this
 /// build's own, so its uploads and releases point at what it published.
-#[allow(clippy::too_many_arguments)]
 async fn execute_step_retry(
     job: &ClaimedJob,
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
+    rjob: RunnerJob<'_>,
     log_seq: &mut BuildLogCursor,
     dirs: RetryWorkspace<'_>,
     retry_steps: &[String],
     steps: &mut Vec<StepResult>,
 ) -> anyhow::Result<()> {
-    let rjob = RunnerJob::new(client, daemon_url, config, &job.build_id);
     let RetryWorkspace {
         workspace,
         signing_workspace,
         authority,
     } = dirs;
-    let secrets = fetch_job_secrets(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
-        &job.signing_token,
-    )
-    .await
-    .map_err(|error| anyhow::anyhow!("Failed to load secrets for this build: {error}"))?;
+    let secrets = rjob
+        .fetch_secrets()
+        .await
+        .map_err(|error| anyhow::anyhow!("Failed to load secrets for this build: {error}"))?;
     log_seq.masker = SecretMasker::new(secrets.values().map(String::as_str));
-    rjob.stdout(log_seq, &format!(
+    rjob.stdout(
+        log_seq,
+        &format!(
             "[oore-retry] Retrying {} with the source build's stored artifacts. Build steps do not run again.",
             retry_steps.join(", ")
-        )).await;
-
-    let publish_plan = fetch_job_publish_plan(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
-        &job.signing_token,
+        ),
     )
-    .await
-    .map_err(|error| anyhow::anyhow!("Failed to load publish settings for this build: {error}"))?;
+    .await;
+
+    let publish_plan: RunnerPublishPlan = rjob
+        .fetch_signed("publish", "publish settings", false)
+        .await
+        .map_err(|error| {
+            anyhow::anyhow!("Failed to load publish settings for this build: {error}")
+        })?;
     if let Some(reason) = &publish_plan.frozen {
         anyhow::bail!(
             "Releases are frozen for this app ({reason}). Retry the upload once the freeze is lifted."
@@ -5460,10 +4916,7 @@ async fn execute_step_retry(
                 play.release_notes == oore_contract::GooglePlayReleaseNotesSource::RepoFiles
             }));
     if needs_source {
-        run_checkout(
-            job, client, daemon_url, config, log_seq, workspace, authority, steps,
-        )
-        .await?;
+        run_checkout(job, rjob, log_seq, workspace, authority, steps).await?;
     }
     let file_publish = if publish_from_file {
         resolve_execution_plan(workspace, &job.config_snapshot, false)
@@ -5482,14 +4935,9 @@ async fn execute_step_retry(
     .await;
     let mut ipa: Option<(PathBuf, serde_json::Value)> = None;
     let restore = async {
-        let listing = fetch_job_retry_artifacts(
-            client,
-            daemon_url,
-            config,
-            &job.build_id,
-            &job.signing_token,
-        )
-        .await?;
+        let listing: RunnerRetryArtifactsResponse = rjob
+            .fetch_signed("retry-artifacts", "artifact", false)
+            .await?;
         let mut restored = Vec::new();
         for artifact in listing.artifacts {
             let Some(relative) = retry_artifact_path(&artifact.name, &artifact.artifact_type)
@@ -5503,8 +4951,8 @@ async fn execute_step_retry(
             )
             .await;
             download_retry_artifact(
-                client,
-                daemon_url,
+                rjob.client,
+                rjob.daemon_url,
                 &artifact.download_url,
                 &dest,
                 artifact.checksum.as_deref(),
@@ -5521,10 +4969,7 @@ async fn execute_step_retry(
         }
         scan_and_upload_artifacts(
             workspace,
-            client,
-            daemon_url,
-            config,
-            &job.build_id,
+            rjob,
             &restored,
             ipa.as_ref().map(|(_, metadata)| metadata),
         )
@@ -5532,15 +4977,13 @@ async fn execute_step_retry(
     };
     let restore: anyhow::Result<()> = tokio::select! {
         result = restore => result,
-        _ = poll_cancellation(client, daemon_url, config, &job.build_id, authority.clone()) => {
-            Err(authority.terminated())
-        }
+        _ = rjob.poll_cancellation(authority.clone()) => Err(authority.terminated()),
     };
     let finished = now_unix();
     let succeeded = restore.is_ok();
     steps.push(artifacts_step_result(
         succeeded,
-        Some(if succeeded { 0 } else { 1 }),
+        Some(i32::from(!succeeded)),
         (started, finished),
         &file_publish,
     ));
@@ -5553,17 +4996,14 @@ async fn execute_step_retry(
         &step_end_marker(
             step_name,
             if succeeded { "succeeded" } else { "failed" },
-            Some(if succeeded { 0 } else { 1 }),
+            Some(i32::from(!succeeded)),
         ),
     )
     .await;
     restore?;
 
     run_publish_steps(
-        job,
-        client,
-        daemon_url,
-        config,
+        rjob,
         log_seq,
         PublishInputs {
             workspace,
@@ -5581,45 +5021,61 @@ async fn execute_step_retry(
     .await
 }
 
+async fn spawn_step_command(
+    vm: Option<&BuildVm>,
+    script: &str,
+    workspace: &Path,
+    env: &[(String, String)],
+) -> anyhow::Result<tokio::process::Child> {
+    if let Some(vm) = vm {
+        return vm.vm.spawn_step(script, env).await;
+    }
+    let mut cmd = repository_shell_command(script, workspace);
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    scrub_managed_runner_env(&mut cmd);
+    Ok(cmd.spawn()?)
+}
+
 /// Clones the build's commit into `workspace` as the `checkout` step.
-#[allow(clippy::too_many_arguments)]
 async fn run_checkout(
     job: &ClaimedJob,
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
+    rjob: RunnerJob<'_>,
     log_seq: &mut BuildLogCursor,
     workspace: &Path,
     authority: &Arc<BuildAuthorityState>,
     steps: &mut Vec<StepResult>,
 ) -> anyhow::Result<()> {
-    let rjob = RunnerJob::new(client, daemon_url, config, &job.build_id);
     let snapshot = &job.config_snapshot;
     let repo_url = snapshot
         .get("repo_url")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-
     if repo_url.is_empty() {
         anyhow::bail!("Build config snapshot has no repo_url — cannot checkout source");
     }
 
     let proxy_path = snapshot.get("checkout_proxy_path").and_then(|v| v.as_str());
     let effective_repo_url = proxy_path
-        .map(|path| format!("{}{}", daemon_url.trim_end_matches('/'), path))
+        .map(|path| format!("{}{}", rjob.daemon_url.trim_end_matches('/'), path))
         .unwrap_or_else(|| repo_url.to_string());
 
     let start = now_unix();
-    let mut checkout = match build_checkout_invocation(
+    let mut checkout = build_checkout_invocation(
         &effective_repo_url,
         job.commit_sha.as_deref(),
         job.branch.as_deref(),
-    ) {
-        Ok(checkout) => checkout,
-        Err(e) => return Err(e),
-    };
+    )?;
     if proxy_path.is_some() {
-        add_checkout_proxy_config(&mut checkout, &effective_repo_url, &config.runner_token);
+        add_checkout_proxy_config(
+            &mut checkout,
+            &effective_repo_url,
+            &rjob.config.runner_token,
+        );
     }
 
     rjob.stdout(
@@ -5630,32 +5086,8 @@ async fn run_checkout(
     rjob.stdout(log_seq, &format!("$ {}", checkout.preview_command))
         .await;
 
-    let mut checkout_child = repository_shell_command(&checkout.shell_script, workspace);
-    checkout_child
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-
-    for (key, value) in &checkout.env {
-        checkout_child.env(key, value);
-    }
-    scrub_managed_runner_env(&mut checkout_child);
-
-    let child = match checkout_child.spawn() {
-        Ok(c) => c,
-        Err(e) => return Err(e.into()),
-    };
-
-    let clone_status = run_and_stream(
-        child,
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
-        log_seq,
-        poll_cancellation(client, daemon_url, config, &job.build_id, authority.clone()),
-    )
-    .await;
+    let child = spawn_step_command(None, &checkout.shell_script, workspace, &checkout.env).await?;
+    let clone_status = rjob.run_streamed(child, log_seq, authority).await;
 
     let finished = now_unix();
     match clone_status {
@@ -5663,7 +5095,7 @@ async fn run_checkout(
             steps.push(finished_step("checkout", false, None, start, finished));
             rjob.stdout(log_seq, &step_end_marker("checkout", "canceled", None))
                 .await;
-            return Err(authority.terminated());
+            Err(authority.terminated())
         }
         Some(status) => {
             let exit_code = status.code();
@@ -5683,25 +5115,20 @@ async fn run_checkout(
             if !success {
                 anyhow::bail!("Git checkout failed");
             }
+            Ok(())
         }
     }
-
-    Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn execute_build_steps(
     job: &ClaimedJob,
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
+    rjob: RunnerJob<'_>,
     caches: Option<&RunnerCaches>,
     cache_observation: &mut Option<CacheObservation>,
     log_seq: &mut BuildLogCursor,
     build_vm: &mut Option<BuildVm>,
     file_size_budgets: &mut Option<Vec<TargetSizeBudget>>,
 ) -> (Vec<StepResult>, anyhow::Result<()>) {
-    let rjob = RunnerJob::new(client, daemon_url, config, &job.build_id);
     // Pin signer executables before any repository-controlled checkout or build stage runs.
     let android_signing_toolchain = AndroidSigningToolchain::discover();
     let runner_workspace_root = match prepare_runner_workspace_root() {
@@ -5710,19 +5137,18 @@ async fn execute_build_steps(
     };
     let workspace = match create_project_workspace_in(
         &runner_workspace_root,
-        &config.runner_id,
+        &rjob.config.runner_id,
         &job.project_id,
     ) {
         Ok(workspace) => workspace,
         Err(error) => return (vec![], Err(error.into())),
     };
     try_mark_no_spotlight_index(&workspace);
-
     let _cleanup = WorkspaceCleanup {
         path: workspace.clone(),
     };
     let signing_workspace =
-        match create_private_workspace_in(&runner_workspace_root, &config.runner_id) {
+        match create_private_workspace_in(&runner_workspace_root, &rjob.config.runner_id) {
             Ok(workspace) => workspace,
             Err(error) => return (vec![], Err(error.into())),
         };
@@ -5738,17 +5164,14 @@ async fn execute_build_steps(
     let mut ios_signing_bundle: Option<RunnerIosSigningBundle> = None;
     let ios_signing_checked_before_checkout = snapshot_requests_ios(snapshot);
 
-    if let Err(e) = check_build_active(client, daemon_url, config, &job.build_id, &authority).await
-    {
+    if let Err(e) = rjob.check_active(&authority).await {
         return (steps, Err(e));
     }
 
     if let Some(retry_steps) = job.retry_steps.as_deref() {
         let result = execute_step_retry(
             job,
-            client,
-            daemon_url,
-            config,
+            rjob,
             log_seq,
             RetryWorkspace {
                 workspace: &workspace,
@@ -5764,11 +5187,7 @@ async fn execute_build_steps(
 
     if ios_signing_checked_before_checkout {
         match reserve_ios_signing_bundle(
-            client,
-            daemon_url,
-            config,
-            &job.build_id,
-            &job.signing_token,
+            rjob,
             "before checkout",
             "Reserved iOS signing bundle before repository checkout",
         )
@@ -5783,15 +5202,7 @@ async fn execute_build_steps(
         }
     }
 
-    let secrets = match fetch_job_secrets(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
-        &job.signing_token,
-    )
-    .await
-    {
+    let secrets = match rjob.fetch_secrets().await {
         Ok(secrets) => secrets,
         Err(error) => {
             return (
@@ -5804,11 +5215,7 @@ async fn execute_build_steps(
     };
     log_seq.masker = SecretMasker::new(secrets.values().map(String::as_str));
 
-    if let Err(error) = run_checkout(
-        job, client, daemon_url, config, log_seq, &workspace, &authority, &mut steps,
-    )
-    .await
-    {
+    if let Err(error) = run_checkout(job, rjob, log_seq, &workspace, &authority, &mut steps).await {
         return (steps, Err(error));
     }
 
@@ -5822,15 +5229,10 @@ async fn execute_build_steps(
 
     // A failed lookup here is not fatal: the publish step reloads the plan
     // and reports the error where the user looks for it.
-    let build_play_bundle = fetch_job_publish_plan(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
-        &job.signing_token,
-    )
-    .await
-    .is_ok_and(|plan| plan.google_play.is_some());
+    let build_play_bundle = rjob
+        .fetch_signed::<RunnerPublishPlan>("publish", "publish settings", false)
+        .await
+        .is_ok_and(|plan| plan.google_play.is_some());
     let execution_plan = match resolve_execution_plan(&workspace, snapshot, build_play_bundle)
         .and_then(|plan| {
             require_host_can_build(std::env::consts::OS, &plan.platforms, plan.isolation)?;
@@ -5885,10 +5287,7 @@ async fn execute_build_steps(
         _ => None,
     };
     report_build_identity(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
+        rjob,
         &oore_contract::ReportBuildIdentityRequest {
             version_name: version_name.clone(),
             version_code: expected_version_code,
@@ -5910,16 +5309,15 @@ async fn execute_build_steps(
     match determine_android_signing_variant(&build_commands) {
         Ok(Some(variant)) => {
             signing_variant = Some(variant);
-            match fetch_job_android_signing(
-                client,
-                daemon_url,
-                config,
-                &job.build_id,
-                &job.signing_token,
-            )
-            .await
+            match rjob
+                .fetch_signed::<RunnerAndroidSigningResponse>(
+                    "android-signing",
+                    "Android signing",
+                    true,
+                )
+                .await
             {
-                Ok(Some(server_profiles)) => {
+                Ok(server_profiles) => {
                     if let Some(profile) = select_runner_signing_profile(&server_profiles, variant)
                     {
                         match signing_inputs_from_runner_profile(profile) {
@@ -5934,7 +5332,6 @@ async fn execute_build_steps(
                         }
                     }
                 }
-                Ok(None) => {}
                 Err(e) => {
                     return (
                         steps,
@@ -5955,11 +5352,7 @@ async fn execute_build_steps(
             .any(|command| is_ios_flutter_build_command(command))
     {
         match reserve_ios_signing_bundle(
-            client,
-            daemon_url,
-            config,
-            &job.build_id,
-            &job.signing_token,
+            rjob,
             "for this build",
             "Reserved iOS signing bundle for runner-owned post-build signing",
         )
@@ -5994,14 +5387,14 @@ async fn execute_build_steps(
         "Store version code {version_code} (build {} + offset {})",
         job.build_number, execution_plan.build_number_offset
     );
-    if let Some(name) = &version_name {
-        step_env.push(("OORE_VERSION_NAME".to_string(), name.clone()));
-    }
-    if let Some(branch) = &job.branch {
-        step_env.push(("BRANCH".to_string(), branch.clone()));
-    }
-    if let Some(commit_sha) = &job.commit_sha {
-        step_env.push(("COMMIT_SHA".to_string(), commit_sha.clone()));
+    for (key, value) in [
+        ("OORE_VERSION_NAME", version_name.as_ref()),
+        ("BRANCH", job.branch.as_ref()),
+        ("COMMIT_SHA", job.commit_sha.as_ref()),
+    ] {
+        if let Some(value) = value {
+            step_env.push((key.to_string(), value.clone()));
+        }
     }
     for pair in &execution_plan.env {
         step_env.push((pair.key.clone(), pair.value.clone()));
@@ -6009,7 +5402,6 @@ async fn execute_build_steps(
     for (key, value) in &execution_plan.secret_env {
         step_env.push((key.clone(), value.clone()));
     }
-
     if execution_plan.env.iter().all(|pair| pair.key != "CI") {
         step_env.push(("CI".to_string(), "true".to_string()));
     }
@@ -6075,13 +5467,12 @@ async fn execute_build_steps(
             )
             .await;
             if check.is_err() {
-                let finished = now_unix();
                 steps.push(finished_step(
                     "flutter-version",
                     false,
                     Some(1),
                     started,
-                    finished,
+                    now_unix(),
                 ));
                 return (steps, Err(anyhow::anyhow!(message)));
             }
@@ -6116,9 +5507,7 @@ async fn execute_build_steps(
             });
             let result = start_build_vm(
                 job,
-                client,
-                daemon_url,
-                config,
+                rjob,
                 log_seq,
                 &authority,
                 &workspace,
@@ -6127,21 +5516,20 @@ async fn execute_build_steps(
                 execution_plan.needs_xcode,
             )
             .await;
-            let finished = now_unix();
             let succeeded = result.is_ok();
             steps.push(finished_step(
                 "vm-start",
                 succeeded,
                 Some(i32::from(!succeeded)),
                 started,
-                finished,
+                now_unix(),
             ));
             rjob.stdout(
                 log_seq,
                 &step_end_marker(
                     "vm-start",
                     if succeeded { "succeeded" } else { "failed" },
-                    Some(if succeeded { 0 } else { 1 }),
+                    Some(i32::from(!succeeded)),
                 ),
             )
             .await;
@@ -6224,9 +5612,7 @@ async fn execute_build_steps(
             .collect();
         for plan_step in &phase_steps {
             let command = &plan_step.run;
-            if let Err(e) =
-                check_build_active(client, daemon_url, config, &job.build_id, &authority).await
-            {
+            if let Err(e) = rjob.check_active(&authority).await {
                 return (steps, Err(e));
             }
 
@@ -6311,36 +5697,11 @@ async fn execute_build_steps(
                 .await;
             }
 
-            let spawned = match &vm {
-                Some(vm) => vm.vm.spawn_step(&run_command, &step_env).await,
-                None => {
-                    let mut step_cmd = repository_shell_command(&run_command, &workspace);
-                    step_cmd
-                        .stdout(std::process::Stdio::piped())
-                        .stderr(std::process::Stdio::piped())
-                        .kill_on_drop(true);
-                    for (key, value) in &step_env {
-                        step_cmd.env(key, value);
-                    }
-                    scrub_managed_runner_env(&mut step_cmd);
-                    step_cmd.spawn().map_err(anyhow::Error::from)
-                }
-            };
-            let child = match spawned {
+            let child = match spawn_step_command(vm, &run_command, &workspace, &step_env).await {
                 Ok(c) => c,
                 Err(e) => return (steps, Err(e)),
             };
-
-            let step_status = run_and_stream(
-                child,
-                client,
-                daemon_url,
-                config,
-                &job.build_id,
-                log_seq,
-                poll_cancellation(client, daemon_url, config, &job.build_id, authority.clone()),
-            )
-            .await;
+            let step_status = rjob.run_streamed(child, log_seq, &authority).await;
             // Put android/gradle.properties back before anything copies or
             // reads the workspace.
             drop(host_gradle_signing);
@@ -6356,320 +5717,286 @@ async fn execute_build_steps(
             }
 
             let finished = now_unix();
-            match step_status {
-                None => {
-                    steps.push(finished_step(step_name, false, None, start, finished));
-                    rjob.stdout(log_seq, &step_end_marker(&plan_step.name, "canceled", None))
-                        .await;
-                    return (steps, Err(authority.terminated()));
-                }
-                Some(status) => {
-                    let exit_code = status.code().unwrap_or(-1);
-                    // The host collects test reports, archives and artifacts
-                    // from its workspace, so bring the guest's changes over
-                    // before anything reads it.
-                    let sync_error =
-                        match &vm {
-                            Some(vm) => match vm.vm.sync_workspace_out().await {
-                                Ok(took) => {
-                                    if took >= VM_SYNC_NOTE_AFTER {
-                                        rjob.stdout(log_seq, &format!(
-                                            "[oore-vm] copied the workspace back from the VM in {}",
-                                            tart::format_seconds(took)
-                                        )).await;
-                                    }
-                                    None
-                                }
-                                Err(error) => Some(error),
-                            },
-                            None => None,
-                        };
-                    if let Some(report) = plan_step.test_report.as_deref()
-                        && let Err(error) = copy_declared_test_report(
-                            &workspace,
-                            report,
-                            &test_reports_dir,
-                            &step_name,
-                        )
-                    {
-                        rjob.stderr(log_seq, &format!("[oore-tests] {error}")).await;
-                    }
-                    report_step_tests(
-                        client,
-                        daemon_url,
-                        config,
-                        &job.build_id,
-                        log_seq,
-                        &test_reports_dir,
-                        &report_path_prefixes,
-                        &step_name,
-                        plan_step.device.as_ref().map(|device| {
-                            devices::take_device_name(&workspace, &step_stem, device)
-                        }),
-                    )
+            let Some(status) = step_status else {
+                steps.push(finished_step(step_name, false, None, start, finished));
+                rjob.stdout(log_seq, &step_end_marker(&plan_step.name, "canceled", None))
                     .await;
-                    if plan_step.device.is_some() && exit_code != 0 {
-                        upload_device_capture(
-                            client,
-                            daemon_url,
-                            config,
-                            &job.build_id,
-                            log_seq,
-                            &workspace,
-                            &step_stem,
-                        )
-                        .await;
+                return (steps, Err(authority.terminated()));
+            };
+            let exit_code = status.code().unwrap_or(-1);
+            // The host collects test reports, archives and artifacts
+            // from its workspace, so bring the guest's changes over
+            // before anything reads it.
+            let sync_error = match &vm {
+                Some(vm) => match vm.vm.sync_workspace_out().await {
+                    Ok(took) => {
+                        if took >= VM_SYNC_NOTE_AFTER {
+                            rjob.stdout(
+                                log_seq,
+                                &format!(
+                                    "[oore-vm] copied the workspace back from the VM in {}",
+                                    tart::format_seconds(took)
+                                ),
+                            )
+                            .await;
+                        }
+                        None
                     }
-                    // The host removed the reports it read; remove the guest's
-                    // too, or the next step's copy back reports them again.
-                    if let Some(vm) = vm
-                        && let Err(error) = vm
-                            .vm
-                            .reset_guest_dir(&step_test_reports_dir.display().to_string())
-                            .await
-                    {
-                        rjob.stderr(
+                    Err(error) => Some(error),
+                },
+                None => None,
+            };
+            if let Some(report) = plan_step.test_report.as_deref()
+                && let Err(error) =
+                    copy_declared_test_report(&workspace, report, &test_reports_dir, &step_name)
+            {
+                rjob.stderr(log_seq, &format!("[oore-tests] {error}")).await;
+            }
+            report_step_tests(
+                rjob,
+                log_seq,
+                &test_reports_dir,
+                &report_path_prefixes,
+                &step_name,
+                plan_step
+                    .device
+                    .as_ref()
+                    .map(|device| devices::take_device_name(&workspace, &step_stem, device)),
+            )
+            .await;
+            if plan_step.device.is_some() && exit_code != 0 {
+                upload_device_capture(rjob, log_seq, &workspace, &step_stem).await;
+            }
+            // The host removed the reports it read; remove the guest's
+            // too, or the next step's copy back reports them again.
+            if let Some(vm) = vm
+                && let Err(error) = vm
+                    .vm
+                    .reset_guest_dir(&step_test_reports_dir.display().to_string())
+                    .await
+            {
+                rjob.stderr(
+                    log_seq,
+                    &format!("[oore-tests] Could not clear the VM's test reports: {error:#}"),
+                )
+                .await;
+            }
+            steps.push(finished_step(
+                step_name,
+                exit_code == 0,
+                Some(exit_code),
+                start,
+                finished,
+            ));
+            rjob.stdout(
+                log_seq,
+                &step_end_marker(
+                    &plan_step.name,
+                    if exit_code == 0 {
+                        "succeeded"
+                    } else {
+                        "failed"
+                    },
+                    Some(exit_code),
+                ),
+            )
+            .await;
+            // Analysis shows what the failing change looks like, so
+            // it runs here too; it never changes the result. After a
+            // pre-build failure (dependencies, code generation) the
+            // analyzer would only report the missing setup.
+            if exit_code != 0
+                && phase != StepPhase::PreBuild
+                && let Err(error) = run_analyzer_step(
+                    rjob,
+                    log_seq,
+                    AnalyzeInputs {
+                        workspace: &workspace,
+                        vm,
+                        env: &step_env,
+                        path_prefixes: &report_path_prefixes,
+                        authority: authority.clone(),
+                    },
+                    &mut steps,
+                )
+                .await
+            {
+                return (steps, Err(error));
+            }
+            if exit_code != 0 {
+                let err = if exit_code == 127 && vm.is_some() {
+                    anyhow::anyhow!(
+                        "Step failed with exit code 127 (command not found). \
+The VM image for Flutter {} does not provide this command. Command: {}",
+                        execution_plan.flutter_version,
+                        command_preview
+                    )
+                } else if exit_code == 127 {
+                    anyhow::anyhow!(
+                        "Step failed with exit code 127 (command not found). \
+Install the required tooling on the runner, set isolation: vm, or override build commands. Command: {}",
+                        command_preview
+                    )
+                } else {
+                    anyhow::anyhow!("Step failed with exit code {}", exit_code)
+                };
+                return (steps, Err(err));
+            }
+            if let Some(error) = sync_error {
+                return (steps, Err(error));
+            }
+            if stage_name == "build"
+                && android_artifact_extension(command).is_some()
+                && let Some(inputs) = signing_inputs.as_ref()
+            {
+                let signing_step_name = "android-sign";
+                let signing_started = now_unix();
+                rjob.stdout(
+                    log_seq,
+                    &step_start_marker(
+                        signing_step_name,
+                        "Check the Android artifact's managed signature",
+                    ),
+                )
+                .await;
+                let signing_result = match &vm {
+                    Some(vm) => {
+                        sign_android_artifacts_in_vm(&vm.vm, &workspace, command, inputs).await
+                    }
+                    None => sign_android_artifacts(
+                        &workspace,
+                        &signing_workspace,
+                        command,
+                        inputs,
+                        &android_signing_toolchain,
+                    ),
+                };
+                let signing_succeeded = signing_result.is_ok();
+                steps.push(finished_step(
+                    signing_step_name,
+                    signing_succeeded,
+                    Some(i32::from(!signing_succeeded)),
+                    signing_started,
+                    now_unix(),
+                ));
+                match signing_result {
+                    Ok(report) => rjob.stdout(log_seq, &report.log_line()).await,
+                    Err(error) => {
+                        rjob.stderr(log_seq, &format!("[oore-signing] {error:#}"))
+                            .await;
+                        return (steps, Err(error));
+                    }
+                }
+                rjob.stdout(
+                    log_seq,
+                    &step_end_marker(signing_step_name, "succeeded", Some(0)),
+                )
+                .await;
+            }
+            if command_applied {
+                let Some(bundle) = ios_signing_bundle.as_ref() else {
+                    return (
+                        steps,
+                        Err(anyhow::anyhow!(
+                            "iOS signing command ran without a managed signing bundle"
+                        )),
+                    );
+                };
+                let (materialization, mut cleanup) =
+                    match install_ios_signing_bundle(&signing_workspace, bundle) {
+                        Ok(prepared) => prepared,
+                        Err(error) => return (steps, Err(error)),
+                    };
+                rjob.stdout(
+                    log_seq,
+                    &ios_signing_prepared_marker(
+                        ios_signing_source.unwrap_or("pipeline_profile"),
+                        bundle,
+                        &materialization,
+                    ),
+                )
+                .await;
+                let signing_step_name = "ios-sign";
+                let signing_started = now_unix();
+                rjob.stdout(
+                    log_seq,
+                    &step_start_marker(
+                        signing_step_name,
+                        "Sign and package iOS archive with managed credentials",
+                    ),
+                )
+                .await;
+                let signing_result = manually_sign_ios_archive(&workspace, &materialization);
+                let signing_succeeded = signing_result.is_ok();
+                steps.push(finished_step(
+                    signing_step_name,
+                    signing_succeeded,
+                    Some(i32::from(!signing_succeeded)),
+                    signing_started,
+                    now_unix(),
+                ));
+                match signing_result {
+                    Ok(signed_archive) => {
+                        rjob.stdout(
                             log_seq,
                             &format!(
-                                "[oore-tests] Could not clear the VM's test reports: {error:#}"
+                                "[oore-signing] Signed IPA created at {}",
+                                signed_archive.ipa_path.display()
                             ),
                         )
                         .await;
-                    }
-                    steps.push(finished_step(
-                        step_name,
-                        exit_code == 0,
-                        Some(exit_code),
-                        start,
-                        finished,
-                    ));
-                    let step_name = plan_step.name.clone();
-                    rjob.stdout(
-                        log_seq,
-                        &step_end_marker(
-                            &step_name,
-                            if exit_code == 0 {
-                                "succeeded"
-                            } else {
-                                "failed"
+                        signed_ipa_path = Some(signed_archive.ipa_path.clone());
+                        let mut p12_bytes = match decode_runner_b64(&bundle.p12_base64, "p12") {
+                            Ok(bytes) => bytes,
+                            Err(error) => return (steps, Err(error)),
+                        };
+                        let certificate_fingerprint = hex::encode(Sha256::digest(&p12_bytes));
+                        p12_bytes.zeroize();
+                        ios_artifact_metadata = Some(serde_json::json!({
+                            "ios_app": {
+                                "bundle_identifier": signed_archive.app.bundle_identifier,
+                                "display_name": signed_archive.app.display_name,
+                                "version": signed_archive.app.version,
+                                "build_number": signed_archive.app.build_number,
                             },
-                            Some(exit_code),
-                        ),
-                    )
-                    .await;
-                    // Analysis shows what the failing change looks like, so
-                    // it runs here too; it never changes the result. After a
-                    // pre-build failure (dependencies, code generation) the
-                    // analyzer would only report the missing setup.
-                    if exit_code != 0
-                        && phase != StepPhase::PreBuild
-                        && let Err(error) = run_analyzer_step(
-                            client,
-                            daemon_url,
-                            config,
-                            &job.build_id,
+                            "ios_signing": {
+                                "source": ios_signing_source.unwrap_or("pipeline_profile"),
+                                "mode": ios_signing_mode_str(bundle.mode),
+                                "team_id": bundle.team_id,
+                                "bundle_ids": bundle
+                                    .provisioning_profiles
+                                    .iter()
+                                    .map(|profile| profile.bundle_id.clone())
+                                    .collect::<Vec<_>>(),
+                                "profile_uuid_map": bundle
+                                    .provisioning_profiles
+                                    .iter()
+                                    .filter_map(|profile| profile.profile_uuid.as_ref().map(|uuid| (profile.bundle_id.clone(), uuid.clone())))
+                                    .collect::<Vec<_>>(),
+                                "certificate_fingerprint": certificate_fingerprint,
+                                "effective_export_method": materialization.effective_export_method,
+                            }
+                        }));
+                    }
+                    Err(error) => {
+                        rjob.stderr(log_seq, &format!("[oore-signing] {error:#}"))
+                            .await;
+                        rjob.stdout(
                             log_seq,
-                            AnalyzeInputs {
-                                workspace: &workspace,
-                                vm,
-                                env: &step_env,
-                                path_prefixes: &report_path_prefixes,
-                                authority: authority.clone(),
-                            },
-                            &mut steps,
+                            &step_end_marker(signing_step_name, "failed", Some(1)),
                         )
-                        .await
-                    {
+                        .await;
                         return (steps, Err(error));
-                    }
-                    if exit_code != 0 {
-                        let err = if exit_code == 127 && vm.is_some() {
-                            anyhow::anyhow!(
-                                "Step failed with exit code 127 (command not found). \
-The VM image for Flutter {} does not provide this command. Command: {}",
-                                execution_plan.flutter_version,
-                                command_preview
-                            )
-                        } else if exit_code == 127 {
-                            anyhow::anyhow!(
-                                "Step failed with exit code 127 (command not found). \
-Install the required tooling on the runner, set isolation: vm, or override build commands. Command: {}",
-                                command_preview
-                            )
-                        } else {
-                            anyhow::anyhow!("Step failed with exit code {}", exit_code)
-                        };
-                        return (steps, Err(err));
-                    }
-                    if let Some(error) = sync_error {
-                        return (steps, Err(error));
-                    }
-                    if stage_name == "build"
-                        && android_artifact_extension(command).is_some()
-                        && let Some(inputs) = signing_inputs.as_ref()
-                    {
-                        let signing_step_name = "android-sign";
-                        let signing_started = now_unix();
-                        rjob.stdout(
-                            log_seq,
-                            &step_start_marker(
-                                signing_step_name,
-                                "Check the Android artifact's managed signature",
-                            ),
-                        )
-                        .await;
-                        let signing_result = match &vm {
-                            Some(vm) => {
-                                sign_android_artifacts_in_vm(&vm.vm, &workspace, command, inputs)
-                                    .await
-                            }
-                            None => sign_android_artifacts(
-                                &workspace,
-                                &signing_workspace,
-                                command,
-                                inputs,
-                                &android_signing_toolchain,
-                            ),
-                        };
-                        let signing_finished = now_unix();
-                        let signing_succeeded = signing_result.is_ok();
-                        steps.push(finished_step(
-                            signing_step_name,
-                            signing_succeeded,
-                            Some(i32::from(!signing_succeeded)),
-                            signing_started,
-                            signing_finished,
-                        ));
-                        match signing_result {
-                            Ok(report) => {
-                                rjob.stdout(log_seq, &report.log_line()).await;
-                            }
-                            Err(error) => {
-                                rjob.stderr(log_seq, &format!("[oore-signing] {error:#}"))
-                                    .await;
-                                return (steps, Err(error));
-                            }
-                        }
-                        rjob.stdout(
-                            log_seq,
-                            &step_end_marker(signing_step_name, "succeeded", Some(0)),
-                        )
-                        .await;
-                    }
-                    if command_applied {
-                        let Some(bundle) = ios_signing_bundle.as_ref() else {
-                            return (
-                                steps,
-                                Err(anyhow::anyhow!(
-                                    "iOS signing command ran without a managed signing bundle"
-                                )),
-                            );
-                        };
-                        let (materialization, mut cleanup) =
-                            match install_ios_signing_bundle(&signing_workspace, bundle) {
-                                Ok(prepared) => prepared,
-                                Err(error) => return (steps, Err(error)),
-                            };
-                        rjob.stdout(
-                            log_seq,
-                            &ios_signing_prepared_marker(
-                                ios_signing_source.unwrap_or("pipeline_profile"),
-                                bundle,
-                                &materialization,
-                            ),
-                        )
-                        .await;
-                        let signing_step_name = "ios-sign";
-                        let signing_started = now_unix();
-                        rjob.stdout(
-                            log_seq,
-                            &step_start_marker(
-                                signing_step_name,
-                                "Sign and package iOS archive with managed credentials",
-                            ),
-                        )
-                        .await;
-                        let signing_result =
-                            manually_sign_ios_archive(&workspace, &materialization);
-                        let signing_finished = now_unix();
-                        let signing_succeeded = signing_result.is_ok();
-                        steps.push(finished_step(
-                            signing_step_name,
-                            signing_succeeded,
-                            Some(i32::from(!signing_succeeded)),
-                            signing_started,
-                            signing_finished,
-                        ));
-                        match signing_result {
-                            Ok(signed_archive) => {
-                                rjob.stdout(
-                                    log_seq,
-                                    &format!(
-                                        "[oore-signing] Signed IPA created at {}",
-                                        signed_archive.ipa_path.display()
-                                    ),
-                                )
-                                .await;
-                                signed_ipa_path = Some(signed_archive.ipa_path.clone());
-                                let mut p12_bytes =
-                                    match decode_runner_b64(&bundle.p12_base64, "p12") {
-                                        Ok(bytes) => bytes,
-                                        Err(error) => return (steps, Err(error)),
-                                    };
-                                let certificate_fingerprint =
-                                    hex::encode(Sha256::digest(&p12_bytes));
-                                p12_bytes.zeroize();
-                                ios_artifact_metadata = Some(serde_json::json!({
-                                    "ios_app": {
-                                        "bundle_identifier": signed_archive.app.bundle_identifier,
-                                        "display_name": signed_archive.app.display_name,
-                                        "version": signed_archive.app.version,
-                                        "build_number": signed_archive.app.build_number,
-                                    },
-                                    "ios_signing": {
-                                        "source": ios_signing_source.unwrap_or("pipeline_profile"),
-                                        "mode": match bundle.mode {
-                                            oore_contract::IosSigningMode::Manual => "manual",
-                                            oore_contract::IosSigningMode::Api => "api",
-                                            oore_contract::IosSigningMode::Hybrid => "hybrid",
-                                        },
-                                        "team_id": bundle.team_id,
-                                        "bundle_ids": bundle
-                                            .provisioning_profiles
-                                            .iter()
-                                            .map(|profile| profile.bundle_id.clone())
-                                            .collect::<Vec<_>>(),
-                                        "profile_uuid_map": bundle
-                                            .provisioning_profiles
-                                            .iter()
-                                            .filter_map(|profile| profile.profile_uuid.as_ref().map(|uuid| (profile.bundle_id.clone(), uuid.clone())))
-                                            .collect::<Vec<_>>(),
-                                        "certificate_fingerprint": certificate_fingerprint,
-                                        "effective_export_method": materialization.effective_export_method,
-                                    }
-                                }));
-                            }
-                            Err(error) => {
-                                rjob.stderr(log_seq, &format!("[oore-signing] {error:#}"))
-                                    .await;
-                                rjob.stdout(
-                                    log_seq,
-                                    &step_end_marker(signing_step_name, "failed", Some(1)),
-                                )
-                                .await;
-                                return (steps, Err(error));
-                            }
-                        }
-                        if let Err(error) = cleanup.cleanup() {
-                            return (steps, Err(error));
-                        }
-                        rjob.stdout(
-                            log_seq,
-                            &step_end_marker(signing_step_name, "succeeded", Some(0)),
-                        )
-                        .await;
                     }
                 }
+                if let Err(error) = cleanup.cleanup() {
+                    return (steps, Err(error));
+                }
+                rjob.stdout(
+                    log_seq,
+                    &step_end_marker(signing_step_name, "succeeded", Some(0)),
+                )
+                .await;
             }
         }
         if stage_name == "build" {
@@ -6682,10 +6009,7 @@ Install the required tooling on the runner, set isolation: vm, or override build
 
     // While the toolchain (the VM, when there is one) is still up.
     if let Err(error) = run_analyzer_step(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
+        rjob,
         log_seq,
         AnalyzeInputs {
             workspace: &workspace,
@@ -6704,17 +6028,7 @@ Install the required tooling on the runner, set isolation: vm, or override build
     // Every step has run; free the VM slot before the upload.
     if let Some(vm) = build_vm.take() {
         // Every step succeeded, so the VM's caches are worth keeping as they are.
-        shutdown_build_vm(
-            vm,
-            true,
-            true,
-            client,
-            daemon_url,
-            config,
-            &job.build_id,
-            log_seq,
-        )
-        .await;
+        shutdown_build_vm(vm, true, true, rjob, log_seq).await;
     }
 
     if ios_signing_expected && !ios_signing_command_applied {
@@ -6729,19 +6043,15 @@ Install the required tooling on the runner, set isolation: vm, or override build
     let artifacts_started = now_unix();
     let artifact_result = scan_and_upload_artifacts(
         workspace.as_path(),
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
+        rjob,
         &execution_plan.artifact_patterns,
         ios_artifact_metadata.as_ref(),
     )
     .await;
-    let artifacts_finished = now_unix();
     steps.push(artifacts_step_result(
         artifact_result.is_ok(),
         artifact_result.as_ref().err().map(|_| 1),
-        (artifacts_started, artifacts_finished),
+        (artifacts_started, now_unix()),
         &execution_plan.publish,
     ));
     if let Err(error) = artifact_result {
@@ -6749,10 +6059,7 @@ Install the required tooling on the runner, set isolation: vm, or override build
     }
     if let Some((name, code)) = built_app_version(&workspace, ios_artifact_metadata.as_ref()) {
         report_build_identity(
-            client,
-            daemon_url,
-            config,
-            &job.build_id,
+            rjob,
             &oore_contract::ReportBuildIdentityRequest {
                 version_name: name,
                 version_code: Some(code),
@@ -6765,10 +6072,7 @@ Install the required tooling on the runner, set isolation: vm, or override build
     // Publishing runs only after every build, signing and artifact step
     // succeeded; any earlier failure has already returned.
     let result = run_publish_steps(
-        job,
-        client,
-        daemon_url,
-        config,
+        rjob,
         log_seq,
         PublishInputs {
             workspace: &workspace,
@@ -6827,12 +6131,8 @@ struct PublishInputs<'a> {
 
 /// Records `step_name` as a failed upload that never started, with `error`
 /// in its log, and returns the error for the build.
-#[allow(clippy::too_many_arguments)]
 async fn fail_publish_step(
-    job: &ClaimedJob,
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
+    rjob: RunnerJob<'_>,
     log_seq: &mut BuildLogCursor,
     steps: &mut Vec<StepResult>,
     (step_name, title): (&str, &str),
@@ -6845,18 +6145,11 @@ async fn fail_publish_step(
         ("stderr", format!("[oore-publish] {error}")),
         ("stdout", step_end_marker(step_name, "failed", Some(1))),
     ] {
-        RunnerJob::new(client, daemon_url, config, &job.build_id)
-            .log(log_seq, stream, &line)
-            .await;
+        rjob.log(log_seq, stream, &line).await;
     }
     steps.push(StepResult {
-        name: step_name.to_string(),
-        status: "failed".to_string(),
-        exit_code: Some(1),
-        started_at: now,
-        finished_at: now,
-        duration_ms: 0,
         publish_from_file: from_file,
+        ..finished_step(step_name, false, Some(1), now, now)
     });
     anyhow::anyhow!(error).context(format!("{step_name} failed"))
 }
@@ -6941,51 +6234,6 @@ async fn rehearse_app_store(
     checks
 }
 
-async fn report_rehearsal(
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    build_id: &str,
-    signing_token: &str,
-    report: &RunnerRehearsalReport,
-) -> anyhow::Result<RunnerRehearsalReportResponse> {
-    let mut last_error = None;
-    for delay in &PUBLISH_REPORT_DELAYS {
-        if !delay.is_zero() {
-            tokio::time::sleep(*delay).await;
-        }
-        let sent = client
-            .post(format!(
-                "{}/v1/runners/{}/jobs/{}/rehearsal",
-                daemon_url, config.runner_id, build_id
-            ))
-            .bearer_auth(&config.runner_token)
-            .header("x-oore-signing-token", signing_token)
-            .timeout(PUBLISH_REPORT_TIMEOUT)
-            .json(report)
-            .send()
-            .await;
-        let resp = match sent {
-            Ok(resp) => resp,
-            Err(error) => {
-                last_error = Some(anyhow::Error::new(error));
-                continue;
-            }
-        };
-        let status = resp.status();
-        if status.is_success() {
-            return Ok(resp.json().await?);
-        }
-        let body = resp.text().await.unwrap_or_default();
-        let error = anyhow::anyhow!("the daemon answered {status}: {body}");
-        if runner_response_is_terminal(status) {
-            return Err(error);
-        }
-        last_error = Some(error);
-    }
-    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("the rehearsal report was not sent")))
-}
-
 fn rehearsal_line(item: &oore_contract::StoreReadinessItem) -> String {
     let mark = match item.level {
         ReadinessLevel::Ok => "passed",
@@ -7002,10 +6250,7 @@ fn rehearsal_line(item: &oore_contract::StoreReadinessItem) -> String {
 /// nothing. Runs every store, so one rehearsal lists every fix; fails when
 /// any check blocks.
 async fn run_rehearsal_steps(
-    job: &ClaimedJob,
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
+    rjob: RunnerJob<'_>,
     log_seq: &mut BuildLogCursor,
     steps: &mut Vec<StepResult>,
     inputs: RehearsalInputs<'_>,
@@ -7020,46 +6265,42 @@ async fn run_rehearsal_steps(
         builds_ios,
         plan,
     } = inputs;
-    let mut log = async |stream: &str, line: String| {
-        RunnerJob::new(client, daemon_url, config, &job.build_id)
-            .log(log_seq, stream, &line)
-            .await;
-    };
     let play_planned = !matches!(plan.google_play, Ok(None));
     let app_store_planned = !matches!(plan.app_store, Ok(None));
     if !play_planned && !app_store_planned {
-        log(
-            "stdout",
-            "[oore-rehearsal] Nothing to rehearse: this build publishes to no store".to_string(),
+        rjob.stdout(
+            log_seq,
+            "[oore-rehearsal] Nothing to rehearse: this build publishes to no store",
         )
         .await;
         return Ok(());
     }
     let mut blocked = Vec::new();
-    for store in [PublishStore::GooglePlay, PublishStore::AppStore] {
-        let (step_name, title, planned, built, platform_name) = match store {
-            PublishStore::GooglePlay => (
-                REHEARSE_PLAY_STEP,
-                "Rehearse the Google Play release",
-                play_planned,
-                builds_android,
-                "Android",
-            ),
-            PublishStore::AppStore => (
-                REHEARSE_APP_STORE_STEP,
-                "Rehearse the App Store Connect submission",
-                app_store_planned,
-                builds_ios,
-                "iOS",
-            ),
-        };
+    for (store, step_name, title, planned, built, platform_name) in [
+        (
+            PublishStore::GooglePlay,
+            REHEARSE_PLAY_STEP,
+            "Rehearse the Google Play release",
+            play_planned,
+            builds_android,
+            "Android",
+        ),
+        (
+            PublishStore::AppStore,
+            REHEARSE_APP_STORE_STEP,
+            "Rehearse the App Store Connect submission",
+            app_store_planned,
+            builds_ios,
+            "iOS",
+        ),
+    ] {
         if !planned {
             continue;
         }
         if !built {
-            log(
-                "stdout",
-                format!(
+            rjob.stdout(
+                log_seq,
+                &format!(
                     "[oore-rehearsal] Skipping {title}: this build did not build {platform_name}."
                 ),
             )
@@ -7067,12 +6308,13 @@ async fn run_rehearsal_steps(
             continue;
         }
         let started = now_unix();
-        log("stdout", step_start_marker(step_name, title)).await;
+        rjob.stdout(log_seq, &step_start_marker(step_name, title))
+            .await;
         let checks = match store {
             PublishStore::GooglePlay => match &plan.google_play {
                 Ok(Some(play)) => {
                     publish::rehearse_google_play(
-                        client,
+                        rjob.client,
                         workspace,
                         secrets,
                         plan.changelog.as_deref(),
@@ -7093,15 +6335,8 @@ async fn run_rehearsal_steps(
                     if let Some(metadata) = ios_artifact_metadata
                         && signed_ipa_path.is_some()
                     {
-                        let (findings, skipped) = app_store_number_preflight(
-                            client,
-                            daemon_url,
-                            config,
-                            (&job.build_id, &job.signing_token),
-                            workspace,
-                            metadata,
-                        )
-                        .await;
+                        let (findings, skipped) =
+                            app_store_number_preflight(rjob, workspace, metadata).await;
                         number_checks.extend(findings.into_iter().map(|finding| RehearsalCheck {
                             code: finding.code.to_string(),
                             level: ReadinessLevel::Block,
@@ -7137,21 +6372,24 @@ async fn run_rehearsal_steps(
             },
         };
         let report = RunnerRehearsalReport { store, checks };
-        let items = match report_rehearsal(
-            client,
-            daemon_url,
-            config,
-            &job.build_id,
-            &job.signing_token,
-            &report,
-        )
-        .await
-        {
+        let reported = async {
+            let resp = rjob
+                .post_signed_with_retry(
+                    "rehearsal",
+                    &report,
+                    &PUBLISH_REPORT_DELAYS,
+                    "the rehearsal report was not sent",
+                )
+                .await?;
+            Ok::<_, anyhow::Error>(resp.json::<RunnerRehearsalReportResponse>().await?)
+        }
+        .await;
+        let items = match reported {
             Ok(response) => response.checks,
             Err(error) => {
-                log(
-                    "stderr",
-                    format!("[oore-rehearsal] Warning: Oore could not record this rehearsal, so the build page will not list it: {error:#}"),
+                rjob.stderr(
+                    log_seq,
+                    &format!("[oore-rehearsal] Warning: Oore could not record this rehearsal, so the build page will not list it: {error:#}"),
                 )
                 .await;
                 let release_store = match store {
@@ -7174,36 +6412,30 @@ async fn run_rehearsal_steps(
             }
         };
         for item in &items {
-            log("stdout", rehearsal_line(item)).await;
+            rjob.stdout(log_seq, &rehearsal_line(item)).await;
         }
         let failed = items.iter().any(|item| item.level == ReadinessLevel::Block);
-        log(
-            "stdout",
-            if failed {
-                format!(
-                    "[oore-rehearsal] {title}: fix the items above first. Nothing was submitted."
-                )
-            } else {
-                format!("[oore-rehearsal] {title}: ready. Nothing was submitted.")
-            },
-        )
-        .await;
-        log(
-            "stdout",
-            step_end_marker(
+        let summary = if failed {
+            format!("[oore-rehearsal] {title}: fix the items above first. Nothing was submitted.")
+        } else {
+            format!("[oore-rehearsal] {title}: ready. Nothing was submitted.")
+        };
+        rjob.stdout(log_seq, &summary).await;
+        rjob.stdout(
+            log_seq,
+            &step_end_marker(
                 step_name,
                 if failed { "failed" } else { "succeeded" },
                 Some(i32::from(failed)),
             ),
         )
         .await;
-        let finished = now_unix();
         steps.push(finished_step(
             step_name,
             !failed,
             Some(i32::from(failed)),
             started,
-            finished,
+            now_unix(),
         ));
         if failed {
             blocked.push(step_name);
@@ -7220,67 +6452,47 @@ async fn run_rehearsal_steps(
 }
 
 async fn reserve_ios_signing_bundle(
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    build_id: &str,
-    signing_token: &str,
+    rjob: RunnerJob<'_>,
     failure_scope: &str,
     reserved_notice: &str,
 ) -> anyhow::Result<Option<(RunnerIosSigningBundle, &'static str)>> {
-    match fetch_job_ios_signing(client, daemon_url, config, build_id, signing_token).await {
-        Ok(Some(server_payload)) => {
-            if let Some(mut bundle) = server_payload.bundle {
-                if let Err(error) = require_ios_signing_user_session() {
-                    zeroize_ios_signing_bundle(&mut bundle);
-                    return Err(error);
-                }
-                let signing_source = match bundle.mode {
-                    oore_contract::IosSigningMode::Manual => "manual",
-                    oore_contract::IosSigningMode::Api => "api",
-                    oore_contract::IosSigningMode::Hybrid => "hybrid",
-                };
-                println!("{reserved_notice}");
-                return Ok(Some((bundle, signing_source)));
-            }
-            Ok(None)
-        }
-        Ok(None) => Ok(None),
-        Err(error) => Err(anyhow::anyhow!(
-            "Failed to load iOS signing bundle {failure_scope}. Aborting to avoid unsigned iOS artifacts: {error}"
-        )),
+    let payload: RunnerIosSigningResponse = rjob
+        .fetch_signed("ios-signing", "iOS signing", true)
+        .await
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "Failed to load iOS signing bundle {failure_scope}. Aborting to avoid unsigned iOS artifacts: {error}"
+            )
+        })?;
+    let Some(mut bundle) = payload.bundle else {
+        return Ok(None);
+    };
+    if let Err(error) = require_ios_signing_user_session() {
+        zeroize_ios_signing_bundle(&mut bundle);
+        return Err(error);
     }
+    let signing_source = ios_signing_mode_str(bundle.mode);
+    println!("{reserved_notice}");
+    Ok(Some((bundle, signing_source)))
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn finish_publish_step(
-    job: &ClaimedJob,
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
+    rjob: RunnerJob<'_>,
     log_seq: &mut BuildLogCursor,
     step_name: &str,
     store_label: &str,
     failure_context: &'static str,
     result: anyhow::Result<(Option<String>, RunnerPublishResult)>,
 ) -> anyhow::Result<()> {
-    let rjob = RunnerJob::new(client, daemon_url, config, &job.build_id);
     match result {
         Ok((message, published)) => {
             if let Some(message) = message {
                 rjob.stdout(log_seq, &format!("[oore-publish] {message}"))
                     .await;
             }
-            if let Err(error) = report_publish_result(
-                client,
-                daemon_url,
-                config,
-                &job.build_id,
-                &job.signing_token,
-                &published,
-                &PUBLISH_REPORT_DELAYS,
-            )
-            .await
+            if let Err(error) = rjob
+                .report_publish_result(&published, &PUBLISH_REPORT_DELAYS)
+                .await
             {
                 rjob.stderr(
                     log_seq,
@@ -7307,15 +6519,11 @@ async fn finish_publish_step(
 
 /// Runs the store uploads the pipeline turns on, stopping at the first failure.
 async fn run_publish_steps(
-    job: &ClaimedJob,
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
+    rjob: RunnerJob<'_>,
     log_seq: &mut BuildLogCursor,
     inputs: PublishInputs<'_>,
     steps: &mut Vec<StepResult>,
 ) -> anyhow::Result<()> {
-    let rjob = RunnerJob::new(client, daemon_url, config, &job.build_id);
     let PublishInputs {
         workspace,
         signing_workspace,
@@ -7330,20 +6538,12 @@ async fn run_publish_steps(
     let runs = |step: &str| only.is_none_or(|only| only.iter().any(|name| name == step));
     let built =
         |platform: BuildPlatform| built_platforms.is_none_or(|built| built.contains(&platform));
-    let settings = match fetch_job_publish_plan(
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
-        &job.signing_token,
-    )
-    .await
-    {
-        Ok(plan) => plan,
-        Err(error) => {
-            anyhow::bail!("Failed to load publish settings for this build: {error}");
-        }
-    };
+    let settings: RunnerPublishPlan = rjob
+        .fetch_signed("publish", "publish settings", false)
+        .await
+        .map_err(|error| {
+            anyhow::anyhow!("Failed to load publish settings for this build: {error}")
+        })?;
     let publish_plan = file_publish.apply(settings);
     for note in &publish_plan.notes {
         rjob.stdout(log_seq, &format!("[oore-publish] {note}"))
@@ -7351,10 +6551,7 @@ async fn run_publish_steps(
     }
     if publish_plan.rehearsal {
         return run_rehearsal_steps(
-            job,
-            client,
-            daemon_url,
-            config,
+            rjob,
             log_seq,
             steps,
             RehearsalInputs {
@@ -7389,19 +6586,20 @@ async fn run_publish_steps(
         ),
     ] {
         if turned_on && !built(platform) {
-            rjob.stdout(log_seq, &format!(
+            rjob.stdout(
+                log_seq,
+                &format!(
                     "[oore-publish] Skipping the {store} upload: this build did not build {platform_name}."
-                )).await;
+                ),
+            )
+            .await;
         }
     }
     let google_play = match publish_plan.google_play {
         Ok(play) => play.filter(|_| runs(PUBLISH_PLAY_STEP) && built(BuildPlatform::Android)),
         Err(error) if runs(PUBLISH_PLAY_STEP) && built(BuildPlatform::Android) => {
             return Err(fail_publish_step(
-                job,
-                client,
-                daemon_url,
-                config,
+                rjob,
                 log_seq,
                 steps,
                 (PUBLISH_PLAY_STEP, PLAY_TITLE),
@@ -7419,7 +6617,7 @@ async fn run_publish_steps(
             .await;
         let mut lines = Vec::new();
         let result = publish::publish_to_google_play(
-            client,
+            rjob.client,
             workspace,
             secrets,
             publish_plan.changelog.as_deref(),
@@ -7428,29 +6626,20 @@ async fn run_publish_steps(
             publish::PublishGate {
                 stopped: async {
                     tokio::select! {
-                        _ = poll_cancellation(client, daemon_url, config, &job.build_id, authority.clone()) => {
-                            authority.terminated()
-                        }
+                        _ = rjob.poll_cancellation(authority.clone()) => authority.terminated(),
                         _ = tokio::time::sleep(PLAY_PUBLISH_TIMEOUT) => anyhow::anyhow!(
                             "Google Play upload timed out after {} minutes",
                             PLAY_PUBLISH_TIMEOUT.as_secs() / 60
                         ),
                     }
                 },
-                still_active: check_build_active(
-                    client,
-                    daemon_url,
-                    config,
-                    &job.build_id,
-                    authority,
-                ),
+                still_active: rjob.check_active(authority),
             },
         )
         .await;
         for line in lines {
             rjob.stdout(log_seq, &line).await;
         }
-        let finished = now_unix();
         steps.push(StepResult {
             publish_from_file: file_publish.play.is_some(),
             ..finished_step(
@@ -7458,14 +6647,11 @@ async fn run_publish_steps(
                 result.is_ok(),
                 Some(i32::from(result.is_err())),
                 started,
-                finished,
+                now_unix(),
             )
         });
         finish_publish_step(
-            job,
-            client,
-            daemon_url,
-            config,
+            rjob,
             log_seq,
             step_name,
             "Google Play",
@@ -7481,10 +6667,7 @@ async fn run_publish_steps(
         }
         Err(error) if runs(PUBLISH_APP_STORE_STEP) && built(BuildPlatform::Ios) => {
             return Err(fail_publish_step(
-                job,
-                client,
-                daemon_url,
-                config,
+                rjob,
                 log_seq,
                 steps,
                 (PUBLISH_APP_STORE_STEP, APP_STORE_TITLE),
@@ -7508,15 +6691,7 @@ async fn run_publish_steps(
                     if app_store.config.preflight == oore_contract::PublishPreflight::Off {
                         (Vec::new(), None)
                     } else {
-                        app_store_number_preflight(
-                            client,
-                            daemon_url,
-                            config,
-                            (&job.build_id, &job.signing_token),
-                            workspace,
-                            metadata,
-                        )
-                        .await
+                        app_store_number_preflight(rjob, workspace, metadata).await
                     };
                 findings.extend(number_findings.into_iter().map(|finding| finding.detail));
                 if let Some(skipped) = skipped {
@@ -7526,12 +6701,11 @@ async fn run_publish_steps(
                     )
                     .await;
                 }
-                let preflight =
-                    app_store_upload::apply_preflight(app_store.config.preflight, findings);
-                let warnings = match preflight {
-                    Ok(warnings) => warnings,
-                    Err(error) => break 'upload Err(error),
-                };
+                let warnings =
+                    match app_store_upload::apply_preflight(app_store.config.preflight, findings) {
+                        Ok(warnings) => warnings,
+                        Err(error) => break 'upload Err(error),
+                    };
                 for warning in warnings {
                     rjob.stdout(log_seq, &warning).await;
                 }
@@ -7555,9 +6729,7 @@ async fn run_publish_steps(
                 };
                 // Once altool starts, Apple may get the build; don't start
                 // it for a build that has already stopped.
-                match check_build_active(client, daemon_url, config, &job.build_id, authority)
-                    .await
-                {
+                match rjob.check_active(authority).await {
                     Err(error) => Err(error.context(
                         "The build stopped before the App Store Connect upload started; nothing was uploaded",
                     )),
@@ -7568,7 +6740,7 @@ async fn run_publish_steps(
                                     .map(|result| (message, RunnerPublishResult { listing, ..result }))
                             })
                         }
-                        _ = poll_cancellation(client, daemon_url, config, &job.build_id, authority.clone()) => {
+                        _ = rjob.poll_cancellation(authority.clone()) => {
                             Err(authority.terminated().context(
                                 "The build stopped during the App Store Connect upload, so the upload was stopped",
                             ))
@@ -7580,7 +6752,6 @@ async fn run_publish_steps(
                 "App Store publishing is on, but this build produced no signed App Store IPA"
             )),
         };
-        let finished = now_unix();
         steps.push(StepResult {
             publish_from_file: file_publish.testflight.is_some(),
             ..finished_step(
@@ -7588,14 +6759,11 @@ async fn run_publish_steps(
                 result.is_ok(),
                 Some(i32::from(result.is_err())),
                 started,
-                finished,
+                now_unix(),
             )
         });
         finish_publish_step(
-            job,
-            client,
-            daemon_url,
-            config,
+            rjob,
             log_seq,
             step_name,
             "App Store Connect",
@@ -7629,18 +6797,13 @@ struct WarmImage {
 /// when it cannot be kept, saves the VM's caches back to the host unless
 /// `save_caches` is false and deletes the VM. Only then frees its slot. Every
 /// step is bounded.
-#[allow(clippy::too_many_arguments)]
 async fn shutdown_build_vm(
     build_vm: BuildVm,
     save_caches: bool,
     keep_warm: bool,
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    build_id: &str,
+    rjob: RunnerJob<'_>,
     log_seq: &mut BuildLogCursor,
 ) {
-    let rjob = RunnerJob::new(client, daemon_url, config, build_id);
     let BuildVm {
         mut vm,
         warm,
@@ -7736,9 +6899,7 @@ fn read_vm_image_config(
 #[allow(clippy::too_many_arguments)]
 async fn start_build_vm(
     job: &ClaimedJob,
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
+    rjob: RunnerJob<'_>,
     log_seq: &mut BuildLogCursor,
     authority: &Arc<BuildAuthorityState>,
     workspace: &Path,
@@ -7746,7 +6907,6 @@ async fn start_build_vm(
     flutter_version: &str,
     needs_xcode: bool,
 ) -> anyhow::Result<BuildVm> {
-    let rjob = RunnerJob::new(client, daemon_url, config, &job.build_id);
     let tart_bin = tart::find_tart().with_context(|| {
         format!(
             "This pipeline runs in a VM (isolation: vm), but Tart is not installed on this runner; install Tart {} or newer",
@@ -7812,16 +6972,13 @@ async fn start_build_vm(
             )
             .await;
         }
-        check_build_active(client, daemon_url, config, &job.build_id, authority).await?;
+        rjob.check_active(authority).await?;
         tokio::time::sleep(Duration::from_secs(5)).await;
     };
 
-    let name = tart::vm_name(&config.runner_id, &job.build_id);
+    let name = tart::vm_name(&rjob.config.runner_id, &job.build_id);
     if tart::is_registry_reference(&plan.name) {
-        pull_registry_image(
-            job, client, daemon_url, config, log_seq, authority, &tart_bin, &plan.name,
-        )
-        .await?;
+        pull_registry_image(rjob, log_seq, authority, &tart_bin, &plan.name).await?;
     } else {
         // Before the image is checked, so pruning cannot delete it under us.
         if let Err(error) = tart::record_image_use(&slot_dir, &plan.name, now_unix()).await {
@@ -7830,10 +6987,7 @@ async fn start_build_vm(
                 plan.name
             );
         }
-        ensure_vm_image(
-            job, client, daemon_url, config, log_seq, authority, &tart_bin, &slot_dir, &plan, &name,
-        )
-        .await?;
+        ensure_vm_image(rjob, log_seq, authority, &tart_bin, &slot_dir, &plan, &name).await?;
     }
     // A fresh warm image of this project starts the build with its caches on
     // the VM disk; a good build replaces it, or starts one.
@@ -7874,18 +7028,21 @@ async fn start_build_vm(
     .await;
     // Dropping the start on cancel deletes the half-started VM. A warm image
     // that does not start is deleted, and the build starts from the plain one.
+    let start_vm = async |img: &str, is_warm: bool| {
+        tart::TartVm::start(
+            tart_bin.clone(),
+            img,
+            name.clone(),
+            Some(workspace),
+            shares,
+            is_warm,
+        )
+        .await
+    };
     let started = async {
+        let mut note = None;
         if source != plan.name {
-            match tart::TartVm::start(
-                tart_bin.clone(),
-                &source,
-                name.clone(),
-                Some(workspace),
-                shares,
-                true,
-            )
-            .await
-            {
+            match start_vm(&source, true).await {
                 Ok(vm) => return Ok((vm, None)),
                 Err(error) => {
                     if let Err(delete_error) =
@@ -7893,39 +7050,18 @@ async fn start_build_vm(
                     {
                         eprintln!("Warning: {delete_error:#}");
                     }
-                    let note = format!(
+                    note = Some(format!(
                         "Warm image {source} did not start ({error:#}); deleted it and cloning {} instead",
                         plan.name
-                    );
-                    return tart::TartVm::start(
-                        tart_bin.clone(),
-                        &plan.name,
-                        name.clone(),
-                        Some(workspace),
-                        shares,
-                        false,
-                    )
-                    .await
-                    .map(|vm| (vm, Some(note)));
+                    ));
                 }
             }
         }
-        tart::TartVm::start(
-            tart_bin.clone(),
-            &plan.name,
-            name.clone(),
-            Some(workspace),
-            shares,
-            false,
-        )
-        .await
-        .map(|vm| (vm, None))
+        start_vm(&plan.name, false).await.map(|vm| (vm, note))
     };
     let (vm, fallback) = tokio::select! {
         started = started => started?,
-        () = poll_cancellation(client, daemon_url, config, &job.build_id, authority.clone()) => {
-            return Err(authority.terminated());
-        }
+        () = rjob.poll_cancellation(authority.clone()) => return Err(authority.terminated()),
     };
     if let Some(note) = fallback {
         if let Some(warm) = warm.as_mut() {
@@ -7957,12 +7093,8 @@ async fn start_build_vm(
 /// Downloads a registry image into Tart's cache unless it is already there,
 /// streaming Tart's progress into the build log. Without this, the clone that
 /// follows would download tens of gigabytes with no output and no way to cancel.
-#[allow(clippy::too_many_arguments)]
 async fn pull_registry_image(
-    job: &ClaimedJob,
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
+    rjob: RunnerJob<'_>,
     log_seq: &mut BuildLogCursor,
     authority: &Arc<BuildAuthorityState>,
     tart_bin: &Path,
@@ -7971,24 +7103,13 @@ async fn pull_registry_image(
     if tart::registry_image_cached(tart_bin, reference).await? {
         return Ok(());
     }
-    RunnerJob::new(client, daemon_url, config, &job.build_id)
-        .stdout(
-            log_seq,
-            &format!("Downloading {reference}; Tart reports its progress below"),
-        )
-        .await;
-    let child = tart::spawn_pull(tart_bin, reference)?;
-    let status = run_and_stream(
-        child,
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
+    rjob.stdout(
         log_seq,
-        poll_cancellation(client, daemon_url, config, &job.build_id, authority.clone()),
+        &format!("Downloading {reference}; Tart reports its progress below"),
     )
     .await;
-    match status {
+    let child = tart::spawn_pull(tart_bin, reference)?;
+    match rjob.run_streamed(child, log_seq, authority).await {
         None => Err(authority.terminated()),
         Some(status) if !status.success() => {
             anyhow::bail!("Downloading {reference} failed with {status}; see the log above")
@@ -7999,12 +7120,8 @@ async fn pull_registry_image(
 
 /// Builds `plan.name` from its base image unless this host already has it.
 /// Runs inside the build's own VM slot.
-#[allow(clippy::too_many_arguments)]
 async fn ensure_vm_image(
-    job: &ClaimedJob,
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
+    rjob: RunnerJob<'_>,
     log_seq: &mut BuildLogCursor,
     authority: &Arc<BuildAuthorityState>,
     tart_bin: &Path,
@@ -8012,7 +7129,6 @@ async fn ensure_vm_image(
     plan: &tart::ImagePlan,
     vm_name: &str,
 ) -> anyhow::Result<()> {
-    let rjob = RunnerJob::new(client, daemon_url, config, &job.build_id);
     let mut waiting_logged = false;
     let _image_lock = loop {
         if tart::local_image_exists(tart_bin, &plan.name).await? {
@@ -8032,7 +7148,7 @@ async fn ensure_vm_image(
             )
             .await;
         }
-        check_build_active(client, daemon_url, config, &job.build_id, authority).await?;
+        rjob.check_active(authority).await?;
         tokio::time::sleep(Duration::from_secs(10)).await;
     };
     // The build holding the lock before us may have just finished it.
@@ -8041,23 +7157,21 @@ async fn ensure_vm_image(
     }
     let shared = tart::image_registry().map(|registry| tart::registry_reference(&registry, plan));
     if let Some(reference) = &shared
-        && pull_shared_image(
-            job, client, daemon_url, config, log_seq, authority, tart_bin, reference, plan,
-        )
-        .await?
+        && pull_shared_image(rjob, log_seq, authority, tart_bin, reference, plan).await?
     {
         return Ok(());
     }
 
-    rjob.stdout(log_seq, &format!(
+    rjob.stdout(
+        log_seq,
+        &format!(
             "This runner has no VM image {}; building it from {}. The first build of a new image downloads the base and Flutter and can take an hour or more",
             plan.name, plan.base
-        )).await;
+        ),
+    )
+    .await;
     if tart::is_registry_reference(&plan.base) {
-        pull_registry_image(
-            job, client, daemon_url, config, log_seq, authority, tart_bin, &plan.base,
-        )
-        .await?;
+        pull_registry_image(rjob, log_seq, authority, tart_bin, &plan.base).await?;
     }
     let builder = tokio::select! {
         builder = tart::TartVm::start(
@@ -8068,26 +7182,12 @@ async fn ensure_vm_image(
             &[],
             false,
         ) => builder.with_context(|| format!("failed to start base image {}", plan.base))?,
-        () = poll_cancellation(client, daemon_url, config, &job.build_id, authority.clone()) => {
-            return Err(authority.terminated());
-        }
+        () = rjob.poll_cancellation(authority.clone()) => return Err(authority.terminated()),
     };
     let provisioned = async {
         let child = builder.spawn_script(&tart::provision_script(plan)).await?;
-        let status = run_and_stream(
-            child,
-            client,
-            daemon_url,
-            config,
-            &job.build_id,
-            log_seq,
-            poll_cancellation(client, daemon_url, config, &job.build_id, authority.clone()),
-        )
-        .await;
-        match status {
-            None => {
-                return Err(authority.terminated());
-            }
+        match rjob.run_streamed(child, log_seq, authority).await {
+            None => return Err(authority.terminated()),
             Some(status) if !status.success() => {
                 anyhow::bail!(
                     "Building VM image {} failed with {status}; see the log above",
@@ -8127,10 +7227,7 @@ async fn ensure_vm_image(
     )
     .await;
     if let Some(reference) = &shared {
-        push_shared_image(
-            job, client, daemon_url, config, log_seq, authority, tart_bin, reference, plan,
-        )
-        .await?;
+        push_shared_image(rjob, log_seq, authority, tart_bin, reference, plan).await?;
     }
     Ok(())
 }
@@ -8138,19 +7235,14 @@ async fn ensure_vm_image(
 /// Takes `plan`'s image from the shared registry instead of building it.
 /// `Ok(false)` when the registry does not have it or cannot be reached: the
 /// runner then builds the image itself, as it would without a registry.
-#[allow(clippy::too_many_arguments)]
 async fn pull_shared_image(
-    job: &ClaimedJob,
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
+    rjob: RunnerJob<'_>,
     log_seq: &mut BuildLogCursor,
     authority: &Arc<BuildAuthorityState>,
     tart_bin: &Path,
     reference: &str,
     plan: &tart::ImagePlan,
 ) -> anyhow::Result<bool> {
-    let rjob = RunnerJob::new(client, daemon_url, config, &job.build_id);
     rjob.stdout(
         log_seq,
         &format!(
@@ -8160,25 +7252,19 @@ async fn pull_shared_image(
     )
     .await;
     let child = tart::spawn_pull(tart_bin, reference)?;
-    let status = run_and_stream(
-        child,
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
-        log_seq,
-        poll_cancellation(client, daemon_url, config, &job.build_id, authority.clone()),
-    )
-    .await;
-    let note = match status {
+    let note = match rjob.run_streamed(child, log_seq, authority).await {
         None => return Err(authority.terminated()),
         Some(status) if status.success() => {
             match tart::adopt_registry_image(tart_bin, reference, &plan.name).await {
                 Ok(()) => {
-                    rjob.stdout(log_seq, &format!(
+                    rjob.stdout(
+                        log_seq,
+                        &format!(
                             "VM image {} came from the shared registry and is cached on this runner",
                             plan.name
-                        )).await;
+                        ),
+                    )
+                    .await;
                     return Ok(true);
                 }
                 Err(error) => format!("Using {reference} failed ({error:#})"),
@@ -8197,35 +7283,24 @@ async fn pull_shared_image(
 /// Shares a freshly built image, so other runners pull it instead of
 /// building it again. A failed push only costs those runners a build of
 /// their own, so it never fails this build.
-#[allow(clippy::too_many_arguments)]
 async fn push_shared_image(
-    job: &ClaimedJob,
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
+    rjob: RunnerJob<'_>,
     log_seq: &mut BuildLogCursor,
     authority: &Arc<BuildAuthorityState>,
     tart_bin: &Path,
     reference: &str,
     plan: &tart::ImagePlan,
 ) -> anyhow::Result<()> {
-    let rjob = RunnerJob::new(client, daemon_url, config, &job.build_id);
-    rjob.stdout(log_seq, &format!(
+    rjob.stdout(
+        log_seq,
+        &format!(
             "Sharing VM image {} with other runners as {reference}; Tart reports its progress below",
             plan.name
-        )).await;
-    let child = tart::spawn_push(tart_bin, &plan.name, reference)?;
-    let status = run_and_stream(
-        child,
-        client,
-        daemon_url,
-        config,
-        &job.build_id,
-        log_seq,
-        poll_cancellation(client, daemon_url, config, &job.build_id, authority.clone()),
+        ),
     )
     .await;
-    let line = match status {
+    let child = tart::spawn_push(tart_bin, &plan.name, reference)?;
+    let line = match rjob.run_streamed(child, log_seq, authority).await {
         None => return Err(authority.terminated()),
         Some(status) if status.success() => format!("Shared VM image {reference}"),
         Some(status) => format!(
@@ -8236,38 +7311,13 @@ async fn push_shared_image(
     Ok(())
 }
 
-async fn fetch_job_publish_plan(
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    build_id: &str,
-    signing_token: &str,
-) -> anyhow::Result<RunnerPublishPlan> {
-    let resp = client
-        .get(format!(
-            "{}/v1/runners/{}/jobs/{}/publish",
-            daemon_url, config.runner_id, build_id
-        ))
-        .bearer_auth(&config.runner_token)
-        .header("x-oore-signing-token", signing_token)
-        .send()
-        .await?;
-    if !resp.status().is_success() {
-        anyhow::bail!("publish settings lookup failed: {}", resp.status());
-    }
-    Ok(resp.json().await?)
-}
-
 /// The App Store pre-flight for the version and build number of the signed
 /// IPA described by `metadata` (`ios_app` in the artifact metadata): the
 /// IPA's own number, then what App Store Connect already has, read through
 /// the daemon with the pipeline's key. Returns the findings and, when App
 /// Store Connect could not be read, a note saying those checks were skipped.
 async fn app_store_number_preflight(
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    (build_id, signing_token): (&str, &str),
+    rjob: RunnerJob<'_>,
     workspace: &Path,
     metadata: &serde_json::Value,
 ) -> (Vec<app_store_preflight::NumberFinding>, Option<String>) {
@@ -8284,13 +7334,8 @@ async fn app_store_number_preflight(
         return (findings, None);
     }
     let read = async {
-        let resp = client
-            .post(format!(
-                "{}/v1/runners/{}/jobs/{}/app-store-preflight",
-                daemon_url, config.runner_id, build_id
-            ))
-            .bearer_auth(&config.runner_token)
-            .header("x-oore-signing-token", signing_token)
+        let resp = rjob
+            .post_signed("app-store-preflight")
             .timeout(Duration::from_secs(90))
             .json(&oore_contract::RunnerAppStorePreflightRequest {
                 bundle_id: bundle_id.clone(),
@@ -8345,55 +7390,6 @@ const PUBLISH_REPORT_DELAYS: [Duration; 5] = [
 ];
 const PUBLISH_REPORT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Tell the daemon about a finished store upload so it records the release.
-/// The daemon ignores repeats, so this retries until the daemon answers or
-/// rejects the report.
-async fn report_publish_result(
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    build_id: &str,
-    signing_token: &str,
-    result: &RunnerPublishResult,
-    delays: &[Duration],
-) -> anyhow::Result<()> {
-    let mut last_error = None;
-    for delay in delays {
-        if !delay.is_zero() {
-            tokio::time::sleep(*delay).await;
-        }
-        let sent = client
-            .post(format!(
-                "{}/v1/runners/{}/jobs/{}/publish-results",
-                daemon_url, config.runner_id, build_id
-            ))
-            .bearer_auth(&config.runner_token)
-            .header("x-oore-signing-token", signing_token)
-            .timeout(PUBLISH_REPORT_TIMEOUT)
-            .json(result)
-            .send()
-            .await;
-        let resp = match sent {
-            Ok(resp) => resp,
-            Err(error) => {
-                last_error = Some(anyhow::Error::new(error));
-                continue;
-            }
-        };
-        let status = resp.status();
-        if status.is_success() {
-            return Ok(());
-        }
-        let body = resp.text().await.unwrap_or_default();
-        let error = anyhow::anyhow!("the daemon answered {status}: {body}");
-        if runner_response_is_terminal(status) {
-            return Err(error);
-        }
-        last_error = Some(error);
-    }
-    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("the publish result was not sent")))
-}
-
 /// Test report file name for a step. Step names can hold spaces and
 /// punctuation; v1 names (`pre_build-1`) pass through unchanged.
 fn report_file_stem(step_name: &str) -> String {
@@ -8409,8 +7405,6 @@ fn report_file_stem(step_name: &str) -> String {
         .collect()
 }
 
-/// Copy the report a v2 step declares in `reports.tests` into the reports
-/// directory the runner reads after every step.
 /// Removes a device a host step left behind when it was canceled before its
 /// wrapper could.
 async fn remove_leftover_device(workspace: &Path, step_stem: &str) {
@@ -8430,10 +7424,7 @@ async fn remove_leftover_device(workspace: &Path, step_stem: &str) {
 /// Uploads the screenshot a failed device step saved, as a build artifact,
 /// since the build stops before the artifacts step.
 async fn upload_device_capture(
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    build_id: &str,
+    rjob: RunnerJob<'_>,
     log_seq: &mut BuildLogCursor,
     workspace: &Path,
     step_stem: &str,
@@ -8445,10 +7436,7 @@ async fn upload_device_capture(
     }
     let name = format!("device-failure-{file_name}");
     let line = match upload_artifact_file(
-        client,
-        daemon_url,
-        config,
-        build_id,
+        rjob,
         &path,
         "generic",
         &name,
@@ -8460,11 +7448,11 @@ async fn upload_device_capture(
         Err(error) => format!("[oore-device] Could not upload the failure screenshot: {error:#}"),
     };
     let _ = fs::remove_file(&path);
-    RunnerJob::new(client, daemon_url, config, build_id)
-        .stdout(log_seq, &line)
-        .await;
+    rjob.stdout(log_seq, &line).await;
 }
 
+/// Copy the report a v2 step declares in `reports.tests` into the reports
+/// directory the runner reads after every step.
 fn copy_declared_test_report(
     workspace: &Path,
     report: &str,
@@ -8477,18 +7465,17 @@ fn copy_declared_test_report(
             "step '{step_name}' declares reports.tests {report}, but the file was not written"
         ));
     }
-    let inside_workspace = match (source.canonicalize(), workspace.canonicalize()) {
-        (Ok(source), Ok(workspace)) => source.starts_with(workspace),
-        _ => false,
-    };
+    let inside_workspace = matches!(
+        (source.canonicalize(), workspace.canonicalize()),
+        (Ok(s), Ok(w)) if s.starts_with(&w)
+    );
     if !inside_workspace {
         return Err(format!(
             "step '{step_name}' declares reports.tests {report}, which resolves outside the workspace"
         ));
     }
     // The collector skips larger reports anyway; do not copy them first.
-    let size = fs::metadata(&source).map(|meta| meta.len()).unwrap_or(0);
-    if size > test_reports::MAX_REPORT_FILE_BYTES {
+    if fs::metadata(&source).map_or(0, |meta| meta.len()) > test_reports::MAX_REPORT_FILE_BYTES {
         return Err(format!(
             "step '{step_name}' declares reports.tests {report}, which is larger than {} MiB and is skipped",
             test_reports::MAX_REPORT_FILE_BYTES / (1024 * 1024)
@@ -8514,12 +7501,8 @@ fn copy_declared_test_report(
 
 /// Parse the reports a step wrote and send them to the daemon. Test reporting
 /// never fails the build; problems are logged instead.
-#[allow(clippy::too_many_arguments)]
 async fn report_step_tests(
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    build_id: &str,
+    rjob: RunnerJob<'_>,
     log_seq: &mut BuildLogCursor,
     reports_dir: &Path,
     workspaces: &[PathBuf],
@@ -8535,15 +7518,10 @@ async fn report_step_tests(
         return;
     };
     report.device = device;
-    RunnerJob::new(client, daemon_url, config, build_id)
-        .stdout(log_seq, &test_reports::summary_line(&report))
+    rjob.stdout(log_seq, &test_reports::summary_line(&report))
         .await;
-    let result = client
-        .post(format!(
-            "{}/v1/runners/{}/jobs/{}/test-results",
-            daemon_url, config.runner_id, build_id
-        ))
-        .bearer_auth(&config.runner_token)
+    let result = rjob
+        .post("test-results")
         .json(&report)
         .send()
         .await
@@ -8556,12 +7534,11 @@ async fn report_step_tests(
             }
         });
     if let Err(error) = result {
-        RunnerJob::new(client, daemon_url, config, build_id)
-            .stderr(
-                log_seq,
-                &format!("[oore-tests] Could not upload test results: {error}"),
-            )
-            .await;
+        rjob.stderr(
+            log_seq,
+            &format!("[oore-tests] Could not upload test results: {error}"),
+        )
+        .await;
     }
 }
 
@@ -8628,24 +7605,10 @@ async fn collect_analysis(
     mask: impl Fn(&str) -> String,
 ) -> Result<(i32, oore_contract::RunnerAnalyzerReport), AnalysisSkip> {
     let script = analyzer::analyze_script();
-    let spawned = match inputs.vm {
-        Some(vm) => vm.vm.spawn_step(&script, inputs.env).await,
-        None => {
-            let mut command = repository_shell_command(&script, inputs.workspace);
-            command
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .kill_on_drop(true);
-            for (key, value) in inputs.env {
-                command.env(key, value);
-            }
-            scrub_managed_runner_env(&mut command);
-            command.spawn().map_err(anyhow::Error::from)
-        }
-    };
-    let mut child = spawned.map_err(|error| format!("could not start the analyzer: {error:#}"))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    let mut child = spawn_step_command(inputs.vm, &script, inputs.workspace, inputs.env)
+        .await
+        .map_err(|error| format!("could not start the analyzer: {error:#}"))?;
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let finished = tokio::select! {
         finished = tokio::time::timeout(ANALYZE_TIMEOUT, async {
             let (stdout, stderr) = tokio::join!(
@@ -8705,15 +7668,11 @@ async fn collect_analysis(
 /// nothing to analyze, or the analyzer cannot run, the step is skipped.
 /// `Err` means the build was canceled or lost while it ran.
 async fn run_analyzer_step(
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    build_id: &str,
+    rjob: RunnerJob<'_>,
     log_seq: &mut BuildLogCursor,
     inputs: AnalyzeInputs<'_>,
     steps: &mut Vec<StepResult>,
 ) -> anyhow::Result<()> {
-    let rjob = RunnerJob::new(client, daemon_url, config, build_id);
     if !analyzer::analysis_enabled(inputs.env) {
         return Ok(());
     }
@@ -8726,13 +7685,7 @@ async fn run_analyzer_step(
     let mut stderr_lines = Vec::new();
     let outcome = {
         let masker = &log_seq.masker;
-        let cancel = poll_cancellation(
-            client,
-            daemon_url,
-            config,
-            build_id,
-            inputs.authority.clone(),
-        );
+        let cancel = rjob.poll_cancellation(inputs.authority.clone());
         collect_analysis(&inputs, cancel, &mut stderr_lines, |text| masker.mask(text)).await
     };
     let terminated = matches!(outcome, Err(AnalysisSkip::Terminated));
@@ -8747,12 +7700,8 @@ async fn run_analyzer_step(
                 report,
                 ANALYZE_LOGGED_DIAGNOSTICS,
             ));
-            let uploaded = client
-                .post(format!(
-                    "{}/v1/runners/{}/jobs/{}/analysis",
-                    daemon_url, config.runner_id, build_id
-                ))
-                .bearer_auth(&config.runner_token)
+            let uploaded = rjob
+                .post("analysis")
                 .json(report)
                 .timeout(CONTROL_REQUEST_TIMEOUT)
                 .send()
@@ -8808,25 +7757,25 @@ async fn run_analyzer_step(
 fn step_start_marker(name: &str, command: &str) -> String {
     format!(
         "[oore-step] {}",
-        serde_json::json!({
-            "event": "start",
-            "name": name,
-            "command": command,
-        })
+        serde_json::json!({ "event": "start", "name": name, "command": command })
     )
 }
 
 fn is_sensitive_env_key(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
-    upper.contains("SECRET")
-        || upper.contains("TOKEN")
-        || upper.contains("PASSWORD")
-        || upper.contains("CREDENTIAL")
-        || upper.contains("PRIVATE")
-        || upper.contains("AUTH")
-        || upper.contains("P12")
-        || upper.contains("PROVISION")
-        || upper.contains("KEYCHAIN")
+    [
+        "SECRET",
+        "TOKEN",
+        "PASSWORD",
+        "CREDENTIAL",
+        "PRIVATE",
+        "AUTH",
+        "P12",
+        "PROVISION",
+        "KEYCHAIN",
+    ]
+    .iter()
+    .any(|needle| upper.contains(needle))
 }
 
 fn preview_env_value(key: &str, value: &str) -> String {
@@ -8845,51 +7794,46 @@ fn render_step_env_preview(env: &[(String, String)]) -> String {
     if env.is_empty() {
         return "# env: (none)".to_string();
     }
-
-    let mut parts = Vec::new();
-    for (idx, (key, value)) in env.iter().enumerate() {
-        if idx >= 20 {
-            parts.push(format!("...(+{} more)", env.len() - 20));
-            break;
-        }
-        let preview = preview_env_value(key, value);
-        if preview.is_empty() {
-            parts.push(format!("{key}="));
-        } else {
-            parts.push(format!("{key}={preview}"));
-        }
+    let mut parts: Vec<String> = env
+        .iter()
+        .take(20)
+        .map(|(key, value)| format!("{key}={}", preview_env_value(key, value)))
+        .collect();
+    if env.len() > 20 {
+        parts.push(format!("...(+{} more)", env.len() - 20));
     }
-
     format!("# env: {}", parts.join(" "))
+}
+
+fn is_env_ident_start(c: char) -> bool {
+    c == '_' || c.is_ascii_alphabetic()
+}
+
+fn is_env_ident_char(c: char) -> bool {
+    c == '_' || c.is_ascii_alphanumeric()
 }
 
 fn normalize_legacy_env_syntax(command: &str) -> String {
     let chars: Vec<char> = command.chars().collect();
-    let mut i = 0usize;
-    let mut out = String::with_capacity(command.len());
-
+    let (mut i, mut out) = (0usize, String::with_capacity(command.len()));
     while i < chars.len() {
-        if chars[i] == '$' && i + 3 < chars.len() && chars[i + 1] == '(' && chars[i + 2] == '$' {
-            let mut j = i + 3;
-            if j < chars.len() && (chars[j] == '_' || chars[j].is_ascii_alphabetic()) {
+        if chars.get(i..i + 3) == Some(&['$', '(', '$'])
+            && chars.get(i + 3).copied().is_some_and(is_env_ident_start)
+        {
+            let mut j = i + 4;
+            while chars.get(j).copied().is_some_and(is_env_ident_char) {
                 j += 1;
-                while j < chars.len() && (chars[j] == '_' || chars[j].is_ascii_alphanumeric()) {
-                    j += 1;
-                }
-                if j < chars.len() && chars[j] == ')' {
-                    let var_name: String = chars[(i + 3)..j].iter().collect();
-                    out.push('$');
-                    out.push_str(&var_name);
-                    i = j + 1;
-                    continue;
-                }
+            }
+            if chars.get(j) == Some(&')') {
+                out.push('$');
+                out.extend(&chars[(i + 3)..j]);
+                i = j + 1;
+                continue;
             }
         }
-
         out.push(chars[i]);
         i += 1;
     }
-
     out
 }
 
@@ -8902,54 +7846,40 @@ fn lookup_env_value<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a st
 fn render_command_preview(command: &str, env: &[(String, String)]) -> String {
     let normalized = normalize_legacy_env_syntax(command);
     let chars: Vec<char> = normalized.chars().collect();
-    let mut i = 0usize;
-    let mut out = String::with_capacity(normalized.len());
-
+    let (mut i, mut out) = (0usize, String::with_capacity(normalized.len()));
     while i < chars.len() {
         if chars[i] == '$' {
-            if i + 1 < chars.len() && chars[i + 1] == '{' {
+            if chars.get(i + 1) == Some(&'{') {
                 let mut j = i + 2;
                 while j < chars.len() && chars[j] != '}' {
                     j += 1;
                 }
-                if j < chars.len() && chars[j] == '}' {
+                if j < chars.len() && j > i + 2 {
                     let key: String = chars[(i + 2)..j].iter().collect();
-                    if !key.is_empty() {
-                        if let Some(value) = lookup_env_value(env, &key) {
-                            out.push_str(&preview_env_value(&key, value));
-                        } else {
-                            out.push('$');
-                            out.push('{');
-                            out.push_str(&key);
-                            out.push('}');
-                        }
-                        i = j + 1;
-                        continue;
+                    match lookup_env_value(env, &key) {
+                        Some(value) => out.push_str(&preview_env_value(&key, value)),
+                        None => out.push_str(&format!("${{{key}}}")),
                     }
+                    i = j + 1;
+                    continue;
                 }
-            } else if i + 1 < chars.len()
-                && (chars[i + 1] == '_' || chars[i + 1].is_ascii_alphabetic())
-            {
+            } else if chars.get(i + 1).copied().is_some_and(is_env_ident_start) {
                 let mut j = i + 2;
-                while j < chars.len() && (chars[j] == '_' || chars[j].is_ascii_alphanumeric()) {
+                while chars.get(j).copied().is_some_and(is_env_ident_char) {
                     j += 1;
                 }
                 let key: String = chars[(i + 1)..j].iter().collect();
-                if let Some(value) = lookup_env_value(env, &key) {
-                    out.push_str(&preview_env_value(&key, value));
-                } else {
-                    out.push('$');
-                    out.push_str(&key);
+                match lookup_env_value(env, &key) {
+                    Some(value) => out.push_str(&preview_env_value(&key, value)),
+                    None => out.push_str(&format!("${key}")),
                 }
                 i = j;
                 continue;
             }
         }
-
         out.push(chars[i]);
         i += 1;
     }
-
     out
 }
 
@@ -8971,6 +7901,7 @@ struct RunnerJob<'a> {
     daemon_url: &'a str,
     config: &'a RunnerConfig,
     build_id: &'a str,
+    signing_token: &'a str,
 }
 
 impl<'a> RunnerJob<'a> {
@@ -8979,26 +7910,230 @@ impl<'a> RunnerJob<'a> {
         daemon_url: &'a str,
         config: &'a RunnerConfig,
         build_id: &'a str,
+        signing_token: &'a str,
     ) -> Self {
         Self {
             client,
             daemon_url,
             config,
             build_id,
+            signing_token,
+        }
+    }
+
+    fn for_job(
+        client: &'a reqwest::Client,
+        daemon_url: &'a str,
+        config: &'a RunnerConfig,
+        job: &'a ClaimedJob,
+    ) -> Self {
+        Self::new(
+            client,
+            daemon_url,
+            config,
+            &job.build_id,
+            &job.signing_token,
+        )
+    }
+
+    fn url(self, suffix: &str) -> String {
+        if suffix.is_empty() {
+            format!(
+                "{}/v1/runners/{}/jobs/{}",
+                self.daemon_url, self.config.runner_id, self.build_id
+            )
+        } else {
+            format!(
+                "{}/v1/runners/{}/jobs/{}/{suffix}",
+                self.daemon_url, self.config.runner_id, self.build_id
+            )
+        }
+    }
+
+    fn get(self, suffix: &str) -> reqwest::RequestBuilder {
+        self.client
+            .get(self.url(suffix))
+            .bearer_auth(&self.config.runner_token)
+    }
+
+    fn post(self, suffix: &str) -> reqwest::RequestBuilder {
+        self.client
+            .post(self.url(suffix))
+            .bearer_auth(&self.config.runner_token)
+    }
+
+    fn get_signed(self, suffix: &str) -> reqwest::RequestBuilder {
+        self.get(suffix)
+            .header("x-oore-signing-token", self.signing_token)
+    }
+
+    fn post_signed(self, suffix: &str) -> reqwest::RequestBuilder {
+        self.post(suffix)
+            .header("x-oore-signing-token", self.signing_token)
+    }
+
+    async fn fetch_signed<T: serde::de::DeserializeOwned>(
+        self,
+        suffix: &str,
+        label: &str,
+        include_body: bool,
+    ) -> anyhow::Result<T> {
+        let resp = self.get_signed(suffix).send().await?;
+        let status = resp.status();
+        if !status.is_success() {
+            if include_body {
+                let body = resp.text().await.unwrap_or_default();
+                let detail = if suffix == "android-signing" {
+                    serde_json::from_str::<oore_contract::ApiError>(&body)
+                        .map(|error| error.error)
+                        .unwrap_or(body)
+                } else {
+                    body
+                };
+                if !detail.trim().is_empty() {
+                    anyhow::bail!("{label} lookup failed: {status} {detail}");
+                }
+            }
+            anyhow::bail!("{label} lookup failed: {status}");
+        }
+        Ok(resp.json().await?)
+    }
+
+    async fn fetch_secrets(self) -> anyhow::Result<std::collections::BTreeMap<String, String>> {
+        let payload: RunnerJobSecretsResponse =
+            self.fetch_signed("secrets", "secret", false).await?;
+        Ok(payload
+            .secrets
+            .into_iter()
+            .map(|secret| (secret.name, secret.value))
+            .collect())
+    }
+
+    async fn post_signed_with_retry<B: serde::Serialize + ?Sized>(
+        self,
+        suffix: &str,
+        body: &B,
+        delays: &[Duration],
+        unsent_message: &str,
+    ) -> anyhow::Result<reqwest::Response> {
+        let mut last_error = None;
+        for delay in delays {
+            if !delay.is_zero() {
+                tokio::time::sleep(*delay).await;
+            }
+            let resp = match self
+                .post_signed(suffix)
+                .timeout(PUBLISH_REPORT_TIMEOUT)
+                .json(body)
+                .send()
+                .await
+            {
+                Ok(resp) => resp,
+                Err(error) => {
+                    last_error = Some(anyhow::Error::new(error));
+                    continue;
+                }
+            };
+            let status = resp.status();
+            if status.is_success() {
+                return Ok(resp);
+            }
+            let text = resp.text().await.unwrap_or_default();
+            let error = anyhow::anyhow!("the daemon answered {status}: {text}");
+            if runner_response_is_terminal(status) {
+                return Err(error);
+            }
+            last_error = Some(error);
+        }
+        Err(last_error.unwrap_or_else(|| anyhow::anyhow!("{unsent_message}")))
+    }
+
+    /// Tell the daemon about a finished store upload so it records the release.
+    /// The daemon ignores repeats, so this retries until the daemon answers or
+    /// rejects the report.
+    async fn report_publish_result(
+        self,
+        result: &RunnerPublishResult,
+        delays: &[Duration],
+    ) -> anyhow::Result<()> {
+        self.post_signed_with_retry(
+            "publish-results",
+            result,
+            delays,
+            "the publish result was not sent",
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn check_active(self, authority: &BuildAuthorityState) -> anyhow::Result<()> {
+        let resp = self
+            .get("")
+            .json(&ClaimJobRequest {
+                protocol_version: RUNNER_PROTOCOL_VERSION,
+                active_build_ids: Vec::new(),
+            })
+            .timeout(CONTROL_REQUEST_TIMEOUT)
+            .send()
+            .await;
+
+        let result = match resp {
+            Ok(r) if r.status().is_success() => match r.json::<JobStatusResponse>().await {
+                Ok(status_resp) => {
+                    let status: BuildStatus = status_resp
+                        .status
+                        .parse()
+                        .map_err(|e: String| anyhow::anyhow!(e))?;
+                    if status.is_terminal() {
+                        Err(BuildTerminated {
+                            status: status_resp.status,
+                        }
+                        .into())
+                    } else {
+                        authority.confirmed_active();
+                        Ok(())
+                    }
+                }
+                // A body cut off mid-read is the connection's fault, not the build's.
+                Err(_) => authority.transient_failure(),
+            },
+            Ok(response) if is_transient_authority_status(response.status()) => {
+                authority.transient_failure()
+            }
+            Ok(response) => Err(authority_loss(response.status())),
+            Err(_) => authority.transient_failure(),
+        };
+        authority.record(&result);
+        result
+    }
+
+    async fn poll_cancellation(self, authority: Arc<BuildAuthorityState>) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            if self.check_active(&authority).await.is_err() {
+                return;
+            }
         }
     }
 
     async fn log(self, cursor: &mut BuildLogCursor, stream: &str, content: &str) {
-        let _ = append_runner_log_line(
-            self.client,
-            self.daemon_url,
-            self.config,
-            self.build_id,
-            cursor,
-            stream,
-            content,
-        )
-        .await;
+        let body = serde_json::json!({
+            "chunks": [{
+                "sequence": cursor.seq,
+                "content": cursor.masker.mask(content),
+                "stream": stream,
+            }],
+        });
+        if let Ok(resp) = self
+            .post("logs")
+            .json(&body)
+            .timeout(CONTROL_REQUEST_TIMEOUT)
+            .send()
+            .await
+            && resp.status().is_success()
+        {
+            cursor.seq += 1;
+        }
     }
 
     async fn stdout(self, cursor: &mut BuildLogCursor, content: &str) {
@@ -9007,6 +8142,217 @@ impl<'a> RunnerJob<'a> {
 
     async fn stderr(self, cursor: &mut BuildLogCursor, content: &str) {
         self.log(cursor, "stderr", content).await;
+    }
+
+    async fn report_status(self, report: &StatusReport<'_>) -> anyhow::Result<()> {
+        let mut body = serde_json::json!({
+            "status": report.status,
+            "exit_code": report.exit_code,
+            "error_message": report.error_message,
+            "steps": report.steps,
+        });
+        if let Some(size_budgets) = report.size_budgets {
+            body["size_budgets"] = serde_json::json!(size_budgets);
+        }
+        let status = self
+            .post("status")
+            .json(&body)
+            .timeout(CONTROL_REQUEST_TIMEOUT)
+            .send()
+            .await?
+            .status();
+        if status.is_success() {
+            return Ok(());
+        }
+        if is_transient_authority_status(status) {
+            anyhow::bail!("Status update failed: {status}");
+        }
+        Err(StatusReportRejected(status).into())
+    }
+
+    /// Sends a status report until the backend takes it, the backend refuses
+    /// it, or `policy.window` runs out. A lost final report would leave the build
+    /// running until it timed out.
+    async fn report_status_with_retry(
+        self,
+        report: &StatusReport<'_>,
+        policy: RetryPolicy,
+    ) -> anyhow::Result<()> {
+        let started = Instant::now();
+        let mut delay = policy.first_delay;
+        loop {
+            let error = match self.report_status(report).await {
+                Ok(()) => return Ok(()),
+                Err(error) if error.downcast_ref::<StatusReportRejected>().is_some() => {
+                    return Err(error);
+                }
+                Err(error) => error,
+            };
+            if started.elapsed() + delay > policy.window {
+                return Err(error.context(format!(
+                    "gave up reporting build {} as {}",
+                    self.build_id, report.status
+                )));
+            }
+            eprintln!(
+                "Could not report build {} as {} ({error:#}); retrying in {}s",
+                self.build_id,
+                report.status,
+                delay.as_secs_f32()
+            );
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(policy.max_delay);
+        }
+    }
+
+    async fn run_streamed(
+        self,
+        child: tokio::process::Child,
+        cursor: &mut BuildLogCursor,
+        authority: &Arc<BuildAuthorityState>,
+    ) -> Option<std::process::ExitStatus> {
+        self.run_and_stream(child, cursor, self.poll_cancellation(authority.clone()))
+            .await
+    }
+
+    async fn run_and_stream(
+        self,
+        mut child: tokio::process::Child,
+        cursor: &mut BuildLogCursor,
+        cancel_fut: impl std::future::Future<Output = ()>,
+    ) -> Option<std::process::ExitStatus> {
+        fn spawn_reader<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
+            stream: Option<R>,
+            label: &'static str,
+            tx: &tokio::sync::mpsc::Sender<(String, &'static str)>,
+            opened: Instant,
+            last_line_ms: &Arc<AtomicU64>,
+            readers: &mut Vec<tokio::task::JoinHandle<()>>,
+        ) {
+            let Some(stream) = stream else { return };
+            let tx = tx.clone();
+            let last_line_ms = last_line_ms.clone();
+            readers.push(tokio::spawn(async move {
+                let mut lines = tokio::io::BufReader::new(stream).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    last_line_ms.fetch_max(opened.elapsed().as_millis() as u64, Ordering::Relaxed);
+                    if tx.send((line, label)).await.is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+
+        let (line_tx, mut line_rx) = tokio::sync::mpsc::channel::<(String, &'static str)>(256);
+        let mut readers = Vec::new();
+        // When each reader last saw a line, in milliseconds since `opened`.
+        let opened = Instant::now();
+        let last_line_ms = Arc::new(AtomicU64::new(0));
+        spawn_reader(
+            child.stdout.take(),
+            "stdout",
+            &line_tx,
+            opened,
+            &last_line_ms,
+            &mut readers,
+        );
+        spawn_reader(
+            child.stderr.take(),
+            "stderr",
+            &line_tx,
+            opened,
+            &last_line_ms,
+            &mut readers,
+        );
+        drop(line_tx);
+
+        let upload_client = self.client.clone();
+        let upload_url = self.url("logs");
+        let upload_token = self.config.runner_token.clone();
+        let seq_start = cursor.seq;
+        let masker = cursor.masker.clone();
+        let upload_handle = tokio::spawn(async move {
+            let mut local_seq = seq_start;
+            let mut batch = Vec::new();
+            let mut interval = tokio::time::interval(Duration::from_millis(500));
+            let flush = |batch: &mut Vec<serde_json::Value>| {
+                let chunks = std::mem::take(batch);
+                let client = upload_client.clone();
+                let url = upload_url.clone();
+                let token = upload_token.clone();
+                async move {
+                    if chunks.is_empty() {
+                        return;
+                    }
+                    let _ = client
+                        .post(&url)
+                        .bearer_auth(&token)
+                        .json(&serde_json::json!({ "chunks": chunks }))
+                        .timeout(CONTROL_REQUEST_TIMEOUT)
+                        .send()
+                        .await;
+                }
+            };
+            loop {
+                tokio::select! {
+                    line = line_rx.recv() => match line {
+                        Some((content, stream)) => {
+                            batch.push(serde_json::json!({
+                                "sequence": local_seq,
+                                "content": masker.mask(&content),
+                                "stream": stream,
+                            }));
+                            local_seq += 1;
+                            if batch.len() >= 50 {
+                                flush(&mut batch).await;
+                            }
+                        }
+                        None => {
+                            flush(&mut batch).await;
+                            return local_seq;
+                        }
+                    },
+                    _ = interval.tick() => flush(&mut batch).await,
+                }
+            }
+        });
+
+        let status = tokio::select! {
+            result = child.wait() => result.ok(),
+            _ = cancel_fut => {
+                stop_process_group(&mut child).await;
+                None
+            }
+        };
+
+        // A background process the step started can keep the pipes open after
+        // the step exits. Keep reading while output still arrives, then stop.
+        let exited = Instant::now();
+        let abort_readers: Vec<_> = readers.iter().map(|reader| reader.abort_handle()).collect();
+        let readers_done = join_all(readers);
+        tokio::pin!(readers_done);
+        loop {
+            if tokio::time::timeout(Duration::from_millis(250), &mut readers_done)
+                .await
+                .is_ok()
+            {
+                break;
+            }
+            let last_line = opened + Duration::from_millis(last_line_ms.load(Ordering::Relaxed));
+            if last_line.max(exited).elapsed() >= STEP_OUTPUT_GRACE
+                || exited.elapsed() >= STEP_OUTPUT_LIMIT
+            {
+                for reader in &abort_readers {
+                    reader.abort();
+                }
+                break;
+            }
+        }
+
+        if let Ok(final_seq) = upload_handle.await {
+            cursor.seq = final_seq;
+        }
+        status
     }
 }
 
@@ -9031,49 +8377,8 @@ fn finished_step(
 fn step_end_marker(name: &str, status: &str, exit_code: Option<i32>) -> String {
     format!(
         "[oore-step] {}",
-        serde_json::json!({
-            "event": "end",
-            "name": name,
-            "status": status,
-            "exit_code": exit_code,
-        })
+        serde_json::json!({ "event": "end", "name": name, "status": status, "exit_code": exit_code })
     )
-}
-
-async fn append_runner_log_line(
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    build_id: &str,
-    cursor: &mut BuildLogCursor,
-    stream: &str,
-    content: &str,
-) -> anyhow::Result<()> {
-    let body = serde_json::json!({
-        "chunks": [{
-            "sequence": cursor.seq,
-            "content": cursor.masker.mask(content),
-            "stream": stream,
-        }],
-    });
-
-    let resp = client
-        .post(format!(
-            "{}/v1/runners/{}/jobs/{}/logs",
-            daemon_url, config.runner_id, build_id
-        ))
-        .bearer_auth(&config.runner_token)
-        .json(&body)
-        .timeout(CONTROL_REQUEST_TIMEOUT)
-        .send()
-        .await?;
-
-    if !resp.status().is_success() {
-        anyhow::bail!("log append failed: {}", resp.status());
-    }
-
-    cursor.seq += 1;
-    Ok(())
 }
 
 fn artifact_type_for_extension(ext: &str) -> Option<&'static str> {
@@ -9088,9 +8393,8 @@ fn artifact_type_for_extension(ext: &str) -> Option<&'static str> {
 fn walk_artifact_candidates(dir: &Path) -> Vec<PathBuf> {
     let mut result = Vec::new();
     fn walk(dir: &Path, result: &mut Vec<PathBuf>) {
-        let entries = match fs::read_dir(dir) {
-            Ok(e) => e,
-            Err(_) => return,
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
         };
         for entry in entries.flatten() {
             let path = entry.path();
@@ -9101,18 +8405,18 @@ fn walk_artifact_candidates(dir: &Path) -> Vec<PathBuf> {
                 continue;
             }
             if file_type.is_dir() {
-                let is_hidden_dir = path
+                if path
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .is_some_and(|name| name.starts_with('.'));
-                if is_hidden_dir {
+                    .is_some_and(|name| name.starts_with('.'))
+                {
                     continue;
                 }
                 if path.extension().and_then(|ext| ext.to_str()) == Some("app") {
                     result.push(path);
-                    continue;
+                } else {
+                    walk(&path, result);
                 }
-                walk(&path, result);
             } else if file_type.is_file() {
                 result.push(path);
             }
@@ -9170,10 +8474,7 @@ fn runner_artifact_upload_url(daemon_url: &str, upload_url: &str) -> String {
 
 async fn scan_and_upload_artifacts(
     workspace: &std::path::Path,
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    build_id: &str,
+    rjob: RunnerJob<'_>,
     artifact_patterns: &[String],
     ios_metadata: Option<&serde_json::Value>,
 ) -> anyhow::Result<()> {
@@ -9184,12 +8485,14 @@ async fn scan_and_upload_artifacts(
     let mut artifacts: Vec<(PathBuf, String, String)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for path in walk_artifact_candidates(workspace) {
-        let relative = path
+        let Some(relative) = path
             .strip_prefix(workspace)
             .ok()
             .and_then(Path::to_str)
-            .map(|value| value.replace(std::path::MAIN_SEPARATOR, "/"));
-        let Some(relative) = relative else { continue };
+            .map(|value| value.replace(std::path::MAIN_SEPARATOR, "/"))
+        else {
+            continue;
+        };
         if !artifact_patterns
             .iter()
             .any(|pattern| artifact_pattern_matches(pattern, &relative))
@@ -9245,13 +8548,9 @@ async fn scan_and_upload_artifacts(
     }
 
     println!("Found {} artifact(s) to upload", artifacts.len());
-
     for (path, artifact_type, name) in &artifacts {
         upload_artifact_file(
-            client,
-            daemon_url,
-            config,
-            build_id,
+            rjob,
             path,
             artifact_type,
             name,
@@ -9267,12 +8566,8 @@ async fn scan_and_upload_artifacts(
 }
 
 /// Reserves, uploads and completes one build artifact.
-#[allow(clippy::too_many_arguments)]
 async fn upload_artifact_file(
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    build_id: &str,
+    rjob: RunnerJob<'_>,
     path: &Path,
     artifact_type: &str,
     name: &str,
@@ -9290,22 +8585,13 @@ async fn upload_artifact_file(
         "metadata": metadata,
     });
 
-    let resp = reserve_artifact(client, daemon_url, config, build_id, name, body).await?;
-
+    let resp = reserve_artifact(rjob, name, body).await?;
     let create_resp: oore_contract::CreateArtifactResponse = resp.json().await?;
     let artifact_id = create_resp.artifact.id;
-    let upload_url = runner_artifact_upload_url(daemon_url, &create_resp.upload_url);
+    let upload_url = runner_artifact_upload_url(rjob.daemon_url, &create_resp.upload_url);
 
     if upload_url.is_empty() {
-        abort_artifact(
-            client,
-            daemon_url,
-            config,
-            build_id,
-            &artifact_id,
-            "artifact storage is not configured",
-        )
-        .await;
+        abort_artifact(rjob, &artifact_id, "artifact storage is not configured").await;
         anyhow::bail!("artifact storage is not configured for {name}");
     }
 
@@ -9313,7 +8599,8 @@ async fn upload_artifact_file(
         let file = tokio::fs::File::open(path)
             .await
             .with_context(|| format!("failed to open artifact {name}"))?;
-        let response = client
+        let response = rjob
+            .client
             .put(&upload_url)
             .header(reqwest::header::CONTENT_LENGTH, file_size.to_string())
             .body(artifact_upload_body(file))
@@ -9322,12 +8609,8 @@ async fn upload_artifact_file(
         if !response.status().is_success() {
             anyhow::bail!("upload returned HTTP {}", response.status());
         }
-        let response = client
-            .post(format!(
-                "{}/v1/runners/{}/jobs/{}/artifacts/{}/complete",
-                daemon_url, config.runner_id, build_id, artifact_id
-            ))
-            .bearer_auth(&config.runner_token)
+        let response = rjob
+            .post(&format!("artifacts/{artifact_id}/complete"))
             .json(&CompleteArtifactRequest {
                 error_message: None,
             })
@@ -9341,15 +8624,7 @@ async fn upload_artifact_file(
     }
     .await;
     if let Err(error) = upload {
-        abort_artifact(
-            client,
-            daemon_url,
-            config,
-            build_id,
-            &artifact_id,
-            &error.to_string(),
-        )
-        .await;
+        abort_artifact(rjob, &artifact_id, &error.to_string()).await;
         return Err(error.context(format!("failed to finalize artifact {name}")));
     }
     println!("  Uploaded artifact {}", name);
@@ -9360,22 +8635,14 @@ async fn upload_artifact_file(
 /// rejects it with `invalid_artifact_type`; the bundle is then reserved once
 /// more as `generic`, which is how those daemons stored App Bundles.
 async fn reserve_artifact(
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    build_id: &str,
+    rjob: RunnerJob<'_>,
     name: &str,
     mut body: serde_json::Value,
 ) -> anyhow::Result<reqwest::Response> {
-    let url = format!(
-        "{}/v1/runners/{}/jobs/{}/artifacts",
-        daemon_url, config.runner_id, build_id
-    );
     let mut fell_back = false;
     loop {
-        let resp = client
-            .post(&url)
-            .bearer_auth(&config.runner_token)
+        let resp = rjob
+            .post("artifacts")
             .json(&body)
             .send()
             .await
@@ -9405,20 +8672,9 @@ async fn reserve_artifact(
     }
 }
 
-async fn abort_artifact(
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    build_id: &str,
-    artifact_id: &str,
-    error_message: &str,
-) {
-    let _ = client
-        .post(format!(
-            "{}/v1/runners/{}/jobs/{}/artifacts/{}/abort",
-            daemon_url, config.runner_id, build_id, artifact_id
-        ))
-        .bearer_auth(&config.runner_token)
+async fn abort_artifact(rjob: RunnerJob<'_>, artifact_id: &str, error_message: &str) {
+    let _ = rjob
+        .post(&format!("artifacts/{artifact_id}/abort"))
         .json(&CompleteArtifactRequest {
             error_message: Some(error_message.to_string()),
         })
@@ -9489,72 +8745,30 @@ fn built_app_version(
 /// without the endpoint, or a failed request, only leaves the build
 /// without a title and version.
 async fn report_build_identity(
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    build_id: &str,
+    rjob: RunnerJob<'_>,
     identity: &oore_contract::ReportBuildIdentityRequest,
 ) {
-    let result = client
-        .post(format!(
-            "{}/v1/runners/{}/jobs/{}/identity",
-            daemon_url, config.runner_id, build_id
-        ))
-        .bearer_auth(&config.runner_token)
+    if let Err(error) = rjob
+        .post("identity")
         .json(identity)
         .timeout(CONTROL_REQUEST_TIMEOUT)
         .send()
-        .await;
-    if let Err(error) = result {
-        println!("Could not report build identity for {build_id}: {error}");
+        .await
+    {
+        println!(
+            "Could not report build identity for {}: {error}",
+            rjob.build_id
+        );
     }
 }
 
 struct StatusReport<'a> {
-    build_id: &'a str,
     status: &'a str,
     exit_code: Option<i32>,
     error_message: Option<String>,
     steps: &'a [StepResult],
     /// The file's size budgets, once the build was planned.
     size_budgets: Option<&'a [TargetSizeBudget]>,
-}
-
-async fn report_status(
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    report: &StatusReport<'_>,
-) -> anyhow::Result<()> {
-    let mut body = serde_json::json!({
-        "status": report.status,
-        "exit_code": report.exit_code,
-        "error_message": report.error_message,
-        "steps": report.steps,
-    });
-    if let Some(size_budgets) = report.size_budgets {
-        body["size_budgets"] = serde_json::json!(size_budgets);
-    }
-
-    let resp = client
-        .post(format!(
-            "{}/v1/runners/{}/jobs/{}/status",
-            daemon_url, config.runner_id, report.build_id
-        ))
-        .bearer_auth(&config.runner_token)
-        .json(&body)
-        .timeout(CONTROL_REQUEST_TIMEOUT)
-        .send()
-        .await?;
-
-    let status = resp.status();
-    if status.is_success() {
-        return Ok(());
-    }
-    if is_transient_authority_status(status) {
-        anyhow::bail!("Status update failed: {status}");
-    }
-    Err(StatusReportRejected(status).into())
 }
 
 /// The backend refused a status report, for example because the build
@@ -9587,297 +8801,54 @@ impl RetryPolicy {
     }
 }
 
-/// Sends a status report until the backend takes it, the backend refuses
-/// it, or `policy.window` runs out. A lost final report would leave the build
-/// running until it timed out.
-async fn report_status_with_retry(
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    report: &StatusReport<'_>,
-    policy: RetryPolicy,
-) -> anyhow::Result<()> {
-    let started = Instant::now();
-    let mut delay = policy.first_delay;
-    loop {
-        let error = match report_status(client, daemon_url, config, report).await {
-            Ok(()) => return Ok(()),
-            Err(error) if error.downcast_ref::<StatusReportRejected>().is_some() => {
-                return Err(error);
-            }
-            Err(error) => error,
-        };
-        if started.elapsed() + delay > policy.window {
-            return Err(error.context(format!(
-                "gave up reporting build {} as {}",
-                report.build_id, report.status
-            )));
-        }
-        eprintln!(
-            "Could not report build {} as {} ({error:#}); retrying in {}s",
-            report.build_id,
-            report.status,
-            delay.as_secs_f32()
-        );
-        tokio::time::sleep(delay).await;
-        delay = (delay * 2).min(policy.max_delay);
-    }
-}
-
-async fn run_and_stream(
-    mut child: tokio::process::Child,
-    client: &reqwest::Client,
-    daemon_url: &str,
-    config: &RunnerConfig,
-    build_id: &str,
-    cursor: &mut BuildLogCursor,
-    cancel_fut: impl std::future::Future<Output = ()>,
-) -> Option<std::process::ExitStatus> {
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-
-    let client_out = client.clone();
-    let daemon_out = daemon_url.to_string();
-    let config_out_id = config.runner_id.clone();
-    let config_out_token = config.runner_token.clone();
-    let build_out = build_id.to_string();
-
-    let (line_tx, mut line_rx) = tokio::sync::mpsc::channel::<(String, String)>(256);
-
-    let mut readers = Vec::new();
-    // When each reader last saw a line, in milliseconds since `opened`.
-    let opened = Instant::now();
-    let last_line_ms = Arc::new(AtomicU64::new(0));
-    if let Some(stdout) = stdout {
-        let tx = line_tx.clone();
-        let last_line_ms = last_line_ms.clone();
-        readers.push(tokio::spawn(async move {
-            let reader = tokio::io::BufReader::new(stdout);
-            let mut lines = reader.lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                last_line_ms.fetch_max(opened.elapsed().as_millis() as u64, Ordering::Relaxed);
-                if tx.send((line, "stdout".to_string())).await.is_err() {
-                    break;
-                }
-            }
-        }));
-    }
-
-    if let Some(stderr) = stderr {
-        let tx = line_tx.clone();
-        let last_line_ms = last_line_ms.clone();
-        readers.push(tokio::spawn(async move {
-            let reader = tokio::io::BufReader::new(stderr);
-            let mut lines = reader.lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                last_line_ms.fetch_max(opened.elapsed().as_millis() as u64, Ordering::Relaxed);
-                if tx.send((line, "stderr".to_string())).await.is_err() {
-                    break;
-                }
-            }
-        }));
-    }
-
-    drop(line_tx);
-
-    let upload_client = client_out;
-    let upload_daemon = daemon_out;
-    let upload_config_id = config_out_id;
-    let upload_config_token = config_out_token;
-    let upload_build = build_out;
-    let seq_start = cursor.seq;
-    let masker = cursor.masker.clone();
-    let upload_handle = tokio::spawn(async move {
-        let mut local_seq = seq_start;
-        let mut batch = Vec::new();
-        let mut interval = tokio::time::interval(Duration::from_millis(500));
-
-        loop {
-            tokio::select! {
-                line = line_rx.recv() => {
-                    match line {
-                        Some((content, stream)) => {
-                            batch.push(serde_json::json!({
-                                "sequence": local_seq,
-                                "content": masker.mask(&content),
-                                "stream": stream,
-                            }));
-                            local_seq += 1;
-
-                            if batch.len() >= 50 {
-                                let body = serde_json::json!({ "chunks": batch });
-                                let _ = upload_client
-                                    .post(format!(
-                                        "{}/v1/runners/{}/jobs/{}/logs",
-                                        upload_daemon, upload_config_id, upload_build
-                                    ))
-                                    .bearer_auth(&upload_config_token)
-                                    .json(&body)
-                                    .timeout(CONTROL_REQUEST_TIMEOUT)
-                                    .send()
-                                    .await;
-                                batch = Vec::new();
-                            }
-                        }
-                        None => {
-                            if !batch.is_empty() {
-                                let body = serde_json::json!({ "chunks": batch });
-                                let _ = upload_client
-                                    .post(format!(
-                                        "{}/v1/runners/{}/jobs/{}/logs",
-                                        upload_daemon, upload_config_id, upload_build
-                                    ))
-                                    .bearer_auth(&upload_config_token)
-                                    .json(&body)
-                                    .timeout(CONTROL_REQUEST_TIMEOUT)
-                                    .send()
-                                    .await;
-                            }
-                            return local_seq;
-                        }
-                    }
-                }
-                _ = interval.tick() => {
-                    if !batch.is_empty() {
-                        let body = serde_json::json!({ "chunks": batch });
-                        let _ = upload_client
-                            .post(format!(
-                                "{}/v1/runners/{}/jobs/{}/logs",
-                                upload_daemon, upload_config_id, upload_build
-                            ))
-                            .bearer_auth(&upload_config_token)
-                            .json(&body)
-                            .timeout(CONTROL_REQUEST_TIMEOUT)
-                            .send()
-                            .await;
-                        batch = Vec::new();
-                    }
-                }
-            }
-        }
-    });
-
-    let status = tokio::select! {
-        result = child.wait() => {
-            result.ok()
-        },
-        _ = cancel_fut => {
-            stop_process_group(&mut child).await;
-            None
-        }
-    };
-
-    // A background process the step started can keep the pipes open after
-    // the step exits. Keep reading while output still arrives, then stop.
-    let exited = Instant::now();
-    let abort_readers: Vec<_> = readers.iter().map(|reader| reader.abort_handle()).collect();
-    let readers_done = join_all(readers);
-    tokio::pin!(readers_done);
-    loop {
-        if tokio::time::timeout(Duration::from_millis(250), &mut readers_done)
-            .await
-            .is_ok()
-        {
-            break;
-        }
-        let last_line = opened + Duration::from_millis(last_line_ms.load(Ordering::Relaxed));
-        if last_line.max(exited).elapsed() >= STEP_OUTPUT_GRACE
-            || exited.elapsed() >= STEP_OUTPUT_LIMIT
-        {
-            for reader in &abort_readers {
-                reader.abort();
-            }
-            break;
-        }
-    }
-
-    if let Ok(final_seq) = upload_handle.await {
-        cursor.seq = final_seq;
-    }
-
-    status
-}
-
 #[cfg(test)]
-mod ios_signing_lock_tests {
-    #[test]
-    fn ios_signing_waits_for_the_signing_build_before_it() {
-        // A lock file of its own: the shared one in the runner workspace can be
-        // held by another build or test run on the same machine.
-        let path = std::env::temp_dir().join(format!(
-            "oore-ios-signing-lock-test-{}-{}",
-            std::process::id(),
-            rand::random::<u32>()
-        ));
-        let held = super::IosSigningLock::acquire_at(&path).unwrap();
-        let other = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-        std::assert_matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock));
-        drop(held);
-        other.try_lock().unwrap();
-        let _ = std::fs::remove_file(&path);
-    }
-}
+pub(crate) mod test_support {
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
 
-#[cfg(test)]
-mod step_retry_tests {
-    use super::{artifact_type_for_extension, retry_artifact_path};
+    use oore_contract::ClaimedJob;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
-    #[test]
-    fn artifact_types_follow_the_file_extension() {
-        assert_eq!(artifact_type_for_extension("apk"), Some("apk"));
-        assert_eq!(artifact_type_for_extension("ipa"), Some("ipa"));
-        assert_eq!(artifact_type_for_extension("aab"), Some("aab"));
-        assert_eq!(artifact_type_for_extension("AAB"), Some("aab"));
-        assert_eq!(artifact_type_for_extension("txt"), None);
-    }
+    use super::RunnerConfig;
 
-    #[test]
-    fn reused_artifacts_go_where_a_build_leaves_them() {
-        assert_eq!(
-            retry_artifact_path("app-release.aab", "generic").as_deref(),
-            Some("build/app/outputs/bundle/release/app-release.aab")
-        );
-        assert_eq!(
-            retry_artifact_path("app-release.aab", "aab").as_deref(),
-            Some("build/app/outputs/bundle/release/app-release.aab")
-        );
-        assert_eq!(
-            retry_artifact_path("mapping.txt", "generic").as_deref(),
-            Some("build/app/outputs/mapping/release/mapping.txt")
-        );
-        assert_eq!(
-            retry_artifact_path("Runner.ipa", "ipa").as_deref(),
-            Some("build/ios/ipa/Runner.ipa")
-        );
-        assert_eq!(retry_artifact_path("app-release.apk", "apk"), None);
-        for unsafe_name in ["../app.aab", "a/b.aab", ".hidden.aab", ""] {
-            assert_eq!(retry_artifact_path(unsafe_name, "generic"), None);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        LinuxRelease, choose_ios_export_method, load_ui_execution_config, parse_os_release,
-        pubspec_version_name, require_host_can_build, require_runner_labels,
-        resolve_execution_plan,
-    };
-    use oore_contract::{BuildIsolation, BuildPlatform, IosExportMethod, StepPhase};
-    use serde_json::json;
-
-    struct TempDir(std::path::PathBuf);
+    pub(crate) struct TempDir(PathBuf);
 
     impl TempDir {
-        fn new(prefix: &str) -> Self {
-            let path = std::env::temp_dir().join(format!("{prefix}-{}", std::process::id()));
+        pub(crate) fn new(prefix: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "{prefix}-{}-{}",
+                std::process::id(),
+                rand::random::<u32>()
+            ));
             let _ = std::fs::remove_dir_all(&path);
             std::fs::create_dir_all(&path).unwrap();
             Self(path)
         }
 
-        fn path(&self) -> &std::path::Path {
+        pub(crate) fn path(&self) -> &Path {
             &self.0
+        }
+
+        pub(crate) fn join(&self, rel: impl AsRef<Path>) -> PathBuf {
+            self.0.join(rel)
+        }
+
+        pub(crate) fn write(&self, rel: impl AsRef<Path>, content: impl AsRef<[u8]>) -> PathBuf {
+            let path = self.0.join(rel);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(&path, content).unwrap();
+            path
+        }
+
+        #[cfg(unix)]
+        pub(crate) fn write_exec(&self, rel: impl AsRef<Path>, content: &str) -> PathBuf {
+            use std::os::unix::fs::PermissionsExt;
+            let path = self.write(rel, content);
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
         }
     }
 
@@ -9887,25 +8858,214 @@ mod tests {
         }
     }
 
+    pub(crate) fn runner_config(daemon_url: &str) -> RunnerConfig {
+        RunnerConfig {
+            runner_id: "r1".to_string(),
+            runner_token: "token".to_string(),
+            daemon_url: daemon_url.to_string(),
+            name: "test".to_string(),
+        }
+    }
+
+    pub(crate) fn claimed_job(
+        build_id: &str,
+        config_snapshot: serde_json::Value,
+        retry_steps: Option<Vec<String>>,
+    ) -> ClaimedJob {
+        ClaimedJob {
+            build_id: build_id.to_string(),
+            project_id: "p1".to_string(),
+            pipeline_id: "pl1".to_string(),
+            build_number: 1,
+            config_snapshot,
+            commit_sha: None,
+            branch: None,
+            lease_expires_at: 0,
+            signing_token: "signing".to_string(),
+            retry_steps,
+        }
+    }
+
+    pub(crate) fn unreachable_url() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        url
+    }
+
+    pub(crate) struct CapturedRequest {
+        pub line: String,
+        pub body: String,
+    }
+
+    /// Minimal HTTP/1.1 mock server that reads full request headers + body and
+    /// replies using `respond(index, &req) -> Option<(status, body)>`. Status
+    /// `0` drops the socket without replying; `None` stops the server.
+    pub(crate) async fn mock_http<F>(
+        timeout: Duration,
+        mut respond: F,
+    ) -> (String, tokio::task::JoinHandle<Vec<CapturedRequest>>)
+    where
+        F: FnMut(usize, &CapturedRequest) -> Option<(u16, String)> + Send + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = tokio::spawn(async move {
+            let mut captured = Vec::new();
+            while let Ok(Ok((mut socket, _))) =
+                tokio::time::timeout(timeout, listener.accept()).await
+            {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let (line, body) = loop {
+                    let read = socket.read(&mut buf).await.unwrap_or(0);
+                    raw.extend_from_slice(&buf[..read]);
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+                        let length = head
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())?
+                            })
+                            .unwrap_or(0);
+                        if rest.len() >= length || read == 0 {
+                            let line = head.lines().next().unwrap_or_default().to_string();
+                            break (line, rest.to_string());
+                        }
+                    } else if read == 0 {
+                        break (String::new(), String::new());
+                    }
+                };
+                let req = CapturedRequest { line, body };
+                let Some((status, resp_body)) = respond(captured.len(), &req) else {
+                    break;
+                };
+                if status != 0 {
+                    let response = format!(
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                }
+                captured.push(req);
+            }
+            captured
+        });
+        (url, handle)
+    }
+
+    pub(crate) async fn mock_http_replies(
+        timeout: Duration,
+        replies: Vec<(u16, String)>,
+    ) -> (String, tokio::task::JoinHandle<Vec<CapturedRequest>>) {
+        mock_http(timeout, move |i, _| replies.get(i).cloned()).await
+    }
+
+    pub(crate) async fn wait_process_gone(pid: &str) -> bool {
+        for _ in 0..50 {
+            // Reparented children may linger as zombies until init reaps them.
+            let output = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", pid])
+                .output()
+                .unwrap();
+            let stat = String::from_utf8_lossy(&output.stdout);
+            if stat.trim().is_empty() || stat.trim().starts_with('Z') {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod ios_signing_lock_tests {
+    #[test]
+    fn ios_signing_waits_for_the_signing_build_before_it() {
+        // A lock file of its own: the shared one in the runner workspace can be
+        // held by another build or test run on the same machine.
+        let dir = super::test_support::TempDir::new("oore-ios-signing-lock-test");
+        let path = dir.join("lock");
+        let held = super::IosSigningLock::acquire_at(&path).unwrap();
+        let other = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        std::assert_matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock));
+        drop(held);
+        other.try_lock().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod step_retry_tests {
+    use super::{artifact_type_for_extension, retry_artifact_path};
+
+    #[test]
+    fn artifact_types_follow_the_file_extension() {
+        for (ext, expected) in [
+            ("apk", Some("apk")),
+            ("ipa", Some("ipa")),
+            ("aab", Some("aab")),
+            ("AAB", Some("aab")),
+            ("txt", None),
+        ] {
+            assert_eq!(artifact_type_for_extension(ext), expected);
+        }
+    }
+
+    #[test]
+    fn reused_artifacts_go_where_a_build_leaves_them() {
+        for (name, kind, expected) in [
+            (
+                "app-release.aab",
+                "generic",
+                Some("build/app/outputs/bundle/release/app-release.aab"),
+            ),
+            (
+                "app-release.aab",
+                "aab",
+                Some("build/app/outputs/bundle/release/app-release.aab"),
+            ),
+            (
+                "mapping.txt",
+                "generic",
+                Some("build/app/outputs/mapping/release/mapping.txt"),
+            ),
+            ("Runner.ipa", "ipa", Some("build/ios/ipa/Runner.ipa")),
+            ("app-release.apk", "apk", None),
+            ("../app.aab", "generic", None),
+            ("a/b.aab", "generic", None),
+            (".hidden.aab", "generic", None),
+            ("", "generic", None),
+        ] {
+            assert_eq!(retry_artifact_path(name, kind).as_deref(), expected);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::TempDir;
+    use super::{
+        LinuxRelease, choose_ios_export_method, load_ui_execution_config, parse_os_release,
+        pubspec_version_name, require_host_can_build, require_runner_labels,
+        resolve_execution_plan,
+    };
+    use oore_contract::{BuildIsolation, BuildPlatform, IosExportMethod, StepPhase};
+    use serde_json::json;
+
     #[tokio::test]
     async fn canceling_the_build_stops_the_analyzer() {
-        use std::os::unix::fs::PermissionsExt;
         let workspace = TempDir::new("oore-analyze-cancel");
-        let root = workspace.path();
-        std::fs::write(root.join("pubspec.yaml"), "name: app\n").unwrap();
-        std::fs::create_dir_all(root.join(".dart_tool")).unwrap();
-        std::fs::write(root.join(".dart_tool/package_config.json"), "{}").unwrap();
-        let bin = root.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let dart = bin.join("dart");
-        std::fs::write(&dart, "#!/bin/sh\nsleep 60\n").unwrap();
-        std::fs::set_permissions(&dart, std::fs::Permissions::from_mode(0o755)).unwrap();
+        workspace.write("pubspec.yaml", "name: app\n");
+        workspace.write(".dart_tool/package_config.json", "{}");
+        workspace.write_exec("bin/dart", "#!/bin/sh\nsleep 60\n");
         let env = vec![(
             "PATH".to_string(),
-            format!("{}:/usr/bin:/bin", bin.display()),
+            format!("{}:/usr/bin:/bin", workspace.join("bin").display()),
         )];
         let inputs = super::AnalyzeInputs {
-            workspace: root,
+            workspace: workspace.path(),
             vm: None,
             env: &env,
             path_prefixes: &[],
@@ -9934,11 +9094,10 @@ mod tests {
     #[test]
     fn an_explicit_oore_yaml_still_reads_a_legacy_oore_yml() {
         let workspace = TempDir::new("oore-legacy-yml-test");
-        std::fs::write(
-            workspace.path().join(".oore.yml"),
+        workspace.write(
+            ".oore.yml",
             "version: 2\ntargets:\n  android:\n    build: flutter build apk --flavor legacy\n",
-        )
-        .unwrap();
+        );
         let snapshot = json!({ "config_path": ".oore.yaml", "config_path_explicit": true });
         let plan = resolve_execution_plan(workspace.path(), &snapshot, false).unwrap();
         assert!(
@@ -9959,11 +9118,10 @@ mod tests {
     #[test]
     fn v2_files_run_named_steps_through_the_same_plan() {
         let workspace = TempDir::new("oore-v2-plan-test");
-        std::fs::write(
-            workspace.path().join(".oore.yaml"),
+        workspace.write(
+            ".oore.yaml",
             "version: 2\napp:\n  flutter: 3.47.7\ntargets:\n  android:\n    build: flutter build appbundle --release\n  ios:\n    build: flutter build ipa --release\nsteps:\n  - name: Get packages\n    run: flutter pub get\n  - build\n  - name: Notify\n    run: echo ${{ secrets.HOOK }}\nenv:\n  CHANNEL: beta\n",
-        )
-        .unwrap();
+        );
 
         let plan = resolve_execution_plan(workspace.path(), &json!({}), true).unwrap();
         let names: Vec<(&str, StepPhase)> = plan
@@ -10005,11 +9163,10 @@ mod tests {
         assert_eq!(android_only.steps.len(), 3);
         assert!(!android_only.needs_xcode);
 
-        std::fs::write(
-            workspace.path().join(".oore.yaml"),
+        workspace.write(
+            ".oore.yaml",
             "version: 2\ntargets:\n  android:\n    build: a\nworkflows:\n  adhoc: {}\n  release: {}\n",
-        )
-        .unwrap();
+        );
         let error = resolve_execution_plan(workspace.path(), &json!({}), false)
             .unwrap_err()
             .to_string();
@@ -10024,8 +9181,7 @@ mod tests {
     fn declared_test_reports_are_copied_for_collection() {
         let workspace = TempDir::new("oore-declared-report-ws");
         let reports = TempDir::new("oore-declared-report-out");
-        std::fs::create_dir_all(workspace.path().join("build")).unwrap();
-        std::fs::write(workspace.path().join("build/tests.json"), "{}").unwrap();
+        workspace.write("build/tests.json", "{}");
 
         super::copy_declared_test_report(
             workspace.path(),
@@ -10034,7 +9190,7 @@ mod tests {
             "Unit tests",
         )
         .unwrap();
-        assert!(reports.path().join("Unit-tests-declared.json").is_file());
+        assert!(reports.join("Unit-tests-declared.json").is_file());
 
         let error = super::copy_declared_test_report(
             workspace.path(),
@@ -10047,7 +9203,7 @@ mod tests {
 
         // Oversized reports are skipped, not copied. A sparse file keeps the
         // test cheap.
-        std::fs::File::create(workspace.path().join("build/huge.json"))
+        std::fs::File::create(workspace.join("build/huge.json"))
             .unwrap()
             .set_len(super::test_reports::MAX_REPORT_FILE_BYTES + 1)
             .unwrap();
@@ -10062,7 +9218,7 @@ mod tests {
             error.contains("larger than 64 MiB and is skipped"),
             "{error}"
         );
-        assert!(!reports.path().join("Huge-declared.json").exists());
+        assert!(!reports.join("Huge-declared.json").exists());
         assert_eq!(super::report_file_stem("pre_build-1"), "pre_build-1");
         assert_eq!(
             super::report_file_stem("Build iOS (pro)"),
@@ -10080,9 +9236,9 @@ mod tests {
         );
         assert_eq!(parse_flutter_machine_version("no json"), None);
 
-        assert!(check_host_flutter("3.47.7", Ok("3.47.7".into())).is_ok());
-        assert!(check_host_flutter("v3.47.7", Ok("3.47.7".into())).is_ok());
-        assert!(check_host_flutter("3.47.7@stable", Ok("3.47.7".into())).is_ok());
+        for req in ["3.47.7", "v3.47.7", "3.47.7@stable"] {
+            assert!(check_host_flutter(req, Ok("3.47.7".into())).is_ok());
+        }
         let wrong = check_host_flutter("3.47.7", Ok("3.44.0".into())).unwrap_err();
         assert!(wrong.contains("needs Flutter 3.47.7") && wrong.contains("3.44.0"));
         let missing = check_host_flutter("3.47.7", Err("no flutter on the runner's PATH".into()))
@@ -10165,23 +9321,19 @@ mod tests {
 
     #[test]
     fn repository_runs_on_must_match_the_claiming_runner() {
-        let snapshot = serde_json::json!({ "runner_labels": ["arm64", "macos", "xcode-16"] });
+        let snapshot = json!({ "runner_labels": ["arm64", "macos", "xcode-16"] });
         assert!(require_runner_labels(&["macos".into()], &snapshot, ".oore.yaml").is_ok());
         let error = require_runner_labels(&["linux".into()], &snapshot, ".oore.yaml")
             .unwrap_err()
             .to_string();
         assert!(error.contains("lacks [linux]"), "{error}");
         // Older backends do not send runner labels.
-        assert!(
-            require_runner_labels(&["linux".into()], &serde_json::json!({}), ".oore.yaml").is_ok()
-        );
+        assert!(require_runner_labels(&["linux".into()], &json!({}), ".oore.yaml").is_ok());
     }
 
     #[test]
     fn play_publishing_adds_an_app_bundle_to_the_default_android_build() {
-        let workspace =
-            std::env::temp_dir().join(format!("oore-play-bundle-test-{}", std::process::id()));
-        std::fs::create_dir_all(&workspace).unwrap();
+        let workspace = TempDir::new("oore-play-bundle-test");
         let snapshot = json!({
             "ui_execution_config": {
                 "platforms": ["android"],
@@ -10189,7 +9341,7 @@ mod tests {
             }
         });
 
-        let plan = resolve_execution_plan(&workspace, &snapshot, true).unwrap();
+        let plan = resolve_execution_plan(workspace.path(), &snapshot, true).unwrap();
         assert_eq!(
             plan_commands(&plan, StepPhase::Build),
             vec![
@@ -10198,7 +9350,7 @@ mod tests {
             ]
         );
 
-        let plan = resolve_execution_plan(&workspace, &snapshot, false).unwrap();
+        let plan = resolve_execution_plan(workspace.path(), &snapshot, false).unwrap();
         assert_eq!(
             plan_commands(&plan, StepPhase::Build),
             vec!["flutter build apk --release --split-per-abi --flavor=prod"]
@@ -10211,31 +9363,26 @@ mod tests {
                 "platform_commands": { "android": "flutter build apk --release" }
             }
         });
-        let plan = resolve_execution_plan(&workspace, &snapshot, true).unwrap();
+        let plan = resolve_execution_plan(workspace.path(), &snapshot, true).unwrap();
         assert_eq!(
             plan_commands(&plan, StepPhase::Build),
             vec!["flutter build apk --release"]
         );
-        std::fs::remove_dir_all(&workspace).ok();
     }
 
     #[test]
     fn flutter_commands_run_unwrapped_and_fvmrc_picks_the_version() {
-        let workspace =
-            std::env::temp_dir().join(format!("oore-vm-plan-test-{}", std::process::id()));
-        std::fs::create_dir_all(&workspace).unwrap();
-        std::fs::write(
-            workspace.join(".fvmrc"),
+        let workspace = TempDir::new("oore-vm-plan-test");
+        workspace.write(
+            ".fvmrc",
             r#"{"flutter": "3.47.7", "flavors": {"prod": "3.44.9"}, "updateVscodeSettings": true}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            workspace.join(".oore.yaml"),
+        );
+        workspace.write(
+            ".oore.yaml",
             "version: 1\nplatforms: [android]\nisolation: vm\n",
-        )
-        .unwrap();
+        );
 
-        let plan = resolve_execution_plan(&workspace, &json!({}), false).unwrap();
+        let plan = resolve_execution_plan(workspace.path(), &json!({}), false).unwrap();
         assert_eq!(plan.isolation, BuildIsolation::Vm);
         assert_eq!(plan.flutter_version, "3.47.7");
         assert_eq!(
@@ -10247,20 +9394,14 @@ mod tests {
             vec!["flutter build apk --release"]
         );
 
-        std::fs::write(
-            workspace.join(".oore.yaml"),
-            "version: 1\nplatforms: [android]\n",
-        )
-        .unwrap();
-        let plan = resolve_execution_plan(&workspace, &json!({}), false).unwrap();
+        workspace.write(".oore.yaml", "version: 1\nplatforms: [android]\n");
+        let plan = resolve_execution_plan(workspace.path(), &json!({}), false).unwrap();
         assert_eq!(plan.isolation, BuildIsolation::Host);
         assert_eq!(plan.flutter_version, "3.47.7");
         assert_eq!(
             plan_commands(&plan, StepPhase::PreBuild),
             vec!["flutter pub get"]
         );
-
-        let _ = std::fs::remove_dir_all(&workspace);
     }
 
     #[test]
@@ -10283,22 +9424,14 @@ mod tests {
     #[test]
     fn export_method_follows_pipeline_and_xcode_naming() {
         let current = "-exportArchive ... release-testing, app-store-connect, debugging";
-        assert_eq!(
-            choose_ios_export_method(current, IosExportMethod::AdHoc),
-            "release-testing"
-        );
-        assert_eq!(
-            choose_ios_export_method(current, IosExportMethod::AppStore),
-            "app-store-connect"
-        );
-        assert_eq!(
-            choose_ios_export_method("", IosExportMethod::AdHoc),
-            "ad-hoc"
-        );
-        assert_eq!(
-            choose_ios_export_method("", IosExportMethod::AppStore),
-            "app-store"
-        );
+        for (help, method, expected) in [
+            (current, IosExportMethod::AdHoc, "release-testing"),
+            (current, IosExportMethod::AppStore, "app-store-connect"),
+            ("", IosExportMethod::AdHoc, "ad-hoc"),
+            ("", IosExportMethod::AppStore, "app-store"),
+        ] {
+            assert_eq!(choose_ios_export_method(help, method), expected);
+        }
     }
 
     #[test]
@@ -10382,6 +9515,7 @@ mod tests {
 mod secret_tests {
     use std::collections::BTreeMap;
 
+    use super::test_support::TempDir;
     use super::*;
 
     fn plan(env: &[(&str, &str)], build: &[&str]) -> ResolvedExecutionPlan {
@@ -10464,8 +9598,7 @@ mod secret_tests {
     fn unknown_secret_fails_before_any_step_runs() {
         let error =
             apply_secret_references(plan(&[], &["echo ${{ secrets.MISSING }}"]), &secrets())
-                .err()
-                .unwrap()
+                .unwrap_err()
                 .to_string();
         assert!(error.contains("commands.build[0]"), "{error}");
         assert!(error.contains("'MISSING'"), "{error}");
@@ -10532,14 +9665,7 @@ mod secret_tests {
             return;
         }
 
-        let root = std::env::temp_dir().join(format!(
-            "oore-aab-signing-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = TempDir::new("oore-aab-signing-test");
         let bundle_dir = root.join("workspace/build/app/outputs/bundle/release");
         fs::create_dir_all(&bundle_dir).unwrap();
         let keystore = root.join("upload.jks");
@@ -10567,10 +9693,10 @@ mod secret_tests {
             .unwrap();
         assert!(status.status.success(), "{status:?}");
 
-        fs::write(root.join("base.txt"), "module").unwrap();
+        root.write("base.txt", "module");
         let bundle = bundle_dir.join("app-release.aab");
         let zipped = Command::new(&toolchain.zip)
-            .current_dir(&root)
+            .current_dir(root.path())
             .arg("-q")
             .arg(&bundle)
             .arg("base.txt")
@@ -10586,7 +9712,7 @@ mod secret_tests {
         };
         let report = sign_android_artifacts(
             &root.join("workspace"),
-            &root,
+            root.path(),
             "flutter build appbundle --release",
             &inputs,
             &toolchain,
@@ -10605,7 +9731,7 @@ mod secret_tests {
         // injected properties: checked, not signed again.
         let report = sign_android_artifacts(
             &root.join("workspace"),
-            &root,
+            root.path(),
             "flutter build appbundle --release",
             &inputs,
             &toolchain,
@@ -10640,87 +9766,6 @@ mod secret_tests {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success(), "{stdout}");
         assert!(stdout.contains("self-signed"), "{stdout}");
-        fs::remove_dir_all(&root).ok();
-    }
-}
-
-#[cfg(test)]
-mod test_support {
-    use std::time::Duration;
-
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-
-    use super::RunnerConfig;
-
-    pub(super) fn runner_config(daemon_url: &str) -> RunnerConfig {
-        RunnerConfig {
-            runner_id: "r1".to_string(),
-            runner_token: "token".to_string(),
-            daemon_url: daemon_url.to_string(),
-            name: "test".to_string(),
-        }
-    }
-
-    pub(super) struct CapturedRequest {
-        pub line: String,
-        pub body: String,
-    }
-
-    /// Minimal HTTP/1.1 mock daemon that reads full request headers + body and
-    /// replies using `respond(index, &req) -> Option<(status, body)>`. Returning
-    /// `None` stops the server.
-    pub(super) async fn mock_daemon<F>(
-        timeout: Duration,
-        mut respond: F,
-    ) -> (String, tokio::task::JoinHandle<Vec<CapturedRequest>>)
-    where
-        F: FnMut(usize, &CapturedRequest) -> Option<(u16, &'static str)> + Send + 'static,
-    {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let handle = tokio::spawn(async move {
-            let mut captured = Vec::new();
-            while let Ok(Ok((mut socket, _))) =
-                tokio::time::timeout(timeout, listener.accept()).await
-            {
-                let mut raw = Vec::new();
-                let mut buf = [0u8; 4096];
-                let (line, body) = loop {
-                    let read = socket.read(&mut buf).await.unwrap_or(0);
-                    raw.extend_from_slice(&buf[..read]);
-                    let text = String::from_utf8_lossy(&raw).to_string();
-                    if let Some((head, rest)) = text.split_once("\r\n\r\n") {
-                        let length = head
-                            .lines()
-                            .find_map(|l| {
-                                let (k, v) = l.split_once(':')?;
-                                k.eq_ignore_ascii_case("content-length")
-                                    .then(|| v.trim().parse::<usize>().ok())?
-                            })
-                            .unwrap_or(0);
-                        if rest.len() >= length || read == 0 {
-                            let line = head.lines().next().unwrap_or_default().to_string();
-                            break (line, rest.to_string());
-                        }
-                    } else if read == 0 {
-                        break (String::new(), String::new());
-                    }
-                };
-                let req = CapturedRequest { line, body };
-                let Some((status, resp_body)) = respond(captured.len(), &req) else {
-                    break;
-                };
-                let response = format!(
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{resp_body}",
-                    resp_body.len()
-                );
-                socket.write_all(response.as_bytes()).await.unwrap();
-                captured.push(req);
-            }
-            captured
-        });
-        (url, handle)
     }
 }
 
@@ -10728,23 +9773,13 @@ mod test_support {
 mod publish_report_tests {
     use std::time::Duration;
 
-    use super::{report_publish_result, test_support};
+    use super::{RunnerJob, test_support};
     use oore_contract::{PublishStore, RunnerPublishResult};
-
-    /// Answers each connection with the next status and counts requests.
-    async fn daemon(statuses: &'static [u16]) -> (String, tokio::task::JoinHandle<usize>) {
-        let (url, handle) = test_support::mock_daemon(Duration::from_millis(500), move |i, _| {
-            statuses.get(i).map(|&s| (s, "{}"))
-        })
-        .await;
-        (
-            url,
-            tokio::spawn(async move { handle.await.unwrap().len() }),
-        )
-    }
 
     async fn report(url: &str) -> anyhow::Result<()> {
         let config = test_support::runner_config(url);
+        let client = reqwest::Client::new();
+        let rjob = RunnerJob::new(&client, url, &config, "b1", "signing");
         let result = RunnerPublishResult {
             store: PublishStore::GooglePlay,
             track: "production".into(),
@@ -10758,12 +9793,7 @@ mod publish_report_tests {
             release_notes: None,
             listing: None,
         };
-        report_publish_result(
-            &reqwest::Client::new(),
-            url,
-            &config,
-            "b1",
-            "signing",
+        rjob.report_publish_result(
             &result,
             &[
                 Duration::ZERO,
@@ -10774,45 +9804,58 @@ mod publish_report_tests {
         .await
     }
 
+    async fn mock_statuses(
+        statuses: &[u16],
+    ) -> (
+        String,
+        tokio::task::JoinHandle<Vec<test_support::CapturedRequest>>,
+    ) {
+        let replies = statuses.iter().map(|&s| (s, "{}".to_string())).collect();
+        test_support::mock_http_replies(Duration::from_millis(500), replies).await
+    }
+
     #[tokio::test]
     async fn retries_until_the_daemon_records_the_release() {
-        let (url, daemon) = daemon(&[503, 500, 200]).await;
+        let (url, daemon) = mock_statuses(&[503, 500, 200]).await;
         report(&url).await.unwrap();
-        assert_eq!(daemon.await.unwrap(), 3);
+        assert_eq!(daemon.await.unwrap().len(), 3);
     }
 
     #[tokio::test]
     async fn stops_when_the_daemon_rejects_the_report() {
-        let (url, daemon) = daemon(&[403, 200]).await;
+        let (url, daemon) = mock_statuses(&[403, 200]).await;
         assert!(report(&url).await.is_err());
-        assert_eq!(daemon.await.unwrap(), 1);
+        assert_eq!(daemon.await.unwrap().len(), 1);
     }
 
     #[tokio::test]
     async fn gives_up_after_the_last_attempt() {
-        let (url, daemon) = daemon(&[500, 500, 500, 200]).await;
+        let (url, daemon) = mock_statuses(&[500, 500, 500, 200]).await;
         let error = report(&url).await.unwrap_err();
         assert!(format!("{error:#}").contains("500"), "{error:#}");
-        assert_eq!(daemon.await.unwrap(), 3);
+        assert_eq!(daemon.await.unwrap().len(), 3);
     }
 }
 
 #[cfg(test)]
 mod build_lifecycle_tests {
-    use super::test_support::{mock_daemon, runner_config as test_config};
+    use super::test_support::{
+        TempDir, mock_http_replies, runner_config as test_config, unreachable_url,
+        wait_process_gone,
+    };
     use super::*;
 
-    /// Answers one request per connection with each status in turn and
-    /// returns how many requests it answered.
-    async fn backend(statuses: Vec<u16>) -> (String, tokio::task::JoinHandle<usize>) {
-        let (url, handle) = mock_daemon(Duration::from_secs(5), move |i, _| {
-            statuses.get(i).map(|&s| (s, r#"{"status":"running"}"#))
-        })
-        .await;
-        (
-            url,
-            tokio::spawn(async move { handle.await.unwrap().len() }),
-        )
+    async fn backend(
+        statuses: &[u16],
+    ) -> (
+        String,
+        tokio::task::JoinHandle<Vec<test_support::CapturedRequest>>,
+    ) {
+        let replies = statuses
+            .iter()
+            .map(|&s| (s, r#"{"status":"running"}"#.to_string()))
+            .collect();
+        mock_http_replies(Duration::from_secs(5), replies).await
     }
 
     fn quick_retries() -> RetryPolicy {
@@ -10823,9 +9866,8 @@ mod build_lifecycle_tests {
         }
     }
 
-    fn succeeded(build_id: &str) -> StatusReport<'_> {
+    fn succeeded() -> StatusReport<'static> {
         StatusReport {
-            build_id,
             status: "succeeded",
             exit_code: Some(0),
             error_message: None,
@@ -10836,56 +9878,45 @@ mod build_lifecycle_tests {
 
     #[tokio::test]
     async fn the_final_status_survives_two_backend_errors() {
-        let (url, server) = backend(vec![503, 503, 200]).await;
+        let (url, server) = backend(&[503, 503, 200]).await;
         let config = test_config(&url);
-        report_status_with_retry(
-            &runner_http_client().unwrap(),
-            &url,
-            &config,
-            &succeeded("b1"),
-            quick_retries(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(server.await.unwrap(), 3);
+        let client = runner_http_client().unwrap();
+        RunnerJob::new(&client, &url, &config, "b1", "")
+            .report_status_with_retry(&succeeded(), quick_retries())
+            .await
+            .unwrap();
+        assert_eq!(server.await.unwrap().len(), 3);
     }
 
     #[tokio::test]
     async fn a_rejected_status_report_is_not_retried() {
-        let (url, server) = backend(vec![409, 200]).await;
+        let (url, server) = backend(&[409, 200]).await;
         let config = test_config(&url);
-        let error = report_status_with_retry(
-            &runner_http_client().unwrap(),
-            &url,
-            &config,
-            &succeeded("b1"),
-            quick_retries(),
-        )
-        .await
-        .unwrap_err();
+        let client = runner_http_client().unwrap();
+        let error = RunnerJob::new(&client, &url, &config, "b1", "")
+            .report_status_with_retry(&succeeded(), quick_retries())
+            .await
+            .unwrap_err();
         assert!(error.downcast_ref::<StatusReportRejected>().is_some());
         // The server waits for a second request that never comes.
-        assert_eq!(server.await.unwrap(), 1);
+        assert_eq!(server.await.unwrap().len(), 1);
     }
 
     #[tokio::test]
     async fn a_short_backend_outage_does_not_stop_the_build() {
-        let (url, _server) = backend(vec![503, 503, 200, 503]).await;
+        let (url, _server) = backend(&[503, 503, 200, 503]).await;
         let config = test_config(&url);
         let client = runner_http_client().unwrap();
+        let rjob = RunnerJob::new(&client, &url, &config, "b1", "");
         let authority = BuildAuthorityState::with_grace(Duration::from_millis(300));
 
         for _ in 0..3 {
-            check_build_active(&client, &url, &config, "b1", &authority)
-                .await
-                .unwrap();
+            rjob.check_active(&authority).await.unwrap();
         }
         // Past the grace window without word from the backend, the build stops
         // and says why.
         tokio::time::sleep(Duration::from_millis(400)).await;
-        let error = check_build_active(&client, &url, &config, "b1", &authority)
-            .await
-            .unwrap_err();
+        let error = rjob.check_active(&authority).await.unwrap_err();
         assert_eq!(
             error.downcast_ref::<BuildTerminated>().unwrap().status,
             CONTROLLER_UNAVAILABLE
@@ -10902,13 +9933,12 @@ mod build_lifecycle_tests {
 
     #[tokio::test]
     async fn a_refused_connection_counts_toward_the_grace_window() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
+        let url = unreachable_url();
         let config = test_config(&url);
         let client = runner_http_client().unwrap();
         let authority = BuildAuthorityState::with_grace(Duration::from_secs(60));
-        check_build_active(&client, &url, &config, "b1", &authority)
+        RunnerJob::new(&client, &url, &config, "b1", "")
+            .check_active(&authority)
             .await
             .unwrap();
         assert_eq!(
@@ -10923,18 +9953,14 @@ mod build_lifecycle_tests {
 
     #[tokio::test]
     async fn a_lost_assignment_stops_the_build_at_once() {
-        let (url, _server) = backend(vec![403]).await;
+        let (url, _server) = backend(&[403]).await;
         let config = test_config(&url);
+        let client = runner_http_client().unwrap();
         let authority = BuildAuthorityState::default();
-        check_build_active(
-            &runner_http_client().unwrap(),
-            &url,
-            &config,
-            "b1",
-            &authority,
-        )
-        .await
-        .unwrap_err();
+        RunnerJob::new(&client, &url, &config, "b1", "")
+            .check_active(&authority)
+            .await
+            .unwrap_err();
         assert_eq!(
             authority
                 .terminated()
@@ -10943,16 +9969,6 @@ mod build_lifecycle_tests {
                 .status,
             "assignment_lost"
         );
-    }
-
-    fn process_is_gone(pid: &str) -> bool {
-        // Reparented children may linger as zombies until init reaps them.
-        let output = std::process::Command::new("ps")
-            .args(["-o", "stat=", "-p", pid])
-            .output()
-            .unwrap();
-        let stat = String::from_utf8_lossy(&output.stdout);
-        stat.trim().is_empty() || stat.trim().starts_with('Z')
     }
 
     async fn read_pid(path: &Path) -> String {
@@ -10976,36 +9992,23 @@ mod build_lifecycle_tests {
         command.spawn().unwrap()
     }
 
-    fn unreachable_daemon() -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
-        url
-    }
-
     #[tokio::test]
     async fn canceling_a_step_stops_everything_it_started() {
-        let workspace = tempfile_dir("cancel");
+        let workspace = TempDir::new("oore-runner-test-cancel");
         let child = spawn_step(
             "sleep 600 & echo $! > bg.pid; echo started; sleep 600",
-            &workspace,
+            workspace.path(),
         );
-        let url = unreachable_daemon();
+        let url = unreachable_url();
         let config = test_config(&url);
+        let client = runner_http_client().unwrap();
         let mut cursor = BuildLogCursor::default();
         let started = Instant::now();
-        let status = run_and_stream(
-            child,
-            &runner_http_client().unwrap(),
-            &url,
-            &config,
-            "b1",
-            &mut cursor,
-            async {
+        let status = RunnerJob::new(&client, &url, &config, "b1", "")
+            .run_and_stream(child, &mut cursor, async {
                 read_pid(&workspace.join("bg.pid")).await;
-            },
-        )
-        .await;
+            })
+            .await;
         assert!(status.is_none());
         assert!(
             started.elapsed() < Duration::from_secs(10),
@@ -11013,36 +10016,24 @@ mod build_lifecycle_tests {
             started.elapsed()
         );
         let pid = read_pid(&workspace.join("bg.pid")).await;
-        let mut gone = false;
-        for _ in 0..50 {
-            if process_is_gone(&pid) {
-                gone = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert!(gone, "background process {pid} survived the cancel");
-        let _ = std::fs::remove_dir_all(&workspace);
+        assert!(
+            wait_process_gone(&pid).await,
+            "background process {pid} survived the cancel"
+        );
     }
 
     #[tokio::test]
     async fn a_background_process_holding_the_output_does_not_block_the_runner() {
-        let workspace = tempfile_dir("orphan");
-        let child = spawn_step("sleep 600 & echo $! > bg.pid; echo done", &workspace);
-        let url = unreachable_daemon();
+        let workspace = TempDir::new("oore-runner-test-orphan");
+        let child = spawn_step("sleep 600 & echo $! > bg.pid; echo done", workspace.path());
+        let url = unreachable_url();
         let config = test_config(&url);
+        let client = runner_http_client().unwrap();
         let mut cursor = BuildLogCursor::default();
         let started = Instant::now();
-        let status = run_and_stream(
-            child,
-            &runner_http_client().unwrap(),
-            &url,
-            &config,
-            "b1",
-            &mut cursor,
-            std::future::pending(),
-        )
-        .await;
+        let status = RunnerJob::new(&client, &url, &config, "b1", "")
+            .run_and_stream(child, &mut cursor, std::future::pending())
+            .await;
         assert!(status.unwrap().success());
         assert!(
             started.elapsed() < STEP_OUTPUT_GRACE + Duration::from_secs(5),
@@ -11052,17 +10043,6 @@ mod build_lifecycle_tests {
         let pid = read_pid(&workspace.join("bg.pid")).await;
         // SAFETY: kill only sends a signal to the test's own background process.
         unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
-        let _ = std::fs::remove_dir_all(&workspace);
-    }
-
-    fn tempfile_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "oore-runner-test-{name}-{}-{}",
-            std::process::id(),
-            rand::random::<u32>()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
     }
 }
 
@@ -11070,34 +10050,28 @@ mod build_lifecycle_tests {
 mod artifact_reservation_tests {
     use std::time::Duration;
 
-    use super::{reserve_artifact, test_support};
+    use super::{RunnerJob, reserve_artifact, test_support};
 
-    /// Answers each connection with the next (status, body) and returns the
-    /// request bodies it received.
-    async fn daemon(
-        responses: Vec<(u16, &'static str)>,
-    ) -> (String, tokio::task::JoinHandle<Vec<serde_json::Value>>) {
-        let (url, handle) = test_support::mock_daemon(Duration::from_millis(500), move |i, _| {
-            responses.get(i).copied()
-        })
-        .await;
-        (
-            url,
-            tokio::spawn(async move {
-                handle
-                    .await
-                    .unwrap()
-                    .into_iter()
-                    .map(|r| serde_json::from_str(&r.body).unwrap())
-                    .collect()
-            }),
-        )
+    async fn mock(
+        responses: &[(u16, &str)],
+    ) -> (
+        String,
+        tokio::task::JoinHandle<Vec<test_support::CapturedRequest>>,
+    ) {
+        let replies = responses.iter().map(|&(s, b)| (s, b.to_string())).collect();
+        test_support::mock_http_replies(Duration::from_millis(500), replies).await
     }
 
     async fn reserve(url: &str, artifact_type: &str) -> anyhow::Result<reqwest::Response> {
         let config = test_support::runner_config(url);
+        let client = reqwest::Client::new();
         let body = serde_json::json!({ "name": "app.aab", "artifact_type": artifact_type });
-        reserve_artifact(&reqwest::Client::new(), url, &config, "b1", "app.aab", body).await
+        reserve_artifact(
+            RunnerJob::new(&client, url, &config, "b1", ""),
+            "app.aab",
+            body,
+        )
+        .await
     }
 
     const INVALID_TYPE: &str =
@@ -11105,9 +10079,14 @@ mod artifact_reservation_tests {
 
     #[tokio::test]
     async fn an_older_daemon_gets_app_bundles_as_generic() {
-        let (url, server) = daemon(vec![(400, INVALID_TYPE), (201, "{}")]).await;
+        let (url, server) = mock(&[(400, INVALID_TYPE), (201, "{}")]).await;
         assert!(reserve(&url, "aab").await.unwrap().status().is_success());
-        let bodies = server.await.unwrap();
+        let bodies: Vec<serde_json::Value> = server
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| serde_json::from_str(&r.body).unwrap())
+            .collect();
         assert_eq!(bodies.len(), 2);
         assert_eq!(bodies[0]["artifact_type"], "aab");
         assert_eq!(bodies[1]["artifact_type"], "generic");
@@ -11116,12 +10095,11 @@ mod artifact_reservation_tests {
 
     #[tokio::test]
     async fn falls_back_only_once_and_only_for_app_bundles() {
-        let (url, server) =
-            daemon(vec![(400, INVALID_TYPE), (400, INVALID_TYPE), (201, "{}")]).await;
+        let (url, server) = mock(&[(400, INVALID_TYPE), (400, INVALID_TYPE), (201, "{}")]).await;
         assert!(reserve(&url, "aab").await.is_err());
         assert_eq!(server.await.unwrap().len(), 2);
 
-        let (url, server) = daemon(vec![(400, INVALID_TYPE), (201, "{}")]).await;
+        let (url, server) = mock(&[(400, INVALID_TYPE), (201, "{}")]).await;
         assert!(reserve(&url, "apk").await.is_err());
         assert_eq!(server.await.unwrap().len(), 1);
     }
@@ -11129,7 +10107,7 @@ mod artifact_reservation_tests {
     #[tokio::test]
     async fn other_rejections_are_not_retried() {
         let body = r#"{"code":"invalid_name","error":"bad name"}"#;
-        let (url, server) = daemon(vec![(400, body), (201, "{}")]).await;
+        let (url, server) = mock(&[(400, body), (201, "{}")]).await;
         assert!(reserve(&url, "aab").await.is_err());
         assert_eq!(server.await.unwrap().len(), 1);
     }
@@ -11137,6 +10115,7 @@ mod artifact_reservation_tests {
 
 #[cfg(test)]
 mod file_publish_tests {
+    use super::test_support::{TempDir, claimed_job, mock_http, runner_config};
     use super::*;
     use oore_contract::{
         AppStoreDestination, AppStorePublishConfig, GooglePlayPublishConfig,
@@ -11146,13 +10125,10 @@ mod file_publish_tests {
 
     const V2: &str = "version: 2\ntargets:\n  android:\n    build: flutter build appbundle --release\n    publish:\n      play: { track: closed, rollout: 0.2 }\n  ios:\n    build: flutter build ipa --release\n    publish:\n      testflight: { group: Beta }\n";
 
-    fn workspace(name: &str, oore_yaml: Option<&str>) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("oore-file-publish-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    fn workspace(name: &str, oore_yaml: Option<&str>) -> TempDir {
+        let dir = TempDir::new(&format!("oore-file-publish-{name}"));
         if let Some(yaml) = oore_yaml {
-            std::fs::write(dir.join(".oore.yaml"), yaml).unwrap();
+            dir.write(".oore.yaml", yaml);
         }
         dir
     }
@@ -11192,7 +10168,7 @@ mod file_publish_tests {
     #[test]
     fn a_v2_publish_plans_like_the_equivalent_publish_settings() {
         let dir = workspace("same", Some(V2));
-        let plan = resolve_execution_plan(&dir, &json!({}), false).unwrap();
+        let plan = resolve_execution_plan(dir.path(), &json!({}), false).unwrap();
         // The pipeline's settings upload elsewhere; the file says where.
         let settings = RunnerPublishPlan {
             changelog: Some("Fixes".to_string()),
@@ -11218,7 +10194,6 @@ mod file_publish_tests {
             from_file.app_store.unwrap().unwrap().config,
             equivalent.app_store.unwrap().config
         );
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -11233,7 +10208,7 @@ mod file_publish_tests {
         ] {
             let dir = workspace(name, yaml);
             let snapshot = json!({ "ui_execution_config": { "platforms": ["android"] } });
-            let plan = resolve_execution_plan(&dir, &snapshot, true).unwrap();
+            let plan = resolve_execution_plan(dir.path(), &snapshot, true).unwrap();
             assert!(plan.publish.is_empty(), "{name}");
             let effective = plan.publish.apply(RunnerPublishPlan {
                 changelog: None,
@@ -11248,26 +10223,7 @@ mod file_publish_tests {
                 Some(play_settings("internal", None)),
                 "{name}"
             );
-            std::fs::remove_dir_all(&dir).ok();
         }
-    }
-
-    /// Answers every request with 200 and `body`, and returns the request
-    /// lines it saw once `requests` have arrived.
-    async fn daemon(
-        body: &'static str,
-        requests: usize,
-    ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
-        let (url, handle) = test_support::mock_daemon(Duration::from_secs(5), move |i, _| {
-            (i < requests).then_some((200, body))
-        })
-        .await;
-        (
-            url,
-            tokio::spawn(
-                async move { handle.await.unwrap().into_iter().map(|r| r.line).collect() },
-            ),
-        )
     }
 
     async fn run_test_publish(
@@ -11275,31 +10231,12 @@ mod file_publish_tests {
         url: &str,
         plan: &ResolvedExecutionPlan,
     ) -> (Vec<StepResult>, anyhow::Result<()>) {
-        let config = RunnerConfig {
-            runner_id: "r1".to_string(),
-            runner_token: "token".to_string(),
-            daemon_url: url.to_string(),
-            name: "test".to_string(),
-        };
-        let job = ClaimedJob {
-            build_id: "b1".to_string(),
-            project_id: "p1".to_string(),
-            pipeline_id: "pl1".to_string(),
-            build_number: 1,
-            config_snapshot: json!({}),
-            commit_sha: None,
-            branch: None,
-            lease_expires_at: 0,
-            signing_token: "signing".to_string(),
-            retry_steps: None,
-        };
+        let config = runner_config(url);
+        let client = reqwest::Client::new();
         let authority = Arc::new(BuildAuthorityState::with_grace(Duration::from_secs(60)));
         let mut steps = Vec::new();
         let result = run_publish_steps(
-            &job,
-            &reqwest::Client::new(),
-            url,
-            &config,
+            RunnerJob::new(&client, url, &config, "b1", "signing"),
             &mut BuildLogCursor::default(),
             PublishInputs {
                 workspace: dir,
@@ -11321,12 +10258,14 @@ mod file_publish_tests {
     #[tokio::test]
     async fn file_publish_without_store_settings_fails_the_publish_step() {
         let dir = workspace("missing", Some(V2));
-        let plan = resolve_execution_plan(&dir, &json!({}), false).unwrap();
+        let plan = resolve_execution_plan(dir.path(), &json!({}), false).unwrap();
         // The publish plan has no stores turned on, then three log lines.
-        let (url, server) = daemon("{}", 4).await;
-        let (steps, result) = run_test_publish(&dir, &url, &plan).await;
-        let error = result.unwrap_err();
-        let message = format!("{error:#}");
+        let (url, server) = mock_http(Duration::from_secs(5), |i, _| {
+            (i < 4).then(|| (200, "{}".into()))
+        })
+        .await;
+        let (steps, result) = run_test_publish(dir.path(), &url, &plan).await;
+        let message = format!("{:#}", result.unwrap_err());
         assert!(message.starts_with("publish-play failed: "), "{message}");
         assert!(
             message.contains(
@@ -11339,7 +10278,7 @@ mod file_publish_tests {
         assert_eq!(steps[0].status, "failed");
         // A retry of this step reads the file again.
         assert!(steps[0].publish_from_file);
-        let seen = server.await.unwrap();
+        let seen: Vec<String> = server.await.unwrap().into_iter().map(|r| r.line).collect();
         assert!(
             seen[0].starts_with("GET /v1/runners/r1/jobs/b1/publish "),
             "{seen:?}"
@@ -11350,7 +10289,6 @@ mod file_publish_tests {
                 .all(|line| line.starts_with("POST /v1/runners/r1/jobs/b1/logs ")),
             "{seen:?}"
         );
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[tokio::test]
@@ -11361,35 +10299,35 @@ mod file_publish_tests {
                 "version: 2\ntargets:\n  android:\n    build: flutter build appbundle --release\n  ios:\n    build: flutter build ipa --release\n",
             ),
         );
-        // An Android-only run of a pipeline whose settings publish to the App
-        // Store.
+        // An Android-only run of a pipeline whose settings publish to the App Store.
         let snapshot = json!({ "selected_platforms": ["android"] });
-        let plan = resolve_execution_plan(&dir, &snapshot, false).unwrap();
+        let plan = resolve_execution_plan(dir.path(), &snapshot, false).unwrap();
         assert_eq!(plan.platforms, [BuildPlatform::Android]);
         // The publish plan, then the skip note.
-        let (url, server) = daemon(
-            r#"{"app_store":{"config":{"enabled":true},"credentials":{"key_id":"K","issuer_id":"I","private_key_pem":"P"}}}"#,
-            2,
-        )
+        let body = r#"{"app_store":{"config":{"enabled":true},"credentials":{"key_id":"K","issuer_id":"I","private_key_pem":"P"}}}"#;
+        let (url, server) = mock_http(Duration::from_secs(5), move |i, _| {
+            (i < 2).then(|| (200, body.into()))
+        })
         .await;
         // There is no IPA to upload, but the run built no iOS, so the upload
         // is skipped and the build does not fail.
-        let (steps, result) = run_test_publish(&dir, &url, &plan).await;
+        let (steps, result) = run_test_publish(dir.path(), &url, &plan).await;
         result.unwrap();
         assert!(steps.is_empty(), "{steps:?}");
-        let seen = server.await.unwrap();
+        let seen: Vec<String> = server.await.unwrap().into_iter().map(|r| r.line).collect();
         assert_eq!(seen.len(), 2, "{seen:?}");
         assert!(
             seen[1].starts_with("POST /v1/runners/r1/jobs/b1/logs "),
             "{seen:?}"
         );
-        std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// Answers by path: the job's secrets, a publish plan with Google Play
-    /// on, no stored artifacts, and `{}` for everything else.
-    async fn retry_daemon() -> (String, tokio::task::JoinHandle<Vec<String>>) {
-        let (url, handle) = test_support::mock_daemon(Duration::from_millis(500), |_, req| {
+    async fn retry_play(snapshot: serde_json::Value) -> (String, Vec<StepResult>) {
+        let dir = workspace(
+            &format!("retry-{}", snapshot.as_object().unwrap().len()),
+            None,
+        );
+        let (url, server) = mock_http(Duration::from_millis(500), |_, req| {
             let body = if req.line.contains("/secrets ") {
                 r#"{"secrets":[]}"#
             } else if req.line.contains("/publish ") {
@@ -11399,53 +10337,21 @@ mod file_publish_tests {
             } else {
                 "{}"
             };
-            Some((200, body))
+            Some((200, body.to_string()))
         })
         .await;
-        (
-            url,
-            tokio::spawn(
-                async move { handle.await.unwrap().into_iter().map(|r| r.line).collect() },
-            ),
-        )
-    }
-
-    async fn retry_play(snapshot: serde_json::Value) -> (String, Vec<StepResult>) {
-        let dir = workspace(
-            &format!("retry-{}", snapshot.as_object().unwrap().len()),
-            None,
-        );
-        let (url, server) = retry_daemon().await;
-        let config = RunnerConfig {
-            runner_id: "r1".to_string(),
-            runner_token: "token".to_string(),
-            daemon_url: url.clone(),
-            name: "test".to_string(),
-        };
-        let job = ClaimedJob {
-            build_id: "b2".to_string(),
-            project_id: "p1".to_string(),
-            pipeline_id: "pl1".to_string(),
-            build_number: 2,
-            // No repo_url, so a checkout fails.
-            config_snapshot: snapshot,
-            commit_sha: None,
-            branch: None,
-            lease_expires_at: 0,
-            signing_token: "signing".to_string(),
-            retry_steps: Some(vec![PUBLISH_PLAY_STEP.to_string()]),
-        };
+        let config = runner_config(&url);
+        let client = reqwest::Client::new();
+        let job = claimed_job("b2", snapshot, Some(vec![PUBLISH_PLAY_STEP.to_string()]));
         let authority = Arc::new(BuildAuthorityState::with_grace(Duration::from_secs(60)));
         let mut steps = Vec::new();
         let error = execute_step_retry(
             &job,
-            &reqwest::Client::new(),
-            &url,
-            &config,
+            RunnerJob::for_job(&client, &url, &config, &job),
             &mut BuildLogCursor::default(),
             RetryWorkspace {
-                workspace: &dir,
-                signing_workspace: &dir,
+                workspace: dir.path(),
+                signing_workspace: dir.path(),
                 authority: &authority,
             },
             &[PUBLISH_PLAY_STEP.to_string()],
@@ -11454,7 +10360,6 @@ mod file_publish_tests {
         .await
         .unwrap_err();
         server.abort();
-        std::fs::remove_dir_all(&dir).ok();
         (format!("{error:#}"), steps)
     }
 
@@ -11485,7 +10390,7 @@ mod file_publish_tests {
     #[test]
     fn the_artifacts_result_carries_the_build_level_file_flag() {
         let dir = workspace("artifacts-flag", Some(V2));
-        let plan = resolve_execution_plan(&dir, &json!({}), false).unwrap();
+        let plan = resolve_execution_plan(dir.path(), &json!({}), false).unwrap();
         let from_file = artifacts_step_result(true, None, (0, 1), &plan.publish);
         assert_eq!(from_file.name, "artifacts");
         assert!(from_file.publish_from_file);
@@ -11500,12 +10405,12 @@ mod file_publish_tests {
                 .get("publish_from_file")
                 .is_none()
         );
-        std::fs::remove_dir_all(&dir).ok();
     }
 }
 
 #[cfg(test)]
 mod gradle_signing_tests {
+    use super::test_support::TempDir;
     use super::*;
 
     fn gradle_signing_inputs() -> AndroidSigningInputs {
@@ -11515,19 +10420,6 @@ mod gradle_signing_tests {
             key_alias: " upload".to_string(),
             key_password: "k$y\nnext=1".to_string(),
         }
-    }
-
-    fn temp_root(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!(
-            "oore-{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&root).unwrap();
-        root
     }
 
     #[test]
@@ -11545,13 +10437,14 @@ mod gradle_signing_tests {
 
     #[test]
     fn gradle_signing_injection_restores_gradle_properties() {
-        let root = temp_root("gradle-injection");
+        let root = TempDir::new("oore-gradle-injection");
         let workspace = root.join("workspace");
         let signing = root.join("signing");
-        fs::create_dir_all(workspace.join("android")).unwrap();
         fs::create_dir_all(&signing).unwrap();
-        let properties = workspace.join("android/gradle.properties");
-        fs::write(&properties, "org.gradle.jvmargs=-Xmx4G").unwrap();
+        let properties = root.write(
+            "workspace/android/gradle.properties",
+            "org.gradle.jvmargs=-Xmx4G",
+        );
 
         let injection =
             GradleSigningInjection::apply(&workspace, &signing, &gradle_signing_inputs())
@@ -11582,13 +10475,12 @@ mod gradle_signing_tests {
         assert!(properties.is_file());
         drop(injection);
         assert!(!properties.exists());
-        fs::remove_dir_all(&root).ok();
     }
 
     #[cfg(unix)]
     #[test]
     fn gradle_signing_injection_skips_links_and_missing_projects() {
-        let root = temp_root("gradle-injection-links");
+        let root = TempDir::new("oore-gradle-injection-links");
         let workspace = root.join("workspace");
         let signing = root.join("signing");
         fs::create_dir_all(&workspace).unwrap();
@@ -11600,8 +10492,7 @@ mod gradle_signing_tests {
                 .is_none()
         );
 
-        let outside = root.join("outside.properties");
-        fs::write(&outside, "kept").unwrap();
+        let outside = root.write("outside.properties", "kept");
         fs::create_dir_all(workspace.join("android")).unwrap();
         std::os::unix::fs::symlink(&outside, workspace.join("android/gradle.properties")).unwrap();
         assert!(
@@ -11610,17 +10501,17 @@ mod gradle_signing_tests {
                 .is_none()
         );
         assert_eq!(fs::read_to_string(&outside).unwrap(), "kept");
-        fs::remove_dir_all(&root).ok();
     }
 
     #[cfg(unix)]
     #[test]
     fn vm_gradle_signing_scripts_inject_and_restore() {
-        let root = temp_root("vm-gradle-injection");
+        let root = TempDir::new("oore-vm-gradle-injection");
         let workspace = root.join("workspace");
-        fs::create_dir_all(workspace.join("android")).unwrap();
-        let properties = workspace.join("android/gradle.properties");
-        fs::write(&properties, "android.useAndroidX=true\n").unwrap();
+        let properties = root.write(
+            "workspace/android/gradle.properties",
+            "android.useAndroidX=true\n",
+        );
         let guest = workspace.display().to_string();
         let inputs = gradle_signing_inputs();
 
@@ -11672,7 +10563,6 @@ mod gradle_signing_tests {
             skipped.status.success() && skipped.stdout.is_empty(),
             "{skipped:?}"
         );
-        fs::remove_dir_all(&root).ok();
     }
 
     #[test]

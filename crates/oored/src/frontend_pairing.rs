@@ -1,16 +1,17 @@
+use crate::util::log_internal_err;
+use crate::util::{conflict, forbidden, unauthorized};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{ConnectInfo, State};
-use axum::http::StatusCode;
 use oore_contract::{FrontendPairRequest, FrontendPairResponse, SetupState};
 use tracing::warn;
 
 use crate::AppState;
 use crate::instance_settings;
 use crate::token::hash_token;
-use crate::util::{api_err, log_api_err, map_store_error, now_unix};
+use crate::util::{map_store_error, now_unix};
 
 use crate::util::ApiResult;
 
@@ -21,8 +22,7 @@ pub async fn pair(
 ) -> ApiResult<FrontendPairResponse> {
     let code = request.code.trim();
     if !code.starts_with("fp_") || code.len() > 128 {
-        return Err(api_err(
-            StatusCode::UNAUTHORIZED,
+        return Err(unauthorized(
             "invalid_pairing_code",
             "Pairing code is invalid, expired, or already used",
         ));
@@ -36,8 +36,7 @@ pub async fn pair(
             .map_err(map_store_error("Failed to load setup state"))?
     };
     if setup.setup_state != SetupState::Ready {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "setup_incomplete",
             "Backend setup must be complete before frontend pairing",
         ));
@@ -48,23 +47,20 @@ pub async fn pair(
         .map_err(map_store_error("Failed to load trusted proxy settings"))?;
     if !instance_settings::is_trusted_proxy_peer(peer_addr.ip(), &settings) {
         warn!(peer_ip = %peer_addr.ip(), "rejected frontend pairing from non-allowlisted peer");
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "pairing_peer_not_allowed",
             "Frontend pairing is not allowed from this network peer",
         ));
     }
 
     let encrypted_proof = settings.encrypted_shared_secret.as_deref().ok_or_else(|| {
-        api_err(
-            StatusCode::CONFLICT,
+        conflict(
             "trusted_proxy_not_configured",
             "Trusted Proxy backend proof is not configured",
         )
     })?;
     let backend_proof = crate::crypto::decrypt(encrypted_proof, state.encryption_key.as_slice())
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        .map_err(log_internal_err(
             "decryption_failed",
             "Failed to prepare frontend pairing proof",
         ))?;
@@ -87,8 +83,7 @@ pub async fn pair(
     .await
     .map_err(map_store_error("Failed to consume frontend pairing invite"))?;
     let Some(invite_id) = invite_id else {
-        return Err(api_err(
-            StatusCode::UNAUTHORIZED,
+        return Err(unauthorized(
             "invalid_pairing_code",
             "Pairing code is invalid, expired, or already used",
         ));

@@ -2,6 +2,86 @@ import { RUNNER_IDS, USER_IDS, ago } from '../seed'
 import type { Runner } from '@oore/client/models'
 
 const GIB = 1024 * 1024 * 1024
+const MAX_CACHE = 53687091200
+
+type ToolCheck = NonNullable<Runner['toolchain']>[number]
+type Platform = NonNullable<ToolCheck['platforms']>[number]
+const TOOL_STATUS = new Map<string, ToolCheck['status']>([
+  ['ok', 'ok'],
+  ['missing', 'missing'],
+  ['warning', 'warning'],
+])
+const PLATS = new Map<string, Platform>([
+  ['android', 'android'],
+  ['ios', 'ios'],
+  ['macos', 'macos'],
+])
+
+const tools = (spec: string): Array<ToolCheck> =>
+  spec
+    .trim()
+    .split('\n')
+    .map((line) => {
+      const [id, label, plats, rawStatus = 'ok', detail, fix] = line.split('|')
+      const item: ToolCheck = {
+        id,
+        label,
+        platforms: plats
+          ? plats.split(',').flatMap((p) => {
+              const v = PLATS.get(p)
+              return v ? [v] : []
+            })
+          : [],
+        status: TOOL_STATUS.get(rawStatus) ?? 'ok',
+      }
+      if (detail) item.detail = detail
+      if (fix) item.fix = fix
+      return item
+    })
+
+const BASE_MAC_TOOLS = tools(`
+git|Git|android,ios,macos
+flutter|Flutter|android,ios,macos
+java|JDK|android
+android_sdk|Android SDK|android
+xcode|Xcode|ios,macos`)
+
+const caches = (total: number, measuredAgo: number, kinds = '') => ({
+  total_bytes: total,
+  max_bytes: MAX_CACHE,
+  measured_at: ago(measuredAgo),
+  evicted_bytes: 0,
+  kinds: kinds
+    ? kinds.split(',').map((entry) => {
+        const [name, bytes] = entry.split(':')
+        return { name, bytes: Number(bytes) }
+      })
+    : [],
+})
+
+const metrics = (spec: string) => {
+  const [cpu, memUsed, memTotal, diskFree, diskTotal, cache, seen] = spec
+    .split(',')
+    .map(Number)
+  return {
+    cpu_percent: cpu,
+    memory_used_bytes: memUsed * GIB,
+    memory_total_bytes: memTotal * GIB,
+    disk_free_bytes: diskFree * GIB,
+    disk_total_bytes: diskTotal * GIB,
+    cache_bytes: cache * GIB,
+    collected_at: ago(seen),
+  }
+}
+
+const MAC_BASE = {
+  os: 'macos',
+  os_version: '15.3',
+  arch: 'arm64',
+  xcode: '15.4',
+  flutter: '3.24.3',
+  android_sdk: '34',
+}
 
 export const demoRunners: Array<Runner> = [
   {
@@ -9,78 +89,24 @@ export const demoRunners: Array<Runner> = [
     name: 'mac-studio-m2-ultra',
     status: 'online',
     capabilities: {
-      os: 'macos',
-      os_version: '15.3',
-      arch: 'arm64',
+      ...MAC_BASE,
       chip: 'M2 Ultra',
       memory_gb: 64,
-      xcode: '15.4',
-      flutter: '3.24.3',
-      android_sdk: '34',
-      caches: {
-        total_bytes: 19756849561,
-        max_bytes: 53687091200,
-        measured_at: ago(600),
-        evicted_bytes: 0,
-        kinds: [
-          { name: 'pub', bytes: 2254857830 },
-          { name: 'gradle', bytes: 10307921510 },
-          { name: 'cocoapods', bytes: 1288490188 },
-          { name: 'cocoapods-specs', bytes: 966367641 },
-          { name: 'derived-data', bytes: 4939212390 },
-        ],
-      },
+      caches: caches(
+        19756849561,
+        600,
+        'pub:2254857830,gradle:10307921510,cocoapods:1288490188,cocoapods-specs:966367641,derived-data:4939212390',
+      ),
     },
     labels: ['arm64', 'macos', 'macos-15', 'release', 'xcode-16'],
     toolchain: [
-      {
-        id: 'git',
-        label: 'Git',
-        platforms: ['android', 'ios', 'macos'],
-        status: 'ok',
-      },
-      {
-        id: 'flutter',
-        label: 'Flutter',
-        platforms: ['android', 'ios', 'macos'],
-        status: 'ok',
-      },
-      { id: 'java', label: 'JDK', platforms: ['android'], status: 'ok' },
-      {
-        id: 'android_sdk',
-        label: 'Android SDK',
-        platforms: ['android'],
-        status: 'ok',
-      },
-      {
-        id: 'xcode',
-        label: 'Xcode',
-        platforms: ['ios', 'macos'],
-        status: 'ok',
-      },
-      {
-        id: 'xcode_first_launch',
-        label: 'Xcode first launch',
-        platforms: ['ios', 'macos'],
-        status: 'ok',
-      },
-      {
-        id: 'cocoapods',
-        label: 'CocoaPods',
-        platforms: ['ios', 'macos'],
-        status: 'ok',
-      },
+      ...BASE_MAC_TOOLS,
+      ...tools(`
+xcode_first_launch|Xcode first launch|ios,macos
+cocoapods|CocoaPods|ios,macos`),
     ],
     custom_labels: ['release'],
-    metrics: {
-      cpu_percent: 42,
-      memory_used_bytes: 38 * GIB,
-      memory_total_bytes: 64 * GIB,
-      disk_free_bytes: 412 * GIB,
-      disk_total_bytes: 1862 * GIB,
-      cache_bytes: 96 * GIB,
-      collected_at: ago(15),
-    },
+    metrics: metrics('42,38,64,412,1862,96,15'),
     last_heartbeat_at: ago(15),
     registered_by: USER_IDS.owner,
     created_at: ago(86400 * 90),
@@ -91,71 +117,23 @@ export const demoRunners: Array<Runner> = [
     name: 'mac-mini-m2',
     status: 'offline',
     capabilities: {
-      os: 'macos',
-      os_version: '15.3',
-      arch: 'arm64',
+      ...MAC_BASE,
       chip: 'M2',
       memory_gb: 16,
-      xcode: '15.4',
-      flutter: '3.24.3',
-      android_sdk: '34',
-      caches: {
-        total_bytes: 6764573491,
-        max_bytes: 53687091200,
-        measured_at: ago(3600 * 2),
-        evicted_bytes: 0,
-        kinds: [],
-      },
+      caches: caches(6764573491, 7200),
     },
     labels: ['arm64', 'macos', 'macos-15', 'xcode-16'],
     toolchain: [
-      {
-        id: 'git',
-        label: 'Git',
-        platforms: ['android', 'ios', 'macos'],
-        status: 'ok',
-      },
-      {
-        id: 'flutter',
-        label: 'Flutter',
-        platforms: ['android', 'ios', 'macos'],
-        status: 'ok',
-      },
-      { id: 'java', label: 'JDK', platforms: ['android'], status: 'ok' },
-      {
-        id: 'android_sdk',
-        label: 'Android SDK',
-        platforms: ['android'],
-        status: 'ok',
-      },
-      {
-        id: 'xcode',
-        label: 'Xcode',
-        platforms: ['ios', 'macos'],
-        status: 'ok',
-      },
-      {
-        id: 'xcode_first_launch',
-        label: 'Xcode first launch',
-        platforms: ['ios', 'macos'],
-        status: 'missing',
-        detail: 'Xcode needs its first-launch setup before it can build.',
-        fix: 'sudo xcodebuild -runFirstLaunch',
-      },
-      {
-        id: 'cocoapods',
-        label: 'CocoaPods',
-        platforms: ['ios', 'macos'],
-        status: 'warning',
-        detail: 'pod is not on the PATH. Apps with iOS plugins need it.',
-        fix: 'brew install cocoapods',
-      },
+      ...BASE_MAC_TOOLS,
+      ...tools(`
+xcode_first_launch|Xcode first launch|ios,macos|missing|Xcode needs its first-launch setup before it can build.|sudo xcodebuild -runFirstLaunch
+cocoapods|CocoaPods|ios,macos|warning|pod is not on the PATH. Apps with iOS plugins need it.|brew install cocoapods`),
     ],
     custom_labels: [],
-    last_heartbeat_at: ago(3600 * 2),
+    last_heartbeat_at: ago(7200),
     registered_by: USER_IDS.owner,
     created_at: ago(86400 * 60),
-    updated_at: ago(3600 * 2),
+    updated_at: ago(7200),
   },
   {
     id: RUNNER_IDS.linuxBuilder,
@@ -167,48 +145,18 @@ export const demoRunners: Array<Runner> = [
       os_name: 'Ubuntu 24.04.1 LTS',
       distro: 'ubuntu',
       arch: 'x86_64',
-      caches: {
-        total_bytes: 8589934592,
-        max_bytes: 53687091200,
-        measured_at: ago(900),
-        evicted_bytes: 0,
-        kinds: [
-          { name: 'pub', bytes: 1610612736 },
-          { name: 'gradle', bytes: 6979321856 },
-        ],
-      },
+      caches: caches(8589934592, 900, 'pub:1610612736,gradle:6979321856'),
     },
     labels: ['linux', 'ubuntu', 'ubuntu-24', 'x86_64'],
-    toolchain: [
-      { id: 'git', label: 'Git', platforms: [], status: 'ok' },
-      { id: 'flutter', label: 'Flutter', platforms: [], status: 'ok' },
-      { id: 'java', label: 'Java (JDK)', platforms: ['android'], status: 'ok' },
-      {
-        id: 'android_sdk',
-        label: 'Android SDK',
-        platforms: ['android'],
-        status: 'ok',
-      },
-      {
-        id: 'xcode',
-        label: 'Xcode',
-        platforms: ['ios', 'macos'],
-        status: 'missing',
-        detail: 'iOS and macOS apps build on a Mac.',
-        fix: 'Add a macOS runner for iOS and macOS builds.',
-      },
-    ],
+    toolchain: tools(`
+git|Git|
+flutter|Flutter|
+java|Java (JDK)|android
+android_sdk|Android SDK|android
+xcode|Xcode|ios,macos|missing|iOS and macOS apps build on a Mac.|Add a macOS runner for iOS and macOS builds.`),
     custom_labels: [],
     max_concurrent_builds: 2,
-    metrics: {
-      cpu_percent: 18,
-      memory_used_bytes: 11 * GIB,
-      memory_total_bytes: 32 * GIB,
-      disk_free_bytes: 301 * GIB,
-      disk_total_bytes: 476 * GIB,
-      cache_bytes: 8 * GIB,
-      collected_at: ago(20),
-    },
+    metrics: metrics('18,11,32,301,476,8,20'),
     last_heartbeat_at: ago(20),
     registered_by: USER_IDS.owner,
     created_at: ago(86400 * 6),

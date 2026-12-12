@@ -2,6 +2,9 @@
 //! groups a build is sent to, who installed what, recent tester feedback,
 //! and keeping a build from retention.
 
+use crate::util::ApiFailure;
+use crate::util::SqliteRowExt;
+use crate::util::{bad_request, conflict, forbidden, internal_err, not_found};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -10,11 +13,11 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use oore_contract::{
-    ApiError, ArtifactInstall, ArtifactInstallPlatform, BuildPlatform, BuildShare,
-    BuildShareRecipient, CreateLatestInstallLinkRequest, LatestInstallLink,
-    ListArtifactInstallsResponse, ListBuildSharesResponse, ListLatestInstallLinksResponse,
-    ListRecentFeedbackResponse, ListTesterGroupsResponse, RecentFeedback, SendBuildToGroupRequest,
-    TesterGroup, TesterGroupMember, TesterGroupRequest,
+    ArtifactInstall, ArtifactInstallPlatform, BuildPlatform, BuildShare, BuildShareRecipient,
+    CreateLatestInstallLinkRequest, LatestInstallLink, ListArtifactInstallsResponse,
+    ListBuildSharesResponse, ListLatestInstallLinksResponse, ListRecentFeedbackResponse,
+    ListTesterGroupsResponse, RecentFeedback, SendBuildToGroupRequest, TesterGroup,
+    TesterGroupMember, TesterGroupRequest,
 };
 use serde::Deserialize;
 use sqlx::{Row, SqlitePool};
@@ -27,10 +30,9 @@ use crate::extractors::AuthUser;
 use crate::personal::{queue_email, visible_projects};
 use crate::project_rbac::{ProjectPermission, require_pipeline_project_permission};
 use crate::token::{generate_token, hash_token};
-use crate::util::{api_err, html_escape, map_store_error, now_unix};
+use crate::util::{html_escape, map_store_error, now_unix};
 
 use crate::util::ApiResult;
-type ApiErr = (StatusCode, Json<ApiError>);
 
 const MAX_GROUP_NAME: usize = 80;
 const MAX_SHARE_MESSAGE: usize = 1000;
@@ -47,13 +49,13 @@ async fn require_build_permission(
     auth: &AuthUser,
     build_id: &str,
     permission: ProjectPermission,
-) -> Result<String, ApiErr> {
+) -> Result<String, ApiFailure> {
     let project_id: String = sqlx::query_scalar("SELECT project_id FROM builds WHERE id = ?1")
         .bind(build_id)
         .fetch_optional(&state.db)
         .await
         .map_err(store_error("Failed to load the build"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
+        .ok_or_else(|| not_found("not_found", "Build not found"))?;
     crate::project_rbac::require_project_access(&state.db, &auth.0, &project_id, permission)
         .await?;
     Ok(project_id)
@@ -115,12 +117,11 @@ pub async fn list_build_installs(
 
 // ── Latest links ────────────────────────────────────────────────
 
-fn platform_str(platform: BuildPlatform) -> Result<&'static str, ApiErr> {
+fn platform_str(platform: BuildPlatform) -> Result<&'static str, ApiFailure> {
     match platform {
         BuildPlatform::Android => Ok("android"),
         BuildPlatform::Ios => Ok("ios"),
-        BuildPlatform::Macos => Err(api_err(
-            StatusCode::BAD_REQUEST,
+        BuildPlatform::Macos => Err(bad_request(
             "invalid_input",
             "Latest links install on a phone: choose Android or iOS",
         )),
@@ -219,8 +220,7 @@ pub async fn create_latest_link(
         .as_ref()
         .is_some_and(|branch| branch.len() > MAX_BRANCH)
     {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "branch must be at most 255 characters",
         ));
@@ -274,14 +274,14 @@ pub async fn delete_latest_link(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path(link_id): Path<String>,
-) -> Result<StatusCode, ApiErr> {
+) -> Result<StatusCode, ApiFailure> {
     let pipeline_id: String =
         sqlx::query_scalar("SELECT pipeline_id FROM latest_install_links WHERE id = ?1")
             .bind(&link_id)
             .fetch_optional(&state.db)
             .await
             .map_err(store_error("Failed to load the latest link"))?
-            .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Link not found"))?;
+            .ok_or_else(|| not_found("not_found", "Link not found"))?;
     require_pipeline_project_permission(
         &state.db,
         &auth.0.user_id,
@@ -503,10 +503,9 @@ async fn load_groups(
         .collect())
 }
 
-fn require_not_tester(auth: &AuthUser) -> Result<(), ApiErr> {
+fn require_not_tester(auth: &AuthUser) -> Result<(), ApiFailure> {
     if auth.0.role == "qa_viewer" {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "insufficient_role",
             "You do not have permission to perform this action",
         ));
@@ -527,11 +526,10 @@ pub async fn list_tester_groups(
     }))
 }
 
-fn validate_group(req: &TesterGroupRequest) -> Result<String, ApiErr> {
+fn validate_group(req: &TesterGroupRequest) -> Result<String, ApiFailure> {
     let name = req.name.trim().to_string();
     if name.is_empty() || name.chars().count() > MAX_GROUP_NAME {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "name must be 1 to 80 characters",
         ));
@@ -546,7 +544,7 @@ async fn save_group(
     name: &str,
     member_user_ids: &[String],
     create: bool,
-) -> Result<(), ApiErr> {
+) -> Result<(), ApiFailure> {
     let now = now_unix();
     let mut tx = state
         .db
@@ -574,16 +572,11 @@ async fn save_group(
     };
     match saved {
         Ok(result) if result.rows_affected() == 0 => {
-            return Err(api_err(
-                StatusCode::NOT_FOUND,
-                "not_found",
-                "Tester group not found",
-            ));
+            return Err(not_found("not_found", "Tester group not found"));
         }
         Ok(_) => {}
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
-            return Err(api_err(
-                StatusCode::CONFLICT,
+            return Err(conflict(
                 "name_taken",
                 "A tester group with this name already exists",
             ));
@@ -632,7 +625,7 @@ async fn one_group(pool: &SqlitePool, group_id: &str) -> ApiResult<TesterGroup> 
         .into_iter()
         .next()
         .map(Json)
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Tester group not found"))
+        .ok_or_else(|| not_found("not_found", "Tester group not found"))
 }
 
 /// `POST /v1/tester-groups` — owners and admins.
@@ -666,7 +659,7 @@ pub async fn delete_tester_group(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path(group_id): Path<String>,
-) -> Result<StatusCode, ApiErr> {
+) -> Result<StatusCode, ApiFailure> {
     auth.require_role(&["owner", "admin"])?;
     let result = sqlx::query("DELETE FROM tester_groups WHERE id = ?1")
         .bind(&group_id)
@@ -674,11 +667,7 @@ pub async fn delete_tester_group(
         .await
         .map_err(store_error("Failed to delete the tester group"))?;
     if result.rows_affected() == 0 {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Tester group not found",
-        ));
+        return Err(not_found("not_found", "Tester group not found"));
     }
     crate::store::audit_event(
         &state.db,
@@ -734,7 +723,7 @@ async fn load_shares(pool: &SqlitePool, build_id: &str) -> Result<Vec<BuildShare
                     email: row.get("email"),
                     name: row.get("display_name"),
                     installed_at: row.get("installed_at"),
-                    no_access: row.get::<i64, _>("no_access") != 0,
+                    no_access: row.flag("no_access"),
                 })
                 .collect(),
         });
@@ -826,8 +815,7 @@ pub async fn send_build_to_group(
         .as_ref()
         .is_some_and(|message| message.chars().count() > MAX_SHARE_MESSAGE)
     {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "message must be at most 1000 characters",
         ));
@@ -842,8 +830,7 @@ pub async fn send_build_to_group(
     .await
     .map_err(store_error("Failed to load the build"))?;
     if build.get::<String, _>("status") != "succeeded" {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "build_not_succeeded",
             "Only a succeeded build can be sent to testers",
         ));
@@ -863,11 +850,7 @@ pub async fn send_build_to_group(
             .await
             .map_err(store_error("Failed to load the tester group"))?;
     if !group_exists {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Tester group not found",
-        ));
+        return Err(not_found("not_found", "Tester group not found"));
     }
 
     let build_number: i64 = build.get("build_number");
@@ -971,13 +954,7 @@ pub async fn send_build_to_group(
         .into_iter()
         .find(|share| share.id == share_id)
         .map(Json)
-        .ok_or_else(|| {
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load the share",
-            )
-        })
+        .ok_or_else(|| internal_err("store_error", "Failed to load the share"))
 }
 
 // ── Recent feedback ─────────────────────────────────────────────
@@ -1041,7 +1018,7 @@ pub async fn keep_build(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path(build_id): Path<String>,
-) -> Result<StatusCode, ApiErr> {
+) -> Result<StatusCode, ApiFailure> {
     set_kept(&state, &auth, &build_id, true).await
 }
 
@@ -1050,7 +1027,7 @@ pub async fn unkeep_build(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path(build_id): Path<String>,
-) -> Result<StatusCode, ApiErr> {
+) -> Result<StatusCode, ApiFailure> {
     set_kept(&state, &auth, &build_id, false).await
 }
 
@@ -1059,7 +1036,7 @@ async fn set_kept(
     auth: &AuthUser,
     build_id: &str,
     keep: bool,
-) -> Result<StatusCode, ApiErr> {
+) -> Result<StatusCode, ApiFailure> {
     require_build_permission(state, auth, build_id, ProjectPermission::WriteArtifacts).await?;
     let now = now_unix();
     sqlx::query(

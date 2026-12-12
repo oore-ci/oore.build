@@ -12,9 +12,8 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, AppStoreDestination, AppStorePublishConfig, AppStoreReleaseNote, IosExportMethod,
+    AppStoreDestination, AppStorePublishConfig, AppStoreReleaseNote, IosExportMethod,
     PipelineAppStorePublishResponse, Release, ReleaseState, ReleaseStore,
     RunnerAppStorePublishPlan, RunnerAppStoreUploadCredentials, RunnerPublishResult,
 };
@@ -37,9 +36,7 @@ use crate::releases::{
 };
 use crate::signing_identities::JobAppStore;
 use crate::store_readiness;
-use crate::util::{api_err, map_store_error, now_unix};
-
-use crate::util::ApiResult;
+use crate::util::{ApiFailure, ApiResult, bad_request, map_store_error, not_found, now_unix};
 
 const STORE: &str = "app_store";
 const MAX_GROUPS: usize = 20;
@@ -76,6 +73,20 @@ fn is_valid_locale(locale: &str) -> bool {
         && locale
             .split('-')
             .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+fn normalize_repo_dir(slot: &mut Option<String>, label: &str, errors: &mut Vec<String>) {
+    *slot = slot
+        .take()
+        .map(|dir| dir.trim().trim_end_matches('/').to_string())
+        .filter(|dir| !dir.is_empty());
+    if let Some(dir) = slot
+        && (dir.starts_with('/') || dir.split('/').any(|part| part == ".."))
+    {
+        errors.push(format!(
+            "The {label} directory must be a path inside the repository"
+        ));
+    }
 }
 
 /// Trims and checks a config before it is stored. Returns every problem so
@@ -142,11 +153,7 @@ pub(crate) fn normalize_config(
     }
     config.release_notes = notes;
 
-    config.earliest_release_date = config
-        .earliest_release_date
-        .take()
-        .map(|date| date.trim().to_string())
-        .filter(|date| !date.is_empty());
+    config.earliest_release_date = crate::util::trim_opt(config.earliest_release_date.take());
     match (config.release_type, &config.earliest_release_date) {
         (oore_contract::AppStoreReleaseType::Scheduled, None) => {
             errors.push("A scheduled release needs a release date and time".to_string());
@@ -162,26 +169,8 @@ pub(crate) fn normalize_config(
         (_, Some(_)) => config.earliest_release_date = None,
         _ => {}
     }
-    config.release_notes_dir = config
-        .release_notes_dir
-        .take()
-        .map(|dir| dir.trim().trim_end_matches('/').to_string())
-        .filter(|dir| !dir.is_empty());
-    if let Some(dir) = &config.release_notes_dir
-        && (dir.starts_with('/') || dir.split('/').any(|part| part == ".."))
-    {
-        errors.push("The release notes directory must be a path inside the repository".to_string());
-    }
-    config.listing_dir = config
-        .listing_dir
-        .take()
-        .map(|dir| dir.trim().trim_end_matches('/').to_string())
-        .filter(|dir| !dir.is_empty());
-    if let Some(dir) = &config.listing_dir
-        && (dir.starts_with('/') || dir.split('/').any(|part| part == ".."))
-    {
-        errors.push("The store listing directory must be a path inside the repository".to_string());
-    }
+    normalize_repo_dir(&mut config.release_notes_dir, "release notes", &mut errors);
+    normalize_repo_dir(&mut config.listing_dir, "store listing", &mut errors);
     // Only an upload carries a listing read from the repository.
     config.listing.clear();
 
@@ -341,16 +330,13 @@ async fn build_response(
     })
 }
 
-async fn ensure_pipeline_exists(
-    pool: &SqlitePool,
-    pipeline_id: &str,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+async fn ensure_pipeline_exists(pool: &SqlitePool, pipeline_id: &str) -> Result<(), ApiFailure> {
     let exists = crate::util::pipeline_exists(pool, pipeline_id)
         .await
         .map_err(map_store_error("Failed to load App Store publish settings"))?;
     exists
         .then_some(())
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Pipeline not found"))
+        .ok_or_else(|| not_found("not_found", "Pipeline not found"))
 }
 
 pub async fn get_pipeline_app_store_publish(
@@ -392,13 +378,8 @@ pub async fn update_pipeline_app_store_publish(
     .await?;
     ensure_pipeline_exists(&state.db, &pipeline_id).await?;
 
-    let config = normalize_config(request).map_err(|errors| {
-        api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_publish_config",
-            errors.join("; "),
-        )
-    })?;
+    let config = normalize_config(request)
+        .map_err(|errors| bad_request("invalid_publish_config", errors.join("; ")))?;
     if config.enabled {
         let signing = load_signing_key_row_as(
             &state.db,
@@ -418,8 +399,7 @@ pub async fn update_pipeline_app_store_publish(
                 .await
                 .map_err(map_store_error("Failed to load App Store publish settings"))?
         {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_publish_config",
                 "Sign iOS builds with App Store profiles before publishing to App Store Connect: set the pipeline's iOS export method to App Store, or add an App Store identity to the app's signing library for a workflow to use",
             ));
@@ -428,8 +408,7 @@ pub async fn update_pipeline_app_store_publish(
             .as_ref()
             .is_none_or(|row| row.api_private_key_encrypted.is_none())
         {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_publish_config",
                 "Connect App Store Connect in the app's Stores, or add an API key in iOS signing, before publishing",
             ));
@@ -1096,23 +1075,28 @@ impl Step {
             ..Self::default()
         }
     }
+
+    fn fail(mut self, reason: impl Into<String>) -> Self {
+        self.stage = Some(Stage::Done);
+        self.transition = Some((ReleaseState::Failed, None, reason.into()));
+        self
+    }
+}
+
+fn require_asc_id(id: &Option<String>, kind: &str) -> Result<String, AscError> {
+    id.clone()
+        .ok_or_else(|| AscError::new(format!("App Store {kind} ID was not recorded")))
 }
 
 /// The step that ends a release whose build App Store Connect never listed:
 /// failed, with the reason every `release_failed` message shows.
 fn gave_up_discovery(link: &LinkRow, now: i64) -> Option<Step> {
-    (now - link.created_at > BUILD_DISCOVERY_TIMEOUT_SECS).then(|| Step {
-        stage: Some(Stage::Done),
-        transition: Some((
-            ReleaseState::Failed,
-            None,
-            format!(
-                "App Store Connect did not list build {} ({}) within six hours. \
-                 Check the email Apple sent about the upload, then upload again.",
-                link.version, link.build_number
-            ),
-        )),
-        ..Step::default()
+    (now - link.created_at > BUILD_DISCOVERY_TIMEOUT_SECS).then(|| {
+        Step::default().fail(format!(
+            "App Store Connect did not list build {} ({}) within six hours. \
+             Check the email Apple sent about the upload, then upload again.",
+            link.version, link.build_number
+        ))
     })
 }
 
@@ -1128,16 +1112,10 @@ async fn advance(asc: &AppStoreConnect<'_>, link: &LinkRow) -> Result<Step, AscE
                 id
             }
             None => {
-                step.stage = Some(Stage::Done);
-                step.transition = Some((
-                    ReleaseState::Failed,
-                    None,
-                    format!(
-                        "App Store Connect has no app with bundle ID {}",
-                        link.bundle_id
-                    ),
-                ));
-                return Ok(step);
+                return Ok(step.fail(format!(
+                    "App Store Connect has no app with bundle ID {}",
+                    link.bundle_id
+                )));
             }
         },
     };
@@ -1153,16 +1131,9 @@ async fn advance(asc: &AppStoreConnect<'_>, link: &LinkRow) -> Result<Step, AscE
             step.asc_build_id = Some(build.id.clone());
             match build.processing {
                 BuildProcessing::Processing => Ok(step),
-                BuildProcessing::Failed => {
-                    step.stage = Some(Stage::Done);
-                    step.transition = Some((
-                        ReleaseState::Failed,
-                        None,
-                        "Apple could not process the build; check the email App Store Connect sent"
-                            .to_string(),
-                    ));
-                    Ok(step)
-                }
+                BuildProcessing::Failed => Ok(step.fail(
+                    "Apple could not process the build; check the email App Store Connect sent",
+                )),
                 BuildProcessing::Valid => {
                     if build.uses_non_exempt_encryption.is_none() {
                         asc.set_export_compliance(&build.id, config.uses_non_exempt_encryption)
@@ -1175,10 +1146,7 @@ async fn advance(asc: &AppStoreConnect<'_>, link: &LinkRow) -> Result<Step, AscE
             }
         }
         Stage::Distribute => {
-            let build_id = link
-                .asc_build_id
-                .clone()
-                .ok_or_else(|| AscError::new("App Store build ID was not recorded".to_string()))?;
+            let build_id = require_asc_id(&link.asc_build_id, "build")?;
             let beta = asc.beta_detail(&build_id).await?;
             match beta_readiness(&beta, now_unix() - link.created_at) {
                 BetaReadiness::Ready => {}
@@ -1188,11 +1156,7 @@ async fn advance(asc: &AppStoreConnect<'_>, link: &LinkRow) -> Result<Step, AscE
                     step.transition = Some((ReleaseState::Blocked, None, reason.to_string()));
                     return Ok(step);
                 }
-                BetaReadiness::Failed(reason) => {
-                    step.stage = Some(Stage::Done);
-                    step.transition = Some((ReleaseState::Failed, None, reason.to_string()));
-                    return Ok(step);
-                }
+                BetaReadiness::Failed(reason) => return Ok(step.fail(reason)),
             }
             match config.destination {
                 AppStoreDestination::Testflight => {
@@ -1204,10 +1168,7 @@ async fn advance(asc: &AppStoreConnect<'_>, link: &LinkRow) -> Result<Step, AscE
             }
         }
         Stage::BetaReview => {
-            let build_id = link
-                .asc_build_id
-                .clone()
-                .ok_or_else(|| AscError::new("App Store build ID was not recorded".to_string()))?;
+            let build_id = require_asc_id(&link.asc_build_id, "build")?;
             step.next_poll_in = POLL_REVIEW_SECS;
             let external = asc.beta_detail(&build_id).await?.external;
             step.store_status = external.clone();
@@ -1219,9 +1180,7 @@ async fn advance(asc: &AppStoreConnect<'_>, link: &LinkRow) -> Result<Step, AscE
             Ok(step)
         }
         Stage::Review => {
-            let version_id = link.asc_version_id.clone().ok_or_else(|| {
-                AscError::new("App Store version ID was not recorded".to_string())
-            })?;
+            let version_id = require_asc_id(&link.asc_version_id, "version")?;
             step.next_poll_in = POLL_REVIEW_SECS;
             let mut version_state = asc.version_state(&version_id).await?;
             // Oore submits the version itself: a version still waiting for a
@@ -1277,9 +1236,7 @@ async fn advance(asc: &AppStoreConnect<'_>, link: &LinkRow) -> Result<Step, AscE
             Ok(step)
         }
         Stage::Live => {
-            let version_id = link.asc_version_id.clone().ok_or_else(|| {
-                AscError::new("App Store version ID was not recorded".to_string())
-            })?;
+            let version_id = require_asc_id(&link.asc_version_id, "version")?;
             step.next_poll_in = POLL_LIVE_SECS;
             let phased = asc.phased_release(&version_id).await?;
             let (state, fraction, reason) = live_outcome(
@@ -1901,6 +1858,18 @@ impl AppStoreReleaseClient {
         }
     }
 
+    async fn credentials_for(
+        &self,
+        pipeline_id: &str,
+        subject: &str,
+    ) -> anyhow::Result<AppleApiCredentials> {
+        let row = load_signing_key_row(&self.pool, pipeline_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("{subject} has no iOS signing settings"))?;
+        decrypt_credentials(&row, &self.encryption_key)?
+            .ok_or_else(|| anyhow::anyhow!("{subject} has no App Store Connect API key"))
+    }
+
     /// Release now, resubmit, pull from review, or read Apple again. Apple's
     /// answer reaches the release through the monitor, which polls next.
     async fn act(&self, release: &Release, action: releases::StoreAction) -> anyhow::Result<()> {
@@ -1919,11 +1888,7 @@ impl AppStoreReleaseClient {
             let (Some(app_id), Some(version_id)) = (app_id, version_id) else {
                 anyhow::bail!("This release has no App Store version yet");
             };
-            let row = load_signing_key_row(&self.pool, &pipeline_id)
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("pipeline has no iOS signing settings"))?;
-            let creds = decrypt_credentials(&row, &self.encryption_key)?
-                .ok_or_else(|| anyhow::anyhow!("pipeline has no App Store Connect API key"))?;
+            let creds = self.credentials_for(&pipeline_id, "pipeline").await?;
             let asc = AppStoreConnect::new(&self.client, &creds);
             let config: AppStorePublishConfig = serde_json::from_str(&config).unwrap_or_default();
             match action {
@@ -1937,7 +1902,7 @@ impl AppStoreReleaseClient {
                 }
                 releases::StoreAction::Retry => Ok(()),
             }
-            .map_err(|error| anyhow::anyhow!(error.0))?;
+            .map_err(asc_failed)?;
         }
         // Read Apple on the next monitor pass; a resubmitted version is
         // followed through review again.
@@ -1982,17 +1947,9 @@ impl AppStoreReleaseClient {
         if !matches!(Stage::parse(&stage), Stage::Live | Stage::Done) {
             return Ok(());
         }
-        let row = load_signing_key_row(&self.pool, &pipeline_id)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("pipeline has no iOS signing settings"))?;
-        let creds = decrypt_credentials(&row, &self.encryption_key)?
-            .ok_or_else(|| anyhow::anyhow!("pipeline has no App Store Connect API key"))?;
+        let creds = self.credentials_for(&pipeline_id, "pipeline").await?;
         let asc = AppStoreConnect::new(&self.client, &creds);
-        let Some(phased) = asc
-            .phased_release(&version_id)
-            .await
-            .map_err(|e| anyhow::anyhow!(e.0))?
-        else {
+        let Some(phased) = asc.phased_release(&version_id).await.map_err(asc_failed)? else {
             if target == "COMPLETE" {
                 return Ok(());
             }
@@ -2003,13 +1960,32 @@ impl AppStoreReleaseClient {
         }
         asc.set_phased_release_state(&phased.id, target)
             .await
-            .map_err(|error| anyhow::anyhow!(error.0))?;
+            .map_err(asc_failed)?;
         sqlx::query("UPDATE app_store_release_links SET next_poll_at = ?1 WHERE release_id = ?2")
             .bind(now_unix())
             .bind(&release.id)
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// Promote with the App Store Connect key of the build's pipeline.
+    async fn promote(
+        &self,
+        source: &Release,
+        target: PromotionTarget<'_>,
+    ) -> anyhow::Result<Promoted> {
+        let pipeline_id: String =
+            sqlx::query_scalar("SELECT pipeline_id FROM builds WHERE id = ?1")
+                .bind(&source.build_id)
+                .fetch_optional(&self.pool)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("the release's build no longer exists"))?;
+        let creds = self
+            .credentials_for(&pipeline_id, "the build's pipeline")
+            .await?;
+        let asc = AppStoreConnect::new(&self.client, &creds);
+        promote_with(&self.pool, &asc, source, target).await
     }
 }
 
@@ -2221,19 +2197,19 @@ pub(crate) async fn promote_with(
     )
     .bind(&source.id)
     .fetch_optional(pool)
-    .await?;
-    let Some(link) = link else {
-        return Err(refused(
+    .await?
+    .ok_or_else(|| {
+        refused(
             "no_source_release",
             "Oore did not upload this release to App Store Connect, so it cannot find its build there",
-        ));
-    };
-    let Some(build_id) = link.asc_build_id.clone() else {
-        return Err(refused(
+        )
+    })?;
+    let build_id = link.asc_build_id.clone().ok_or_else(|| {
+        refused(
             "no_source_release",
             "App Store Connect has not listed this build yet; promote it once it is in TestFlight",
-        ));
-    };
+        )
+    })?;
     let label = format!("{} ({})", link.version, link.build_number);
     let app_id = match link.asc_app_id.clone() {
         Some(id) => id,
@@ -2273,25 +2249,13 @@ pub(crate) async fn promote_with(
         release_type: saved.release_type,
         earliest_release_date: saved.earliest_release_date,
         cancel_previous_submission: saved.cancel_previous_submission,
+        release_notes: target
+            .release_notes
+            .map(crate::version_notes::app_store_notes)
+            .unwrap_or_default(),
         ..AppStorePublishConfig::default()
     };
-    let mut new_link = LinkRow {
-        release_id: String::new(),
-        pipeline_id: link.pipeline_id.clone(),
-        bundle_id: link.bundle_id.clone(),
-        version: link.version.clone(),
-        build_number: link.build_number.clone(),
-        config: String::new(),
-        stage: Stage::Distribute.as_str().to_string(),
-        asc_app_id: Some(app_id.clone()),
-        asc_build_id: Some(build_id.clone()),
-        asc_version_id: None,
-        created_at: now_unix(),
-        release_state: ReleaseState::Processing.as_str().to_string(),
-        rollout_fraction: 0.0,
-        failing_since: None,
-        remapped_at: Some(now_unix()),
-    };
+    let mut asc_version_id = None;
     let step = if target.track == APP_STORE_TRACK {
         let version_id = promotion_version(asc, &app_id, &link.version).await?;
         ensure_version_free(
@@ -2300,23 +2264,32 @@ pub(crate) async fn promote_with(
             source.build_id.as_deref().unwrap_or_default(),
         )
         .await?;
-        new_link.asc_version_id = Some(version_id);
+        asc_version_id = Some(version_id.clone());
+        let now = now_unix();
+        let new_link = LinkRow {
+            release_id: String::new(),
+            pipeline_id: link.pipeline_id.clone(),
+            bundle_id: link.bundle_id.clone(),
+            version: link.version.clone(),
+            build_number: link.build_number.clone(),
+            config: String::new(),
+            stage: Stage::Distribute.as_str().to_string(),
+            asc_app_id: Some(app_id.clone()),
+            asc_build_id: Some(build_id.clone()),
+            asc_version_id: Some(version_id),
+            created_at: now,
+            release_state: ReleaseState::Processing.as_str().to_string(),
+            rollout_fraction: 0.0,
+            failing_since: None,
+            remapped_at: Some(now),
+        };
         config.destination = AppStoreDestination::AppStore;
-        // "What's New" is the version's release notes; without them it is
-        // left as prepared in App Store Connect.
-        if let Some(notes) = target.release_notes {
-            config.release_notes = crate::version_notes::app_store_notes(notes);
-        }
         config.submit_for_review = target.submit_for_review;
         config.phased_release = target.phased_release;
         distribute_app_store(asc, &app_id, &build_id, &new_link, &config, Step::wait(0)).await
     } else {
         config.destination = AppStoreDestination::Testflight;
         config.testflight_groups = track_groups(target.track);
-        // "What to Test" follows the version's notes as they are now.
-        if let Some(notes) = target.release_notes {
-            config.release_notes = crate::version_notes::app_store_notes(notes);
-        }
         distribute_testflight(asc, &app_id, &build_id, &beta, &config, Step::wait(0)).await
     }
     .map_err(asc_failed)?;
@@ -2343,34 +2316,10 @@ pub(crate) async fn promote_with(
             stage: step.stage.unwrap_or(Stage::Done),
             asc_app_id: app_id,
             asc_build_id: build_id,
-            asc_version_id: step.asc_version_id.or(new_link.asc_version_id),
+            asc_version_id: step.asc_version_id.or(asc_version_id),
             next_poll_in: step.next_poll_in,
         }),
     })
-}
-
-impl AppStoreReleaseClient {
-    /// Promote with the App Store Connect key of the build's pipeline.
-    async fn promote(
-        &self,
-        source: &Release,
-        target: PromotionTarget<'_>,
-    ) -> anyhow::Result<Promoted> {
-        let pipeline_id: String =
-            sqlx::query_scalar("SELECT pipeline_id FROM builds WHERE id = ?1")
-                .bind(&source.build_id)
-                .fetch_optional(&self.pool)
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("the release's build no longer exists"))?;
-        let row = load_signing_key_row(&self.pool, &pipeline_id)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("the build's pipeline has no iOS signing settings"))?;
-        let creds = decrypt_credentials(&row, &self.encryption_key)?.ok_or_else(|| {
-            anyhow::anyhow!("the build's pipeline has no App Store Connect API key")
-        })?;
-        let asc = AppStoreConnect::new(&self.client, &creds);
-        promote_with(&self.pool, &asc, source, target).await
-    }
 }
 
 /// Sends `app_store` releases to App Store Connect and every other store to
@@ -2449,8 +2398,118 @@ impl ReleaseStoreClient for StoreRouter {
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
+    use std::sync::Mutex;
+
+    use oore_contract::{
+        CreateProjectEnvironmentRequest, CreatePromotionRequest, ProjectRole, PromotionState,
+    };
 
     use super::*;
+    use crate::app_store_connect::{AscBetaGroup, AscResult, AscVersion};
+    use crate::app_store_connect_keys::tests::{insert_shared_key, insert_signing, signing_pool};
+    use crate::environments::{self, EnvironmentError};
+    use crate::project_rbac::EffectiveProjectRole;
+
+    struct MonitorCtx {
+        pool: SqlitePool,
+        scheduler: Arc<crate::scheduler::Scheduler>,
+        store: releases::tests::FakeStore,
+    }
+
+    impl MonitorCtx {
+        async fn new() -> Self {
+            Self {
+                pool: releases::tests::pool().await,
+                scheduler: crate::scheduler::Scheduler::new(16),
+                store: releases::tests::FakeStore::default(),
+            }
+        }
+
+        async fn upload() -> Self {
+            let ctx = Self::new().await;
+            sqlx::query(
+                "INSERT INTO pipeline_publish_targets (id, pipeline_id, store, enabled, config, created_at, updated_at) \
+                 VALUES ('t1', 'pl1', 'app_store', 1, ?1, 0, 0)",
+            )
+            .bind(serde_json::to_string(&testflight(&["QA"])).unwrap())
+            .execute(&ctx.pool)
+            .await
+            .unwrap();
+            let metadata = serde_json::json!({
+                "ios_app": { "bundle_identifier": "com.example.app", "version": "1.2.0", "build_number": "42" },
+                "ios_signing": { "effective_export_method": "app-store-connect" }
+            });
+            sqlx::query(
+                "INSERT INTO artifacts (id, build_id, name, artifact_type, file_path, metadata, created_at) \
+                 VALUES ('a1', 'b1', 'App.ipa', 'ipa', 'artifacts/b1/App.ipa', ?1, 0)",
+            )
+            .bind(metadata.to_string())
+            .execute(&ctx.pool)
+            .await
+            .unwrap();
+            ctx
+        }
+
+        fn deps(&self) -> ReleaseDeps<'_> {
+            ReleaseDeps {
+                pool: &self.pool,
+                scheduler: &self.scheduler,
+                store: &self.store,
+            }
+        }
+
+        async fn load(&self, id: &str) -> Release {
+            releases::load_release(&self.pool, id).await.unwrap()
+        }
+
+        async fn app_store_release(
+            &self,
+            state: ReleaseState,
+            fraction: f64,
+        ) -> (Release, LinkRow) {
+            let release = releases::create_release(
+                self.deps(),
+                NewRelease {
+                    store: ReleaseStore::AppStore,
+                    track: "app_store".into(),
+                    state,
+                    rollout_fraction: fraction,
+                    ..releases::tests::new_release("app_store", Default::default())
+                },
+                &ReleaseActor::System,
+                None,
+            )
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO app_store_release_links (release_id, pipeline_id, bundle_id, version, \
+                 build_number, config, stage, asc_version_id, next_poll_at, created_at, updated_at) \
+                 VALUES (?1, 'pl1', 'com.example.app', '1.2.0', '120', '{}', 'live', 'v1', 0, 0, 0)",
+            )
+            .bind(&release.id)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+            let link = LinkRow {
+                release_id: release.id.clone(),
+                pipeline_id: "pl1".into(),
+                bundle_id: "com.example.app".into(),
+                version: "1.2.0".into(),
+                build_number: "120".into(),
+                config: "{}".into(),
+                stage: "live".into(),
+                asc_app_id: None,
+                asc_build_id: None,
+                asc_version_id: Some("v1".into()),
+                created_at: 0,
+                release_state: state.as_str().into(),
+                rollout_fraction: fraction,
+                failing_since: None,
+                remapped_at: Some(0),
+            };
+            (release, link)
+        }
+    }
 
     fn version_notes(text: &str) -> oore_contract::VersionReleaseNotes {
         oore_contract::VersionReleaseNotes {
@@ -2478,7 +2537,7 @@ mod tests {
                 locale: "en-GB".into(),
                 whats_new: "Saved".into(),
             }],
-            ..AppStorePublishConfig::default()
+            ..Default::default()
         };
         let config = build_overrides(
             saved.clone(),
@@ -2490,18 +2549,18 @@ mod tests {
         assert_eq!(config.release_notes[0].whats_new, "Faster sync");
         assert_eq!(config.release_notes[1].whats_new, "Schneller");
         assert_eq!(config.testflight_groups, vec!["QA"]);
-
-        let untouched = build_overrides(saved.clone(), None, None);
-        assert_eq!(untouched, saved);
+        assert_eq!(build_overrides(saved.clone(), None, None), saved);
 
         let store = AppStorePublishConfig {
             destination: AppStoreDestination::AppStore,
-            ..AppStorePublishConfig::default()
+            ..Default::default()
         };
-        let config = build_overrides(store, None, Some(vec!["QA".into()]));
-        assert!(config.testflight_groups.is_empty());
+        assert!(
+            build_overrides(store, None, Some(vec!["QA".into()]))
+                .testflight_groups
+                .is_empty()
+        );
     }
-    use crate::app_store_connect_keys::tests::{insert_shared_key, insert_signing, signing_pool};
 
     #[tokio::test]
     async fn a_shared_key_replaces_the_pipeline_key() {
@@ -2511,88 +2570,45 @@ mod tests {
         insert_signing(&pool, &encryption_key, "pl1", Some("team")).await;
         insert_signing(&pool, &encryption_key, "pl2", None).await;
 
-        let shared = load_signing_key_row(&pool, "pl1").await.unwrap().unwrap();
-        let shared = decrypt_credentials(&shared, &encryption_key)
-            .unwrap()
-            .unwrap();
-        assert_eq!(shared.key_id, "SHARED1234");
-        assert_eq!(shared.issuer_id, "shared-issuer");
-        assert_eq!(shared.private_key_pem, "shared-pem");
-
-        let own = load_signing_key_row(&pool, "pl2").await.unwrap().unwrap();
-        let own = decrypt_credentials(&own, &encryption_key).unwrap().unwrap();
-        assert_eq!(own.key_id, "OWNKEY1234");
-        assert_eq!(own.private_key_pem, "own-pem");
-    }
-
-    async fn app_store_release(
-        deps: ReleaseDeps<'_>,
-        state: ReleaseState,
-        fraction: f64,
-    ) -> (Release, LinkRow) {
-        let release = releases::create_release(
-            deps,
-            NewRelease {
-                store: ReleaseStore::AppStore,
-                track: "app_store".into(),
-                state,
-                rollout_fraction: fraction,
-                ..releases::tests::new_release("app_store", Default::default())
-            },
-            &ReleaseActor::System,
-            None,
-        )
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO app_store_release_links (release_id, pipeline_id, bundle_id, version, \
-             build_number, config, stage, asc_version_id, next_poll_at, created_at, updated_at) \
-             VALUES (?1, 'pl1', 'com.example.app', '1.2.0', '120', '{}', 'live', 'v1', 0, 0, 0)",
-        )
-        .bind(&release.id)
-        .execute(deps.pool)
-        .await
-        .unwrap();
-        let link = LinkRow {
-            release_id: release.id.clone(),
-            pipeline_id: "pl1".into(),
-            bundle_id: "com.example.app".into(),
-            version: "1.2.0".into(),
-            build_number: "120".into(),
-            config: "{}".into(),
-            stage: "live".into(),
-            asc_app_id: None,
-            asc_build_id: None,
-            asc_version_id: Some("v1".into()),
-            created_at: 0,
-            release_state: state.as_str().into(),
-            rollout_fraction: fraction,
-            failing_since: None,
-            remapped_at: Some(0),
+        let load = |pipeline_id: &'static str| {
+            let pool = pool.clone();
+            let key = encryption_key.clone();
+            async move {
+                let row = load_signing_key_row(&pool, pipeline_id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                decrypt_credentials(&row, &key).unwrap().unwrap()
+            }
         };
-        (release, link)
+        let shared = load("pl1").await;
+        assert_eq!(
+            (
+                shared.key_id.as_str(),
+                shared.issuer_id.as_str(),
+                shared.private_key_pem.as_str()
+            ),
+            ("SHARED1234", "shared-issuer", "shared-pem")
+        );
+        let own = load("pl2").await;
+        assert_eq!(
+            (own.key_id.as_str(), own.private_key_pem.as_str()),
+            ("OWNKEY1234", "own-pem")
+        );
     }
 
     #[tokio::test]
     async fn giving_up_on_a_build_apple_never_listed_notifies_with_the_reason() {
-        let pool = releases::tests::pool().await;
-        let scheduler = crate::scheduler::Scheduler::new(16);
-        let store = releases::tests::FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let (release, mut link) = app_store_release(deps, ReleaseState::Processing, 0.0).await;
+        let ctx = MonitorCtx::new().await;
+        let (release, mut link) = ctx.app_store_release(ReleaseState::Processing, 0.0).await;
         link.stage = "awaiting_build".into();
         link.created_at = 1_000;
         assert!(gave_up_discovery(&link, 1_000 + BUILD_DISCOVERY_TIMEOUT_SECS).is_none());
         let step = gave_up_discovery(&link, 1_001 + BUILD_DISCOVERY_TIMEOUT_SECS).unwrap();
 
-        let mut events = scheduler.subscribe_release_events();
-        apply_step(deps, &link, step).await.unwrap();
-        let failed = releases::load_release(&pool, &release.id).await.unwrap();
-        assert_eq!(failed.state, ReleaseState::Failed);
+        let mut events = ctx.scheduler.subscribe_release_events();
+        apply_step(ctx.deps(), &link, step).await.unwrap();
+        assert_eq!(ctx.load(&release.id).await.state, ReleaseState::Failed);
         let event = events.try_recv().unwrap();
         assert_eq!(
             crate::notification_dispatch::release_event_type_name(event.kind),
@@ -2603,71 +2619,49 @@ mod tests {
 
     #[tokio::test]
     async fn release_shows_apple_status_until_apple_reports_another() {
-        let pool = releases::tests::pool().await;
-        let scheduler = crate::scheduler::Scheduler::new(16);
-        let store = releases::tests::FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let (release, link) = app_store_release(deps, ReleaseState::InReview, 0.0).await;
-        let status = |store_status: Option<&str>| Step {
+        let ctx = MonitorCtx::new().await;
+        let (release, link) = ctx.app_store_release(ReleaseState::InReview, 0.0).await;
+        let step = |store_status: Option<&str>| Step {
             transition: Some((ReleaseState::InReview, None, "In review".into())),
             next_poll_in: POLL_REVIEW_SECS,
             store_status: store_status.map(str::to_string),
-            ..Step::default()
+            ..Default::default()
         };
 
-        apply_step(deps, &link, status(Some("WAITING_FOR_REVIEW")))
-            .await
-            .unwrap();
-        let waiting = releases::load_release(&pool, &release.id).await.unwrap();
-        assert_eq!(waiting.store_status.as_deref(), Some("WAITING_FOR_REVIEW"));
-
-        // A step that read nothing new from Apple keeps the last status.
-        apply_step(deps, &link, status(None)).await.unwrap();
-        let kept = releases::load_release(&pool, &release.id).await.unwrap();
-        assert_eq!(kept.store_status.as_deref(), Some("WAITING_FOR_REVIEW"));
-
-        apply_step(deps, &link, status(Some("IN_REVIEW")))
-            .await
-            .unwrap();
-        let reviewing = releases::load_release(&pool, &release.id).await.unwrap();
-        assert_eq!(reviewing.store_status.as_deref(), Some("IN_REVIEW"));
-        assert_eq!(reviewing.state, ReleaseState::InReview);
+        for (reported_status, expected) in [
+            (Some("WAITING_FOR_REVIEW"), "WAITING_FOR_REVIEW"),
+            (None, "WAITING_FOR_REVIEW"),
+            (Some("IN_REVIEW"), "IN_REVIEW"),
+        ] {
+            apply_step(ctx.deps(), &link, step(reported_status))
+                .await
+                .unwrap();
+            let loaded = ctx.load(&release.id).await;
+            assert_eq!(loaded.store_status.as_deref(), Some(expected));
+            assert_eq!(loaded.state, ReleaseState::InReview);
+        }
     }
 
     #[tokio::test]
     async fn monitor_records_apple_state_without_calling_apple_and_skips_stale_polls() {
-        let pool = releases::tests::pool().await;
-        let scheduler = crate::scheduler::Scheduler::new(16);
-        let store = releases::tests::FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let (release, link) = app_store_release(deps, ReleaseState::Rolling, 0.02).await;
+        let ctx = MonitorCtx::new().await;
+        let (release, link) = ctx.app_store_release(ReleaseState::Rolling, 0.02).await;
 
-        // Apple moved the phased release on; the monitor only records it.
         apply_step(
-            deps,
+            ctx.deps(),
             &link,
             Step {
                 transition: Some((ReleaseState::Rolling, Some(0.05), "Phased".into())),
                 next_poll_in: POLL_LIVE_SECS,
-                ..Step::default()
+                ..Default::default()
             },
         )
         .await
         .unwrap();
-        let rolled = releases::load_release(&pool, &release.id).await.unwrap();
-        assert_eq!(rolled.rollout_fraction, 0.05);
+        assert_eq!(ctx.load(&release.id).await.rollout_fraction, 0.05);
 
-        // A user pauses while a poll that read Apple as active is in flight.
         releases::transition_release(
-            deps,
+            ctx.deps(),
             &release.id,
             ReleaseChange {
                 to_state: ReleaseState::Paused,
@@ -2687,67 +2681,55 @@ mod tests {
             ..link
         };
         apply_step(
-            deps,
+            ctx.deps(),
             &stale,
             Step {
                 stage: Some(Stage::Done),
                 transition: Some((ReleaseState::Complete, Some(1.0), "Live".into())),
                 next_poll_in: POLL_LIVE_SECS,
-                ..Step::default()
+                ..Default::default()
             },
         )
         .await
         .unwrap();
-        let paused = releases::load_release(&pool, &release.id).await.unwrap();
-        assert_eq!(paused.state, ReleaseState::Paused);
+        assert_eq!(ctx.load(&release.id).await.state, ReleaseState::Paused);
         let (stage, next_poll_at): (String, i64) = sqlx::query_as(
             "SELECT stage, next_poll_at FROM app_store_release_links WHERE release_id = ?1",
         )
         .bind(&release.id)
-        .fetch_one(&pool)
+        .fetch_one(&ctx.pool)
         .await
         .unwrap();
         assert_eq!(stage, "live");
         assert!(next_poll_at <= now_unix());
-        // Only the user's pause reached the store; the monitor never did.
-        assert_eq!(*store.changes.lock().unwrap(), vec![StoreChange::Pause]);
+        assert_eq!(*ctx.store.changes.lock().unwrap(), vec![StoreChange::Pause]);
     }
 
     #[tokio::test]
     async fn monitor_backs_off_on_errors_and_gives_up_after_a_day() {
-        let pool = releases::tests::pool().await;
-        let scheduler = crate::scheduler::Scheduler::new(16);
-        let store = releases::tests::FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let (release, _) = app_store_release(deps, ReleaseState::InReview, 0.0).await;
+        let ctx = MonitorCtx::new().await;
+        let (release, _) = ctx.app_store_release(ReleaseState::InReview, 0.0).await;
         let start = 1_000_000;
 
-        try_record_poll_error(deps, &release.id, "500 server error", false, start)
+        try_record_poll_error(ctx.deps(), &release.id, "500 server error", false, start)
             .await
             .unwrap();
         let (last_error, next_poll_at): (Option<String>, i64) = sqlx::query_as(
             "SELECT last_error, next_poll_at FROM app_store_release_links WHERE release_id = ?1",
         )
         .bind(&release.id)
-        .fetch_one(&pool)
+        .fetch_one(&ctx.pool)
         .await
         .unwrap();
         assert_eq!(last_error.as_deref(), Some("500 server error"));
         assert_eq!(next_poll_at, start + POLL_ERROR_SECS);
-        // The error reaches the release, so the UI can say why it is stuck.
-        let waiting = releases::load_release(&pool, &release.id).await.unwrap();
+        let waiting = ctx.load(&release.id).await;
         assert_eq!(waiting.state, ReleaseState::InReview);
         assert_eq!(waiting.store_error.as_deref(), Some("500 server error"));
         assert_eq!(waiting.store_error_since, Some(start));
 
-        // A transient error blocks the release after an hour, and never
-        // gives up on it.
         try_record_poll_error(
-            deps,
+            ctx.deps(),
             &release.id,
             "500 server error",
             false,
@@ -2755,26 +2737,25 @@ mod tests {
         )
         .await
         .unwrap();
-        let blocked = releases::load_release(&pool, &release.id).await.unwrap();
-        assert_eq!(blocked.state, ReleaseState::Blocked);
+        assert_eq!(ctx.load(&release.id).await.state, ReleaseState::Blocked);
         let reason: String = sqlx::query_scalar(
             "SELECT reason FROM release_history WHERE release_id = ?1 AND to_state = 'blocked'",
         )
         .bind(&release.id)
-        .fetch_one(&pool)
+        .fetch_one(&ctx.pool)
         .await
         .unwrap();
         assert!(reason.contains("500 server error"));
         let stage: String =
             sqlx::query_scalar("SELECT stage FROM app_store_release_links WHERE release_id = ?1")
                 .bind(&release.id)
-                .fetch_one(&pool)
+                .fetch_one(&ctx.pool)
                 .await
                 .unwrap();
         assert_ne!(stage, "done");
-        // The same reason again notes nothing new.
+
         try_record_poll_error(
-            deps,
+            ctx.deps(),
             &release.id,
             "500 server error",
             false,
@@ -2786,27 +2767,20 @@ mod tests {
             "SELECT COUNT(*) FROM release_history WHERE release_id = ?1 AND to_state = 'blocked'",
         )
         .bind(&release.id)
-        .fetch_one(&pool)
+        .fetch_one(&ctx.pool)
         .await
         .unwrap();
         assert_eq!(notes, 1);
-        assert!(store.changes.lock().unwrap().is_empty());
+        assert!(ctx.store.changes.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn a_refusal_blocks_at_once_and_is_remembered() {
-        let pool = releases::tests::pool().await;
-        let scheduler = crate::scheduler::Scheduler::new(16);
-        let store = releases::tests::FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let (release, _) = app_store_release(deps, ReleaseState::InReview, 0.0).await;
-        let mut events = scheduler.subscribe_release_events();
+        let ctx = MonitorCtx::new().await;
+        let (release, _) = ctx.app_store_release(ReleaseState::InReview, 0.0).await;
+        let mut events = ctx.scheduler.subscribe_release_events();
         try_record_poll_error(
-            deps,
+            ctx.deps(),
             &release.id,
             "Submitting for review failed (409): ageRatingDeclaration is missing",
             true,
@@ -2814,21 +2788,24 @@ mod tests {
         )
         .await
         .unwrap();
-        let blocked = releases::load_release(&pool, &release.id).await.unwrap();
-        assert_eq!(blocked.state, ReleaseState::Blocked);
-        let event = events.try_recv().unwrap();
-        assert_eq!(event.kind, crate::scheduler::ReleaseEventKind::Blocked);
+        assert_eq!(ctx.load(&release.id).await.state, ReleaseState::Blocked);
+        assert_eq!(
+            events.try_recv().unwrap().kind,
+            crate::scheduler::ReleaseEventKind::Blocked
+        );
         let code: String = sqlx::query_scalar("SELECT code FROM store_readiness_memory")
-            .fetch_one(&pool)
+            .fetch_one(&ctx.pool)
             .await
             .unwrap();
         assert_eq!(code, "age_rating");
-        // A different refusal while blocked notifies once more.
-        try_record_poll_error(deps, &release.id, "Something else (409)", true, 2_000)
+
+        try_record_poll_error(ctx.deps(), &release.id, "Something else (409)", true, 2_000)
             .await
             .unwrap();
-        let event = events.try_recv().unwrap();
-        assert_eq!(event.kind, crate::scheduler::ReleaseEventKind::Blocked);
+        assert_eq!(
+            events.try_recv().unwrap().kind,
+            crate::scheduler::ReleaseEventKind::Blocked
+        );
         assert!(events.try_recv().is_err());
     }
 
@@ -2836,8 +2813,8 @@ mod tests {
         AppStorePublishConfig {
             enabled: true,
             destination: AppStoreDestination::Testflight,
-            testflight_groups: groups.iter().map(|group| group.to_string()).collect(),
-            ..AppStorePublishConfig::default()
+            testflight_groups: groups.iter().map(|g| (*g).to_string()).collect(),
+            ..Default::default()
         }
     }
 
@@ -2860,33 +2837,22 @@ mod tests {
 
     #[test]
     fn release_notes_are_validated_per_locale() {
+        let note = |locale: &str, whats_new: String| AppStoreReleaseNote {
+            locale: locale.into(),
+            whats_new,
+        };
         let mut config = testflight(&["QA"]);
         config.release_notes = vec![
-            AppStoreReleaseNote {
-                locale: "en-US".to_string(),
-                whats_new: " Fixes ".to_string(),
-            },
-            AppStoreReleaseNote {
-                locale: "en-US".to_string(),
-                whats_new: "Again".to_string(),
-            },
-            AppStoreReleaseNote {
-                locale: "not a locale".to_string(),
-                whats_new: "x".to_string(),
-            },
-            AppStoreReleaseNote {
-                locale: "de-DE".to_string(),
-                whats_new: "x".repeat(MAX_WHATS_NEW_CHARS + 1),
-            },
+            note("en-US", " Fixes ".into()),
+            note("en-US", "Again".into()),
+            note("not a locale", "x".into()),
+            note("de-DE", "x".repeat(MAX_WHATS_NEW_CHARS + 1)),
         ];
         let errors = normalize_config(config).unwrap_err();
         assert_eq!(errors.len(), 3, "{errors:?}");
 
         let mut config = testflight(&["QA"]);
-        config.release_notes = vec![AppStoreReleaseNote {
-            locale: "en-US".to_string(),
-            whats_new: " Fixes ".to_string(),
-        }];
+        config.release_notes = vec![note("en-US", " Fixes ".into())];
         assert_eq!(
             normalize_config(config).unwrap().release_notes[0].whats_new,
             "Fixes"
@@ -2895,63 +2861,48 @@ mod tests {
 
     #[test]
     fn upload_identity_requires_an_app_store_export() {
-        let metadata = serde_json::json!({
-            "ios_app": { "bundle_identifier": "com.example.app", "version": "1.2.0", "build_number": "42" },
-            "ios_signing": { "effective_export_method": "app-store-connect" }
-        });
+        let meta = |method: &str| {
+            serde_json::json!({
+                "ios_app": { "bundle_identifier": "com.example.app", "version": "1.2.0", "build_number": "42" },
+                "ios_signing": { "effective_export_method": method }
+            })
+        };
         assert_eq!(
-            uploaded_ipa_from_metadata("a1".to_string(), &metadata),
+            uploaded_ipa_from_metadata("a1".into(), &meta("app-store-connect")),
             Some(UploadedIpa {
-                artifact_id: "a1".to_string(),
-                bundle_id: "com.example.app".to_string(),
-                version: "1.2.0".to_string(),
-                build_number: "42".to_string(),
+                artifact_id: "a1".into(),
+                bundle_id: "com.example.app".into(),
+                version: "1.2.0".into(),
+                build_number: "42".into(),
             })
         );
-        let ad_hoc = serde_json::json!({
-            "ios_app": { "bundle_identifier": "com.example.app", "version": "1.2.0", "build_number": "42" },
-            "ios_signing": { "effective_export_method": "release-testing" }
-        });
-        assert_eq!(uploaded_ipa_from_metadata("a1".to_string(), &ad_hoc), None);
+        assert_eq!(
+            uploaded_ipa_from_metadata("a1".into(), &meta("release-testing")),
+            None
+        );
     }
 
     #[test]
     fn review_states_map_to_release_states() {
-        assert_eq!(
-            review_outcome("WAITING_FOR_REVIEW", "1.0").map(|(state, _)| state),
-            Some(ReleaseState::InReview)
-        );
-        assert_eq!(
-            review_outcome("IN_REVIEW", "1.0").map(|(state, _)| state),
-            Some(ReleaseState::InReview)
-        );
-        assert_eq!(
-            review_outcome("PENDING_DEVELOPER_RELEASE", "1.0").map(|(state, _)| state),
-            Some(ReleaseState::Approved)
-        );
-        assert_eq!(
-            review_outcome("REJECTED", "1.0").map(|(state, _)| state),
-            Some(ReleaseState::Rejected)
-        );
-        assert_eq!(
-            review_outcome("METADATA_REJECTED", "1.0").map(|(state, _)| state),
-            Some(ReleaseState::Rejected)
-        );
-        assert_eq!(
-            review_outcome("DEVELOPER_REJECTED", "1.0").map(|(state, _)| state),
-            Some(ReleaseState::Rejected)
-        );
-        // Never submitted: not in review, so the release says so.
-        assert_eq!(
-            review_outcome("PREPARE_FOR_SUBMISSION", "1.0").map(|(state, _)| state),
-            Some(ReleaseState::Blocked)
-        );
-        assert_eq!(
-            review_outcome("REPLACED_WITH_NEW_VERSION", "1.0").map(|(state, _)| state),
-            Some(ReleaseState::Complete)
-        );
-        assert_eq!(review_outcome("READY_FOR_SALE", "1.0"), None);
-        assert_eq!(review_outcome("READY_FOR_DISTRIBUTION", "1.0"), None);
+        use ReleaseState::*;
+        for (raw, expected) in [
+            ("WAITING_FOR_REVIEW", Some(InReview)),
+            ("IN_REVIEW", Some(InReview)),
+            ("PENDING_DEVELOPER_RELEASE", Some(Approved)),
+            ("REJECTED", Some(Rejected)),
+            ("METADATA_REJECTED", Some(Rejected)),
+            ("DEVELOPER_REJECTED", Some(Rejected)),
+            ("PREPARE_FOR_SUBMISSION", Some(Blocked)),
+            ("REPLACED_WITH_NEW_VERSION", Some(Complete)),
+            ("READY_FOR_SALE", None),
+            ("READY_FOR_DISTRIBUTION", None),
+        ] {
+            assert_eq!(
+                review_outcome(raw, "1.0").map(|(s, _)| s),
+                expected,
+                "{raw}"
+            );
+        }
     }
 
     #[test]
@@ -2982,24 +2933,25 @@ mod tests {
     #[test]
     fn transitions_hop_through_rolling_when_needed() {
         use ReleaseState::*;
-        assert_eq!(transition_path(Processing, InReview), vec![InReview]);
-        assert_eq!(transition_path(Processing, Complete), vec![Complete]);
-        assert_eq!(transition_path(InReview, Complete), vec![Complete]);
-        assert_eq!(transition_path(InReview, Paused), vec![Paused]);
-        assert_eq!(
-            transition_path(Uploading, Complete),
-            vec![Rolling, Complete]
-        );
-        assert_eq!(transition_path(Blocked, InReview), vec![InReview]);
-        assert_eq!(transition_path(Rolling, Complete), vec![Complete]);
-        assert_eq!(transition_path(InReview, Halted), vec![Failed]);
-        assert_eq!(transition_path(Rolling, Halted), vec![Halted]);
+        for (from, to, expected) in [
+            (Processing, InReview, vec![InReview]),
+            (Processing, Complete, vec![Complete]),
+            (InReview, Complete, vec![Complete]),
+            (InReview, Paused, vec![Paused]),
+            (Uploading, Complete, vec![Rolling, Complete]),
+            (Blocked, InReview, vec![InReview]),
+            (Rolling, Complete, vec![Complete]),
+            (InReview, Halted, vec![Failed]),
+            (Rolling, Halted, vec![Halted]),
+        ] {
+            assert_eq!(transition_path(from, to), expected);
+        }
     }
 
     #[test]
     fn distribution_waits_for_testflight_processing_and_export_compliance() {
         let detail = |internal: &str| AscBetaDetail {
-            internal: Some(internal.to_string()),
+            internal: Some(internal.into()),
             external: None,
         };
         assert_eq!(
@@ -3030,53 +2982,26 @@ mod tests {
 
     #[test]
     fn beta_review_is_submitted_only_once() {
-        assert!(!beta_review_already_submitted(Some(
-            "READY_FOR_BETA_SUBMISSION"
-        )));
-        assert!(!beta_review_already_submitted(None));
-        assert!(beta_review_already_submitted(Some(
-            "WAITING_FOR_BETA_REVIEW"
-        )));
-        assert!(beta_review_already_submitted(Some("IN_BETA_TESTING")));
+        for (state, expected) in [
+            (Some("READY_FOR_BETA_SUBMISSION"), false),
+            (None, false),
+            (Some("WAITING_FOR_BETA_REVIEW"), true),
+            (Some("IN_BETA_TESTING"), true),
+        ] {
+            assert_eq!(beta_review_already_submitted(state), expected);
+        }
     }
 
     #[test]
     fn beta_review_waits_until_apple_decides() {
-        assert_eq!(beta_review_outcome(Some("WAITING_FOR_BETA_REVIEW")), None);
-        assert_eq!(beta_review_outcome(Some("IN_BETA_REVIEW")), None);
-        assert_eq!(
-            beta_review_outcome(Some("IN_BETA_TESTING")).map(|(state, _)| state),
-            Some(ReleaseState::Complete)
-        );
-        assert_eq!(
-            beta_review_outcome(Some("BETA_REJECTED")).map(|(state, _)| state),
-            Some(ReleaseState::Rejected)
-        );
-    }
-
-    async fn upload_pool() -> SqlitePool {
-        let pool = crate::releases::tests::pool().await;
-        sqlx::query(
-            "INSERT INTO pipeline_publish_targets (id, pipeline_id, store, enabled, config, created_at, updated_at) \
-             VALUES ('t1', 'pl1', 'app_store', 1, ?1, 0, 0)",
-        )
-        .bind(serde_json::to_string(&testflight(&["QA"])).unwrap())
-        .execute(&pool)
-        .await
-        .unwrap();
-        let metadata = serde_json::json!({
-            "ios_app": { "bundle_identifier": "com.example.app", "version": "1.2.0", "build_number": "42" },
-            "ios_signing": { "effective_export_method": "app-store-connect" }
-        });
-        sqlx::query(
-            "INSERT INTO artifacts (id, build_id, name, artifact_type, file_path, metadata, created_at) \
-             VALUES ('a1', 'b1', 'App.ipa', 'ipa', 'artifacts/b1/App.ipa', ?1, 0)",
-        )
-        .bind(metadata.to_string())
-        .execute(&pool)
-        .await
-        .unwrap();
-        pool
+        for (state, expected) in [
+            ("WAITING_FOR_BETA_REVIEW", None),
+            ("IN_BETA_REVIEW", None),
+            ("IN_BETA_TESTING", Some(ReleaseState::Complete)),
+            ("BETA_REJECTED", Some(ReleaseState::Rejected)),
+        ] {
+            assert_eq!(beta_review_outcome(Some(state)).map(|(s, _)| s), expected);
+        }
     }
 
     async fn count(pool: &SqlitePool, sql: &'static str) -> i64 {
@@ -3085,51 +3010,43 @@ mod tests {
 
     #[tokio::test]
     async fn an_upload_records_its_release_and_monitor_link_together() {
-        let pool = upload_pool().await;
-        let scheduler = crate::scheduler::Scheduler::new(16);
-        let store = crate::releases::tests::FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
+        let ctx = MonitorCtx::upload().await;
         sqlx::raw_sql(
             "CREATE TRIGGER fail_link BEFORE INSERT ON app_store_release_links \
              BEGIN SELECT RAISE(ABORT, 'link insert failed'); END",
         )
-        .execute(&pool)
+        .execute(&ctx.pool)
         .await
         .unwrap();
 
         assert!(
-            record_upload(deps, "b1", &reported("QA", None))
+            record_upload(ctx.deps(), "b1", &reported("QA", None))
                 .await
                 .is_err()
         );
-        assert_eq!(count(&pool, "SELECT COUNT(*) FROM releases").await, 0);
+        assert_eq!(count(&ctx.pool, "SELECT COUNT(*) FROM releases").await, 0);
         assert_eq!(
-            count(&pool, "SELECT COUNT(*) FROM release_history").await,
+            count(&ctx.pool, "SELECT COUNT(*) FROM release_history").await,
             0
         );
 
         sqlx::raw_sql("DROP TRIGGER fail_link")
-            .execute(&pool)
+            .execute(&ctx.pool)
             .await
             .unwrap();
-        let release_id = record_upload(deps, "b1", &reported("QA", None))
+        let release_id = record_upload(ctx.deps(), "b1", &reported("QA", None))
             .await
             .unwrap()
             .unwrap();
         assert_eq!(
-            record_upload(deps, "b1", &reported("QA", None))
+            record_upload(ctx.deps(), "b1", &reported("QA", None))
                 .await
                 .unwrap(),
             None
         );
-
-        assert_eq!(count(&pool, "SELECT COUNT(*) FROM releases").await, 1);
+        assert_eq!(count(&ctx.pool, "SELECT COUNT(*) FROM releases").await, 1);
         let linked: String = sqlx::query_scalar("SELECT release_id FROM app_store_release_links")
-            .fetch_one(&pool)
+            .fetch_one(&ctx.pool)
             .await
             .unwrap();
         assert_eq!(linked, release_id);
@@ -3138,14 +3055,13 @@ mod tests {
     fn reported(track: &str, groups: Option<&[&str]>) -> RunnerPublishResult {
         RunnerPublishResult {
             store: oore_contract::PublishStore::AppStore,
-            track: track.to_string(),
-            package_name: "com.example.app".to_string(),
+            track: track.into(),
+            package_name: "com.example.app".into(),
             version_code: 42,
-            version_name: Some("1.2.0".to_string()),
+            version_name: Some("1.2.0".into()),
             rollout_fraction: None,
-            status: "uploaded".to_string(),
-            testflight_groups: groups
-                .map(|groups| groups.iter().map(|group| group.to_string()).collect()),
+            status: "uploaded".into(),
+            testflight_groups: groups.map(|g| g.iter().map(|s| (*s).to_string()).collect()),
             held_for_review: false,
             release_notes: None,
             listing: None,
@@ -3166,22 +3082,13 @@ mod tests {
 
     #[tokio::test]
     async fn an_upload_records_the_groups_the_runner_reports() {
-        // The saved settings say QA; the runner uploaded for the file's Beta,
-        // or for groups the settings listed when the build started.
         for (track, groups) in [("Beta", Some(&["Beta"][..])), ("Beta", None)] {
-            let pool = upload_pool().await;
-            let scheduler = crate::scheduler::Scheduler::new(16);
-            let store = crate::releases::tests::FakeStore::default();
-            let deps = ReleaseDeps {
-                pool: &pool,
-                scheduler: &scheduler,
-                store: &store,
-            };
-            record_upload(deps, "b1", &reported(track, groups))
+            let ctx = MonitorCtx::upload().await;
+            record_upload(ctx.deps(), "b1", &reported(track, groups))
                 .await
                 .unwrap()
                 .unwrap();
-            let (track, config) = recorded(&pool).await;
+            let (track, config) = recorded(&ctx.pool).await;
             assert_eq!(track, "Beta");
             assert_eq!(config.destination, AppStoreDestination::Testflight);
             assert_eq!(config.testflight_groups, vec!["Beta"]);
@@ -3190,8 +3097,6 @@ mod tests {
 
     #[test]
     fn reported_groups_win_over_settings_changed_during_the_build() {
-        // Settings now say App Store review; the build uploaded for Internal
-        // and QA before the change.
         let saved = AppStorePublishConfig {
             destination: AppStoreDestination::AppStore,
             submit_for_review: true,
@@ -3204,11 +3109,10 @@ mod tests {
         assert_eq!(config.destination, AppStoreDestination::Testflight);
         assert_eq!(config.testflight_groups, vec!["Internal", "QA"]);
         assert!(!config.submit_for_review);
-        // A group name with ", " survives when the groups are reported.
-        let config = uploaded_config(saved.clone(), &reported("A, B", Some(&["A, B"])));
-        assert_eq!(config.testflight_groups, vec!["A, B"]);
-        // An App Store upload keeps the settings but goes to the App Store,
-        // though the settings name TestFlight (the file chose the store).
+        assert_eq!(
+            uploaded_config(saved.clone(), &reported("A, B", Some(&["A, B"]))).testflight_groups,
+            vec!["A, B"]
+        );
         assert_eq!(
             uploaded_config(saved.clone(), &reported("app_store", None)),
             AppStorePublishConfig {
@@ -3222,12 +3126,12 @@ mod tests {
     fn the_reported_listing_goes_with_the_version() {
         let saved = AppStorePublishConfig {
             destination: AppStoreDestination::AppStore,
-            listing_dir: Some("fastlane/metadata".to_string()),
+            listing_dir: Some("fastlane/metadata".into()),
             ..testflight(&[])
         };
         let listing = vec![oore_contract::AppStoreListing {
-            locale: "en-US".to_string(),
-            keywords: Some("shop".to_string()),
+            locale: "en-US".into(),
+            keywords: Some("shop".into()),
             ..Default::default()
         }];
         let report = RunnerPublishResult {
@@ -3257,17 +3161,6 @@ mod tests {
 
     // ── Promotion ───────────────────────────────────────────────
 
-    use std::sync::Mutex;
-
-    use oore_contract::{
-        CreateProjectEnvironmentRequest, CreatePromotionRequest, ProjectRole, PromotionState,
-    };
-
-    use crate::app_store_connect::{AscBetaGroup, AscResult, AscVersion};
-    use crate::environments::{self, EnvironmentError};
-    use crate::project_rbac::EffectiveProjectRole;
-
-    /// Stands in for App Store Connect and records every call.
     #[derive(Default)]
     struct FakeAsc {
         calls: Mutex<Vec<String>>,
@@ -3281,15 +3174,13 @@ mod tests {
         fn record(&self, call: String) {
             self.calls.lock().unwrap().push(call);
         }
-
         fn calls(&self) -> Vec<String> {
             self.calls.lock().unwrap().clone()
         }
-
         fn changes(&self) -> Vec<String> {
             self.calls()
                 .into_iter()
-                .filter(|call| !call.starts_with("get "))
+                .filter(|c| !c.starts_with("get "))
                 .collect()
         }
     }
@@ -3309,17 +3200,21 @@ mod tests {
         }
         async fn list_beta_groups(&self, app_id: &str) -> AscResult<Vec<AscBetaGroup>> {
             self.record(format!("get groups {app_id}"));
-            let group = |id: &str, name: &str, internal: bool, all: bool| AscBetaGroup {
-                id: id.into(),
-                name: name.into(),
-                is_internal: internal,
-                has_access_to_all_builds: all,
-            };
-            Ok(vec![
-                group("g-internal", "Internal", true, true),
-                group("g-qa", "QA", true, false),
-                group("g-external", "External", false, false),
-            ])
+            Ok([
+                ("g-internal", "Internal", true, true),
+                ("g-qa", "QA", true, false),
+                ("g-external", "External", false, false),
+            ]
+            .into_iter()
+            .map(
+                |(id, name, is_internal, has_access_to_all_builds)| AscBetaGroup {
+                    id: id.into(),
+                    name: name.into(),
+                    is_internal,
+                    has_access_to_all_builds,
+                },
+            )
+            .collect())
         }
         async fn add_build_to_groups(&self, build_id: &str, group_ids: &[String]) -> AscResult<()> {
             self.record(format!("add {build_id} to {}", group_ids.join(",")));
@@ -3395,8 +3290,6 @@ mod tests {
         }
     }
 
-    /// The release store the daemon routes App Store promotions to, talking
-    /// to the fake App Store Connect.
     struct AscStore {
         pool: SqlitePool,
         asc: FakeAsc,
@@ -3410,17 +3303,23 @@ mod tests {
         ) -> BoxFuture<'a, anyhow::Result<()>> {
             Box::pin(async { Ok(()) })
         }
-
         fn crash_rate<'a>(&'a self, _: &'a Release) -> BoxFuture<'a, anyhow::Result<Option<f64>>> {
             Box::pin(async { Ok(None) })
         }
-
         fn promote<'a>(
             &'a self,
             source: &'a Release,
             target: PromotionTarget<'a>,
         ) -> BoxFuture<'a, anyhow::Result<Promoted>> {
             Box::pin(promote_with(&self.pool, &self.asc, source, target))
+        }
+    }
+
+    fn asc_version(id: &str, version: &str, state: &str) -> AscVersion {
+        AscVersion {
+            id: id.into(),
+            version_string: Some(version.into()),
+            state: Some(state.into()),
         }
     }
 
@@ -3444,72 +3343,149 @@ mod tests {
         )
     }
 
-    /// A pool with build b1 handed to the Internal TestFlight group by an
-    /// Oore upload, and an App Store store backed by the fake.
-    async fn promotion_setup() -> (SqlitePool, AscStore) {
-        let pool = crate::releases::tests::pool().await;
-        sqlx::query(
-            "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
-             VALUES ('u2', 'lead@example.com', 'sub2', 'developer', 0, 0)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        let store = AscStore {
-            pool: pool.clone(),
-            asc: FakeAsc::default(),
-        };
-        *store.asc.version.lock().unwrap() = Some(AscVersion {
-            id: "v1".into(),
-            version_string: Some("1.2.0".into()),
-            state: Some("PREPARE_FOR_SUBMISSION".into()),
-        });
-        (pool, store)
+    struct PromoCtx {
+        pool: SqlitePool,
+        scheduler: Arc<crate::scheduler::Scheduler>,
+        store: AscStore,
     }
 
-    async fn testflight_upload(deps: ReleaseDeps<'_>) -> Release {
-        testflight_upload_of(deps, "b1", "build1", "120").await
-    }
+    impl PromoCtx {
+        async fn new() -> Self {
+            let pool = crate::releases::tests::pool().await;
+            sqlx::query(
+                "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
+                 VALUES ('u2', 'lead@example.com', 'sub2', 'developer', 0, 0)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let store = AscStore {
+                pool: pool.clone(),
+                asc: FakeAsc::default(),
+            };
+            *store.asc.version.lock().unwrap() =
+                Some(asc_version("v1", "1.2.0", "PREPARE_FOR_SUBMISSION"));
+            Self {
+                pool,
+                scheduler: crate::scheduler::Scheduler::new(16),
+                store,
+            }
+        }
 
-    async fn testflight_upload_of(
-        deps: ReleaseDeps<'_>,
-        build_id: &str,
-        asc_build_id: &str,
-        build_number: &str,
-    ) -> Release {
-        let release = releases::create_release(
-            deps,
-            NewRelease {
-                build_id: Some(build_id.into()),
-                version_code: build_number.parse().ok(),
-                store: ReleaseStore::AppStore,
-                state: ReleaseState::Complete,
-                rollout_fraction: 1.0,
-                ..releases::tests::new_release("Internal", oore_contract::ReleasePolicy::default())
-            },
-            &ReleaseActor::System,
-            Some("Available in TestFlight to Internal"),
-        )
-        .await
-        .unwrap();
-        let mut config = testflight(&["Internal"]);
-        config.release_notes = vec![AppStoreReleaseNote {
-            locale: "en-US".into(),
-            whats_new: "Faster sync".into(),
-        }];
-        sqlx::query(
-            "INSERT INTO app_store_release_links (release_id, pipeline_id, bundle_id, version, \
-             build_number, config, stage, asc_app_id, asc_build_id, next_poll_at, created_at, updated_at) \
-             VALUES (?1, 'pl1', 'com.example.app', '1.2.0', ?3, ?2, 'done', 'app1', ?4, 0, 0, 0)",
-        )
-        .bind(&release.id)
-        .bind(serde_json::to_string(&config).unwrap())
-        .bind(build_number)
-        .bind(asc_build_id)
-        .execute(deps.pool)
-        .await
-        .unwrap();
-        release
+        fn deps(&self) -> ReleaseDeps<'_> {
+            ReleaseDeps {
+                pool: &self.pool,
+                scheduler: &self.scheduler,
+                store: &self.store,
+            }
+        }
+
+        async fn upload(&self) -> Release {
+            self.upload_of("b1", "build1", "120").await
+        }
+
+        async fn upload_of(
+            &self,
+            build_id: &str,
+            asc_build_id: &str,
+            build_number: &str,
+        ) -> Release {
+            let release = releases::create_release(
+                self.deps(),
+                NewRelease {
+                    build_id: Some(build_id.into()),
+                    version_code: build_number.parse().ok(),
+                    store: ReleaseStore::AppStore,
+                    state: ReleaseState::Complete,
+                    rollout_fraction: 1.0,
+                    ..releases::tests::new_release("Internal", Default::default())
+                },
+                &ReleaseActor::System,
+                Some("Available in TestFlight to Internal"),
+            )
+            .await
+            .unwrap();
+            let mut config = testflight(&["Internal"]);
+            config.release_notes = vec![AppStoreReleaseNote {
+                locale: "en-US".into(),
+                whats_new: "Faster sync".into(),
+            }];
+            sqlx::query(
+                "INSERT INTO app_store_release_links (release_id, pipeline_id, bundle_id, version, \
+                 build_number, config, stage, asc_app_id, asc_build_id, next_poll_at, created_at, updated_at) \
+                 VALUES (?1, 'pl1', 'com.example.app', '1.2.0', ?3, ?2, 'done', 'app1', ?4, 0, 0, 0)",
+            )
+            .bind(&release.id)
+            .bind(serde_json::to_string(&config).unwrap())
+            .bind(build_number)
+            .bind(asc_build_id)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+            release
+        }
+
+        async fn create_env(
+            &self,
+            actor: &ReleaseActor,
+            key: &str,
+            track: &str,
+            approval_required: bool,
+            steps: Vec<f64>,
+            submit_for_review: bool,
+        ) -> oore_contract::ProjectEnvironment {
+            environments::create_environment(
+                &self.pool,
+                "p1",
+                actor,
+                app_store_environment(key, track, approval_required, steps, submit_for_review),
+            )
+            .await
+            .unwrap()
+        }
+
+        async fn promote(
+            &self,
+            role: &EffectiveProjectRole,
+            actor: &ReleaseActor,
+            build_id: &str,
+            environment_id: &str,
+        ) -> Result<oore_contract::EnvironmentPromotion, EnvironmentError> {
+            environments::request_promotion(
+                self.deps(),
+                "p1",
+                role,
+                actor,
+                CreatePromotionRequest {
+                    build_id: build_id.into(),
+                    environment_id: environment_id.into(),
+                    reason: None,
+                },
+            )
+            .await
+        }
+
+        async fn list_envs(
+            &self,
+            role: &EffectiveProjectRole,
+        ) -> oore_contract::ListProjectEnvironmentsResponse {
+            environments::list_environments(
+                &self.pool,
+                "p1",
+                environments::Viewer {
+                    role,
+                    user_id: None,
+                },
+            )
+            .await
+            .unwrap()
+        }
+
+        async fn load(&self, release_id: &str) -> Release {
+            releases::load_release(&self.pool, release_id)
+                .await
+                .unwrap()
+        }
     }
 
     fn app_store_environment(
@@ -3527,18 +3503,10 @@ mod tests {
             approval_required,
             rollout_policy: Some(oore_contract::ReleasePolicy {
                 steps,
-                ..oore_contract::ReleasePolicy::default()
+                ..Default::default()
             }),
             submit_for_review,
             approvers: None,
-        }
-    }
-
-    fn promote_b1(environment_id: &str) -> CreatePromotionRequest {
-        CreatePromotionRequest {
-            build_id: "b1".into(),
-            environment_id: environment_id.into(),
-            reason: None,
         }
     }
 
@@ -3560,46 +3528,33 @@ mod tests {
             .unwrap()
     }
 
+    fn refused_code(
+        result: Result<oore_contract::EnvironmentPromotion, EnvironmentError>,
+    ) -> &'static str {
+        match result {
+            Err(EnvironmentError::Conflict { code, .. }) => code,
+            other => panic!("expected a conflict, got {other:?}"),
+        }
+    }
+
     #[tokio::test]
     async fn promoting_between_testflight_groups_adds_the_build_without_an_upload() {
-        let (pool, store) = promotion_setup().await;
-        let scheduler = crate::scheduler::Scheduler::new(16);
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
+        let ctx = PromoCtx::new().await;
         let (role, actor) = maintainer();
-        let source = testflight_upload(deps).await;
-        let qa = environments::create_environment(
-            &pool,
-            "p1",
-            &actor,
-            app_store_environment("qa", "QA", false, vec![1.0], false),
-        )
-        .await
-        .unwrap();
-        let beta = environments::create_environment(
-            &pool,
-            "p1",
-            &actor,
-            app_store_environment("beta", "External", false, vec![1.0], false),
-        )
-        .await
-        .unwrap();
+        let source = ctx.upload().await;
+        let qa = ctx
+            .create_env(&actor, "qa", "QA", false, vec![1.0], false)
+            .await;
+        let beta = ctx
+            .create_env(&actor, "beta", "External", false, vec![1.0], false)
+            .await;
         assert!(qa.promotable && beta.promotable);
-        let builds_before = count(&pool, "SELECT COUNT(*) FROM builds").await;
+        let builds_before = count(&ctx.pool, "SELECT COUNT(*) FROM builds").await;
 
-        // An internal group: testers have it at once.
-        let promotion =
-            environments::request_promotion(deps, "p1", &role, &actor, promote_b1(&qa.id))
-                .await
-                .unwrap();
+        let promotion = ctx.promote(&role, &actor, "b1", &qa.id).await.unwrap();
         assert_eq!(promotion.state, PromotionState::Completed);
-        assert_eq!(store.asc.changes(), vec!["add build1 to g-qa"]);
-        let release = releases::load_release(&pool, promotion.release_id.as_deref().unwrap())
-            .await
-            .unwrap();
+        assert_eq!(ctx.store.asc.changes(), vec!["add build1 to g-qa"]);
+        let release = ctx.load(promotion.release_id.as_deref().unwrap()).await;
         assert_eq!(release.store, ReleaseStore::AppStore);
         assert_eq!(release.track, "QA");
         assert_eq!(
@@ -3611,76 +3566,59 @@ mod tests {
             release.promoted_from_release_id.as_deref(),
             Some(source.id.as_str())
         );
-        assert_eq!(link_of(&pool, &release.id).await.0, "done");
+        assert_eq!(link_of(&ctx.pool, &release.id).await.0, "done");
         assert!(
-            history_reason(&pool, &release.id)
+            history_reason(&ctx.pool, &release.id)
                 .await
                 .contains("without a new build. Available in TestFlight to QA")
         );
 
-        // An external group: Apple's beta review comes first, and the monitor
-        // follows it for the new release.
-        store.asc.calls.lock().unwrap().clear();
-        let promotion =
-            environments::request_promotion(deps, "p1", &role, &actor, promote_b1(&beta.id))
-                .await
-                .unwrap();
+        ctx.store.asc.calls.lock().unwrap().clear();
+        let promotion = ctx.promote(&role, &actor, "b1", &beta.id).await.unwrap();
         assert_eq!(
-            store.asc.changes(),
+            ctx.store.asc.changes(),
             vec!["add build1 to g-external", "beta review build1"]
         );
-        let release = releases::load_release(&pool, promotion.release_id.as_deref().unwrap())
-            .await
-            .unwrap();
+        let release = ctx.load(promotion.release_id.as_deref().unwrap()).await;
         assert_eq!(release.state, ReleaseState::InReview);
         assert_eq!(
-            link_of(&pool, &release.id).await,
-            ("beta_review".to_string(), "build1".to_string(), None)
+            link_of(&ctx.pool, &release.id).await,
+            ("beta_review".into(), "build1".into(), None)
         );
-        // Nothing was uploaded or rebuilt.
         assert_eq!(
-            count(&pool, "SELECT COUNT(*) FROM builds").await,
+            count(&ctx.pool, "SELECT COUNT(*) FROM builds").await,
             builds_before
         );
-        assert!(!store.asc.calls().iter().any(|call| call.contains("notes")));
+        assert!(!ctx.store.asc.calls().iter().any(|c| c.contains("notes")));
     }
 
     #[tokio::test]
     async fn an_approved_promotion_attaches_the_build_to_the_app_store_version() {
-        let (pool, store) = promotion_setup().await;
-        let scheduler = crate::scheduler::Scheduler::new(16);
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
+        let ctx = PromoCtx::new().await;
         let (lead_role, lead) = maintainer();
         let (dev_role, dev) = developer();
-        testflight_upload(deps).await;
-        let production = environments::create_environment(
-            &pool,
-            "p1",
-            &lead,
-            app_store_environment("production", "app_store", true, vec![0.1, 0.5, 1.0], true),
-        )
-        .await
-        .unwrap();
+        ctx.upload().await;
+        let production = ctx
+            .create_env(
+                &lead,
+                "production",
+                "app_store",
+                true,
+                vec![0.1, 0.5, 1.0],
+                true,
+            )
+            .await;
         assert!(production.submit_for_review);
 
-        let pending = environments::request_promotion(
-            deps,
-            "p1",
-            &dev_role,
-            &dev,
-            promote_b1(&production.id),
-        )
-        .await
-        .unwrap();
+        let pending = ctx
+            .promote(&dev_role, &dev, "b1", &production.id)
+            .await
+            .unwrap();
         assert_eq!(pending.state, PromotionState::Pending);
-        assert!(store.asc.calls().is_empty());
+        assert!(ctx.store.asc.calls().is_empty());
 
         let approved = environments::decide_promotion(
-            deps,
+            ctx.deps(),
             "p1",
             &pending.id,
             &lead_role,
@@ -3692,12 +3630,10 @@ mod tests {
         .unwrap();
         assert_eq!(approved.state, PromotionState::Completed);
         assert_eq!(
-            store.asc.changes(),
-            vec!["attach build1 to v1", "phased on v1", "review app1 v1",]
+            ctx.store.asc.changes(),
+            vec!["attach build1 to v1", "phased on v1", "review app1 v1"]
         );
-        let release = releases::load_release(&pool, approved.release_id.as_deref().unwrap())
-            .await
-            .unwrap();
+        let release = ctx.load(approved.release_id.as_deref().unwrap()).await;
         assert_eq!(release.track, "app_store");
         assert_eq!(
             (release.state, release.rollout_fraction),
@@ -3705,14 +3641,10 @@ mod tests {
         );
         assert_eq!(release.next_step_at, None);
         assert_eq!(
-            link_of(&pool, &release.id).await,
-            (
-                "review".to_string(),
-                "build1".to_string(),
-                Some("v1".to_string())
-            )
+            link_of(&ctx.pool, &release.id).await,
+            ("review".into(), "build1".into(), Some("v1".into()))
         );
-        let reason = history_reason(&pool, &release.id).await;
+        let reason = history_reason(&ctx.pool, &release.id).await;
         assert!(reason.contains("QA signed off"), "{reason}");
         assert!(
             reason.contains("Submitted version 1.2.0 for App Store review"),
@@ -3722,34 +3654,21 @@ mod tests {
 
     #[tokio::test]
     async fn without_submit_the_version_waits_and_its_notes_are_left_alone() {
-        let (pool, store) = promotion_setup().await;
-        let scheduler = crate::scheduler::Scheduler::new(16);
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
+        let ctx = PromoCtx::new().await;
         let (role, actor) = maintainer();
-        testflight_upload(deps).await;
-        let production = environments::create_environment(
-            &pool,
-            "p1",
-            &actor,
-            app_store_environment("production", "app_store", false, vec![1.0], false),
-        )
-        .await
-        .unwrap();
-        let promotion =
-            environments::request_promotion(deps, "p1", &role, &actor, promote_b1(&production.id))
-                .await
-                .unwrap();
-        // No rename, no notes, no phased release, no submission.
+        ctx.upload().await;
+        let production = ctx
+            .create_env(&actor, "production", "app_store", false, vec![1.0], false)
+            .await;
+        let promotion = ctx
+            .promote(&role, &actor, "b1", &production.id)
+            .await
+            .unwrap();
         assert_eq!(
-            store.asc.changes(),
+            ctx.store.asc.changes(),
             vec!["attach build1 to v1", "phased off v1"]
         );
-        let release_id = promotion.release_id.unwrap();
-        let reason = history_reason(&pool, &release_id).await;
+        let reason = history_reason(&ctx.pool, &promotion.release_id.unwrap()).await;
         assert!(
             reason.contains("Submit it in App Store Connect"),
             "{reason}"
@@ -3758,42 +3677,20 @@ mod tests {
 
     #[tokio::test]
     async fn an_apple_failure_mid_promotion_fails_it_and_a_retry_succeeds() {
-        let (pool, store) = promotion_setup().await;
-        let scheduler = crate::scheduler::Scheduler::new(16);
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
+        let ctx = PromoCtx::new().await;
         let (role, actor) = maintainer();
-        testflight_upload(deps).await;
-        let production = environments::create_environment(
-            &pool,
-            "p1",
-            &actor,
-            app_store_environment("production", "app_store", false, vec![1.0], true),
-        )
-        .await
-        .unwrap();
-        *store.asc.attach_fails.lock().unwrap() = true;
-        let failed =
-            environments::request_promotion(deps, "p1", &role, &actor, promote_b1(&production.id))
-                .await;
-        let Err(error) = failed else {
-            panic!("the promotion succeeded");
-        };
+        ctx.upload().await;
+        let production = ctx
+            .create_env(&actor, "production", "app_store", false, vec![1.0], true)
+            .await;
+        *ctx.store.asc.attach_fails.lock().unwrap() = true;
+        let error = ctx
+            .promote(&role, &actor, "b1", &production.id)
+            .await
+            .unwrap_err();
         assert_matches!(error, EnvironmentError::Store(_));
         assert_eq!(error.into_api().0, axum::http::StatusCode::BAD_GATEWAY);
-        let list = environments::list_environments(
-            &pool,
-            "p1",
-            environments::Viewer {
-                role: &role,
-                user_id: None,
-            },
-        )
-        .await
-        .unwrap();
+        let list = ctx.list_envs(&role).await;
         assert_eq!(list.promotions[0].state, PromotionState::Failed);
         assert!(
             list.promotions[0]
@@ -3802,233 +3699,150 @@ mod tests {
                 .unwrap()
                 .contains("Attaching build to App Store version failed")
         );
-        assert_eq!(count(&pool, "SELECT COUNT(*) FROM releases").await, 1);
+        assert_eq!(count(&ctx.pool, "SELECT COUNT(*) FROM releases").await, 1);
 
-        *store.asc.attach_fails.lock().unwrap() = false;
-        let retried =
-            environments::request_promotion(deps, "p1", &role, &actor, promote_b1(&production.id))
-                .await
-                .unwrap();
+        *ctx.store.asc.attach_fails.lock().unwrap() = false;
+        let retried = ctx
+            .promote(&role, &actor, "b1", &production.id)
+            .await
+            .unwrap();
         assert_eq!(retried.state, PromotionState::Completed);
         assert_eq!(
-            store.asc.changes(),
+            ctx.store.asc.changes(),
             vec!["attach build1 to v1", "phased off v1", "review app1 v1"]
         );
     }
 
     #[tokio::test]
     async fn a_second_build_cannot_take_a_version_another_build_holds() {
-        let (pool, store) = promotion_setup().await;
-        let scheduler = crate::scheduler::Scheduler::new(16);
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
+        let ctx = PromoCtx::new().await;
         let (role, actor) = maintainer();
         sqlx::query(
             "INSERT INTO builds (id, project_id, pipeline_id, build_number, status, trigger_type, queued_at, created_at, updated_at) \
              VALUES ('b2', 'p1', 'pl1', 8, 'succeeded', 'manual', 0, 0, 0)",
         )
-        .execute(&pool)
+        .execute(&ctx.pool)
         .await
         .unwrap();
-        testflight_upload(deps).await;
-        testflight_upload_of(deps, "b2", "build2", "121").await;
-        let production = environments::create_environment(
-            &pool,
-            "p1",
-            &actor,
-            app_store_environment("production", "app_store", false, vec![1.0], false),
-        )
-        .await
-        .unwrap();
-        let first =
-            environments::request_promotion(deps, "p1", &role, &actor, promote_b1(&production.id))
-                .await
-                .unwrap();
-
-        // Build 121 of the same version would replace build 120 on it.
-        store.asc.calls.lock().unwrap().clear();
-        let second = environments::request_promotion(
-            deps,
-            "p1",
-            &role,
-            &actor,
-            CreatePromotionRequest {
-                build_id: "b2".into(),
-                environment_id: production.id.clone(),
-                reason: None,
-            },
-        )
-        .await;
-        assert_eq!(refused_code(second), "version_held_by_other_build");
-        assert!(store.asc.changes().is_empty(), "{:?}", store.asc.changes());
-
-        // Once the first release fails (rejected in review), the version is free.
-        sqlx::query("UPDATE releases SET state = 'failed' WHERE id = ?1")
-            .bind(first.release_id.as_deref().unwrap())
-            .execute(&pool)
+        ctx.upload().await;
+        ctx.upload_of("b2", "build2", "121").await;
+        let production = ctx
+            .create_env(&actor, "production", "app_store", false, vec![1.0], false)
+            .await;
+        let first = ctx
+            .promote(&role, &actor, "b1", &production.id)
             .await
             .unwrap();
-        let retried = environments::request_promotion(
-            deps,
-            "p1",
-            &role,
-            &actor,
-            CreatePromotionRequest {
-                build_id: "b2".into(),
-                environment_id: production.id.clone(),
-                reason: None,
-            },
-        )
-        .await
-        .unwrap();
+
+        ctx.store.asc.calls.lock().unwrap().clear();
+        assert_eq!(
+            refused_code(ctx.promote(&role, &actor, "b2", &production.id).await),
+            "version_held_by_other_build"
+        );
+        assert!(
+            ctx.store.asc.changes().is_empty(),
+            "{:?}",
+            ctx.store.asc.changes()
+        );
+
+        sqlx::query("UPDATE releases SET state = 'failed' WHERE id = ?1")
+            .bind(first.release_id.as_deref().unwrap())
+            .execute(&ctx.pool)
+            .await
+            .unwrap();
+        let retried = ctx
+            .promote(&role, &actor, "b2", &production.id)
+            .await
+            .unwrap();
         assert_eq!(retried.state, PromotionState::Completed);
-        assert_eq!(store.asc.changes()[0], "attach build2 to v1");
+        assert_eq!(ctx.store.asc.changes()[0], "attach build2 to v1");
     }
 
     #[tokio::test]
     async fn only_testflight_releases_apple_listed_are_promoted() {
-        let (pool, store) = promotion_setup().await;
-        let scheduler = crate::scheduler::Scheduler::new(16);
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
+        let ctx = PromoCtx::new().await;
         let (role, actor) = maintainer();
-        let source = testflight_upload(deps).await;
-        let external = environments::create_environment(
-            &pool,
-            "p1",
-            &actor,
-            app_store_environment("beta", "External", false, vec![1.0], false),
-        )
-        .await
-        .unwrap();
+        let source = ctx.upload().await;
+        let external = ctx
+            .create_env(&actor, "beta", "External", false, vec![1.0], false)
+            .await;
 
-        // Apple has not listed the build yet.
         sqlx::query("UPDATE app_store_release_links SET asc_build_id = NULL WHERE release_id = ?1")
             .bind(&source.id)
-            .execute(&pool)
+            .execute(&ctx.pool)
             .await
             .unwrap();
-        let result =
-            environments::request_promotion(deps, "p1", &role, &actor, promote_b1(&external.id))
-                .await;
-        assert_eq!(refused_code(result), "no_source_release");
+        assert_eq!(
+            refused_code(ctx.promote(&role, &actor, "b1", &external.id).await),
+            "no_source_release"
+        );
 
-        // A release on the App Store itself is the end of the path.
         sqlx::query(
             "UPDATE app_store_release_links SET asc_build_id = 'build1' WHERE release_id = ?1",
         )
         .bind(&source.id)
-        .execute(&pool)
+        .execute(&ctx.pool)
         .await
         .unwrap();
         sqlx::query("UPDATE releases SET track = 'app_store' WHERE id = ?1")
             .bind(&source.id)
-            .execute(&pool)
+            .execute(&ctx.pool)
             .await
             .unwrap();
-        let result =
-            environments::request_promotion(deps, "p1", &role, &actor, promote_b1(&external.id))
-                .await;
-        assert_eq!(refused_code(result), "no_source_release");
-        assert!(store.asc.calls().is_empty());
-    }
-
-    fn refused_code(
-        result: Result<oore_contract::EnvironmentPromotion, EnvironmentError>,
-    ) -> &'static str {
-        match result {
-            Err(EnvironmentError::Conflict { code, .. }) => code,
-            other => panic!("expected a conflict, got {other:?}"),
-        }
+        assert_eq!(
+            refused_code(ctx.promote(&role, &actor, "b1", &external.id).await),
+            "no_source_release"
+        );
+        assert!(ctx.store.asc.calls().is_empty());
     }
 
     #[tokio::test]
     async fn builds_that_cannot_be_promoted_are_refused_with_a_reason() {
-        let (pool, store) = promotion_setup().await;
-        let scheduler = crate::scheduler::Scheduler::new(16);
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
+        let ctx = PromoCtx::new().await;
         let (role, actor) = maintainer();
-        let production = environments::create_environment(
-            &pool,
-            "p1",
-            &actor,
-            app_store_environment("production", "app_store", false, vec![1.0], true),
-        )
-        .await
-        .unwrap();
-        let missing = environments::create_environment(
-            &pool,
-            "p1",
-            &actor,
-            app_store_environment("partners", "Partners", false, vec![1.0], false),
-        )
-        .await
-        .unwrap();
+        let production = ctx
+            .create_env(&actor, "production", "app_store", false, vec![1.0], true)
+            .await;
+        let missing = ctx
+            .create_env(&actor, "partners", "Partners", false, vec![1.0], false)
+            .await;
 
-        // No TestFlight release yet.
-        let result =
-            environments::request_promotion(deps, "p1", &role, &actor, promote_b1(&production.id))
-                .await;
-        assert_eq!(refused_code(result), "no_source_release");
-        testflight_upload(deps).await;
+        assert_eq!(
+            refused_code(ctx.promote(&role, &actor, "b1", &production.id).await),
+            "no_source_release"
+        );
+        ctx.upload().await;
 
-        // A live version takes no other build.
-        *store.asc.version.lock().unwrap() = Some(AscVersion {
-            id: "v0".into(),
-            version_string: Some("1.2.0".into()),
-            state: Some("READY_FOR_SALE".into()),
-        });
-        let result =
-            environments::request_promotion(deps, "p1", &role, &actor, promote_b1(&production.id))
-                .await;
-        assert_eq!(refused_code(result), "version_not_editable");
+        *ctx.store.asc.version.lock().unwrap() = Some(asc_version("v0", "1.2.0", "READY_FOR_SALE"));
+        assert_eq!(
+            refused_code(ctx.promote(&role, &actor, "b1", &production.id).await),
+            "version_not_editable"
+        );
 
-        // No version Apple lets the developer edit.
-        *store.asc.version.lock().unwrap() = None;
-        let result =
-            environments::request_promotion(deps, "p1", &role, &actor, promote_b1(&production.id))
-                .await;
-        assert_eq!(refused_code(result), "no_editable_version");
+        *ctx.store.asc.version.lock().unwrap() = None;
+        assert_eq!(
+            refused_code(ctx.promote(&role, &actor, "b1", &production.id).await),
+            "no_editable_version"
+        );
 
-        // The editable version is for another version string: never renamed.
-        *store.asc.editable.lock().unwrap() = Some(AscVersion {
-            id: "v2".into(),
-            version_string: Some("1.3.0".into()),
-            state: Some("PREPARE_FOR_SUBMISSION".into()),
-        });
-        let result =
-            environments::request_promotion(deps, "p1", &role, &actor, promote_b1(&production.id))
-                .await;
-        assert_eq!(refused_code(result), "version_mismatch");
+        *ctx.store.asc.editable.lock().unwrap() =
+            Some(asc_version("v2", "1.3.0", "PREPARE_FOR_SUBMISSION"));
+        assert_eq!(
+            refused_code(ctx.promote(&role, &actor, "b1", &production.id).await),
+            "version_mismatch"
+        );
 
-        // A group the app does not have.
-        let result =
-            environments::request_promotion(deps, "p1", &role, &actor, promote_b1(&missing.id))
-                .await;
-        assert_eq!(refused_code(result), "testflight_group_not_found");
-        assert!(store.asc.changes().is_empty(), "{:?}", store.asc.changes());
+        assert_eq!(
+            refused_code(ctx.promote(&role, &actor, "b1", &missing.id).await),
+            "testflight_group_not_found"
+        );
+        assert!(
+            ctx.store.asc.changes().is_empty(),
+            "{:?}",
+            ctx.store.asc.changes()
+        );
 
-        // Each refusal failed its promotion, with the reason and an audit entry.
-        let list = environments::list_environments(
-            &pool,
-            "p1",
-            environments::Viewer {
-                role: &role,
-                user_id: None,
-            },
-        )
-        .await
-        .unwrap();
+        let list = ctx.list_envs(&role).await;
         assert_eq!(list.promotions.len(), 4);
         assert!(
             list.promotions
@@ -4040,17 +3854,16 @@ mod tests {
             "The editable App Store version is 1.3.0, but the build is 1.2.0",
         ] {
             assert!(
-                list.promotions.iter().any(|p| p
-                    .error
-                    .as_deref()
-                    .is_some_and(|error| error.contains(expected))),
+                list.promotions
+                    .iter()
+                    .any(|p| p.error.as_deref().is_some_and(|e| e.contains(expected))),
                 "{expected}"
             );
         }
         let codes: Vec<String> = sqlx::query_scalar(
             "SELECT json_extract(details, '$.code') FROM audit_logs WHERE action = 'promotion_failed' ORDER BY id",
         )
-        .fetch_all(&pool)
+        .fetch_all(&ctx.pool)
         .await
         .unwrap();
         assert_eq!(
@@ -4062,87 +3875,77 @@ mod tests {
                 "testflight_group_not_found"
             ]
         );
-        assert_eq!(count(&pool, "SELECT COUNT(*) FROM releases").await, 1);
+        assert_eq!(count(&ctx.pool, "SELECT COUNT(*) FROM releases").await, 1);
 
-        // Expired in TestFlight: refused before anything changes.
-        *store.asc.version.lock().unwrap() = Some(AscVersion {
-            id: "v2".into(),
-            version_string: Some("1.2.0".into()),
-            state: Some("PREPARE_FOR_SUBMISSION".into()),
-        });
-        *store.asc.beta.lock().unwrap() = AscBetaDetail {
+        *ctx.store.asc.version.lock().unwrap() =
+            Some(asc_version("v2", "1.2.0", "PREPARE_FOR_SUBMISSION"));
+        *ctx.store.asc.beta.lock().unwrap() = AscBetaDetail {
             internal: Some("EXPIRED".into()),
             external: None,
         };
-        let result =
-            environments::request_promotion(deps, "p1", &role, &actor, promote_b1(&production.id))
-                .await;
-        assert_eq!(refused_code(result), "build_expired");
-        assert!(store.asc.changes().is_empty());
+        assert_eq!(
+            refused_code(ctx.promote(&role, &actor, "b1", &production.id).await),
+            "build_expired"
+        );
+        assert!(ctx.store.asc.changes().is_empty());
 
-        // Once the cause is fixed, the promotion can run again.
-        *store.asc.beta.lock().unwrap() = AscBetaDetail::default();
-        let retried =
-            environments::request_promotion(deps, "p1", &role, &actor, promote_b1(&production.id))
-                .await
-                .unwrap();
+        *ctx.store.asc.beta.lock().unwrap() = AscBetaDetail::default();
+        let retried = ctx
+            .promote(&role, &actor, "b1", &production.id)
+            .await
+            .unwrap();
         assert_eq!(retried.state, PromotionState::Completed);
     }
 
     #[tokio::test]
     async fn submit_for_review_is_only_for_the_app_store_track() {
-        let (pool, _) = promotion_setup().await;
+        let ctx = PromoCtx::new().await;
         let (_, actor) = maintainer();
-        let result = environments::create_environment(
-            &pool,
-            "p1",
-            &actor,
-            app_store_environment("beta", "External", false, vec![1.0], true),
-        )
-        .await;
-        assert_matches!(result, Err(EnvironmentError::Invalid(_)));
+        assert_matches!(
+            environments::create_environment(
+                &ctx.pool,
+                "p1",
+                &actor,
+                app_store_environment("beta", "External", false, vec![1.0], true),
+            )
+            .await,
+            Err(EnvironmentError::Invalid(_))
+        );
 
-        let beta = environments::create_environment(
-            &pool,
-            "p1",
-            &actor,
-            app_store_environment("beta", "External", false, vec![1.0], false),
-        )
-        .await
-        .unwrap();
-        let result = environments::update_environment(
-            &pool,
-            "p1",
-            &beta.id,
-            &actor,
-            oore_contract::UpdateProjectEnvironmentRequest {
-                submit_for_review: Some(true),
-                ..Default::default()
-            },
-        )
-        .await;
-        assert_matches!(result, Err(EnvironmentError::Invalid(_)));
-        // Moving an App Store environment off the app_store track clears nothing
-        // silently: the combination is refused.
-        let production = environments::create_environment(
-            &pool,
-            "p1",
-            &actor,
-            app_store_environment("production", "app_store", false, vec![1.0], true),
-        )
-        .await
-        .unwrap();
-        let result = environments::update_environment(
-            &pool,
-            "p1",
-            &production.id,
-            &actor,
-            oore_contract::UpdateProjectEnvironmentRequest {
-                track: Some("Partners".into()),
-                ..Default::default()
-            },
-        )
-        .await;
-        assert_matches!(result, Err(EnvironmentError::Invalid(_)));
+        let beta = ctx
+            .create_env(&actor, "beta", "External", false, vec![1.0], false)
+            .await;
+        assert_matches!(
+            environments::update_environment(
+                &ctx.pool,
+                "p1",
+                &beta.id,
+                &actor,
+                oore_contract::UpdateProjectEnvironmentRequest {
+                    submit_for_review: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await,
+            Err(EnvironmentError::Invalid(_))
+        );
+
+        let production = ctx
+            .create_env(&actor, "production", "app_store", false, vec![1.0], true)
+            .await;
+        assert_matches!(
+            environments::update_environment(
+                &ctx.pool,
+                "p1",
+                &production.id,
+                &actor,
+                oore_contract::UpdateProjectEnvironmentRequest {
+                    track: Some("Partners".into()),
+                    ..Default::default()
+                },
+            )
+            .await,
+            Err(EnvironmentError::Invalid(_))
+        );
     }
 }

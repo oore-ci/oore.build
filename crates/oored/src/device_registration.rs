@@ -4,6 +4,7 @@
 //! registers it with Apple and refreshes the pipeline's profiles, so the
 //! next ad hoc build installs on it.
 
+use crate::util::{bad_request, conflict, not_found};
 use std::sync::Arc;
 
 use axum::Json;
@@ -73,15 +74,13 @@ pub async fn create_registration(
         .as_ref()
         .is_some_and(|name| name.chars().count() > MAX_DEVICE_NAME)
     {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "device_name must be at most 50 characters",
         ));
     }
     if !crate::pipeline_ios_signing::can_register_devices(&state, &pipeline_id).await {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "device_registration_unavailable",
             "This pipeline's iOS signing has no App Store Connect key, so Oore cannot register devices. Ask a maintainer to add your iPhone.",
         ));
@@ -142,13 +141,7 @@ pub async fn get_registration(
     .fetch_optional(&state.db)
     .await
     .map_err(store_error("Failed to load the device registration"))?
-    .ok_or_else(|| {
-        api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Device registration not found",
-        )
-    })?;
+    .ok_or_else(|| not_found("not_found", "Device registration not found"))?;
     let expires_at: i64 = row.get("expires_at");
     let mut registration_state = parse_state(&row.get::<String, _>("state"));
     if registration_state == DeviceRegistrationState::Pending && expires_at <= now_unix() {

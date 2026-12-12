@@ -4,6 +4,7 @@
 //! dispatches notifications to configured channels when builds reach terminal
 //! states, runners go offline, or releases and rollouts change state.
 
+use crate::util::SqliteRowExt;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -798,7 +799,7 @@ async fn build_notification(
         return Ok(None);
     };
 
-    let trigger_actor: Option<String> = build_row.try_get("trigger_actor").ok().flatten();
+    let trigger_actor: Option<String> = build_row.opt("trigger_actor");
     let trigger_type: Option<String> = build_row.try_get("trigger_type").ok();
     let (actor_email, actor_login) = build_actor(trigger_type.as_deref(), trigger_actor);
     Ok(Some(Notification {
@@ -1224,30 +1225,24 @@ fn build_notification_payload(
     row: &sqlx::sqlite::SqliteRow,
     event: &BuildStateEvent,
 ) -> serde_json::Value {
-    let project_name: Option<String> = row.try_get("project_name").ok().flatten();
+    let project_name: Option<String> = row.opt("project_name");
     let rehearsal = row
         .try_get::<String, _>("config_snapshot")
         .ok()
         .and_then(|snapshot| serde_json::from_str::<serde_json::Value>(&snapshot).ok())
         .is_some_and(|snapshot| crate::builds::snapshot_rehearsal(&snapshot));
     // Every message names the pipeline, so a rehearsal says so there.
-    let pipeline_name: Option<String> = row
-        .try_get::<Option<String>, _>("pipeline_name")
-        .ok()
-        .flatten()
-        .map(|name| {
-            if rehearsal {
-                format!("{name} (rehearsal, nothing submitted)")
-            } else {
-                name
-            }
-        });
+    let pipeline_name: Option<String> = row.opt::<String>("pipeline_name").map(|name| {
+        if rehearsal {
+            format!("{name} (rehearsal, nothing submitted)")
+        } else {
+            name
+        }
+    });
 
     // A Succeeded build the store has not taken yet says so.
     let release_outcome = row
-        .try_get::<Option<String>, _>("release_states")
-        .ok()
-        .flatten()
+        .opt::<String>("release_states")
         .and_then(|states| BuildReleaseOutcome::from_state_list(&states));
 
     serde_json::json!({
@@ -1258,12 +1253,12 @@ fn build_notification_payload(
             "pipeline_id": row.try_get::<String, _>("pipeline_id").unwrap_or_default(),
             "build_number": row.try_get::<i64, _>("build_number").unwrap_or(0),
             "status": event.to_status,
-            "branch": row.try_get::<Option<String>, _>("branch").ok().flatten(),
-            "commit_sha": row.try_get::<Option<String>, _>("commit_sha").ok().flatten(),
+            "branch": row.opt::<String>("branch"),
+            "commit_sha": row.opt::<String>("commit_sha"),
             "trigger_type": row.try_get::<String, _>("trigger_type").unwrap_or_default(),
-            "trigger_actor": row.try_get::<Option<String>, _>("trigger_actor").ok().flatten(),
-            "started_at": row.try_get::<Option<i64>, _>("started_at").ok().flatten(),
-            "finished_at": row.try_get::<Option<i64>, _>("finished_at").ok().flatten(),
+            "trigger_actor": row.opt::<String>("trigger_actor"),
+            "started_at": row.opt::<i64>("started_at"),
+            "finished_at": row.opt::<i64>("finished_at"),
             "rehearsal": rehearsal,
             "release_outcome": release_outcome,
         },
@@ -1790,13 +1785,8 @@ async fn dispatch_slack(
     let bot_token = decrypt_channel_field(channel_row, "encrypted_secret", encryption_key)
         .map_err(|e| anyhow::anyhow!("failed to decrypt channel {channel_id} bot token: {e}"))?;
 
-    let mentions = parse_slack_mentions(
-        channel_row
-            .try_get::<Option<String>, _>("slack_mentions_json")
-            .ok()
-            .flatten()
-            .as_deref(),
-    );
+    let mentions =
+        parse_slack_mentions(channel_row.opt::<String>("slack_mentions_json").as_deref());
     let mention = slack_mention(
         &mentions,
         bot_token.as_deref(),
@@ -1806,10 +1796,7 @@ async fn dispatch_slack(
     .await;
     // With a bot token and a channel ID, a release keeps one message that
     // is edited as it moves, and each change goes in its thread.
-    let slack_channel: Option<String> = channel_row
-        .try_get::<Option<String>, _>("slack_channel_id")
-        .ok()
-        .flatten();
+    let slack_channel: Option<String> = channel_row.opt::<String>("slack_channel_id");
     if notification.category == "release"
         && let (Some(release_id), Some(token), Some(slack_channel)) = (
             notification.release_id.as_deref(),

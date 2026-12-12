@@ -1,3 +1,7 @@
+use crate::util::{
+    ApiFailure, ApiResult, bad_gateway, bad_request, conflict, forbidden, internal_err,
+    log_bad_gateway, log_internal_err, unauthorized,
+};
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::net::SocketAddr;
@@ -8,9 +12,8 @@ use axum::Json;
 use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use oore_contract::{
-    ApiError, AuthenticatedUser, LocalLoginRequest, LocalLoginResponse, LogoutResponse,
-    OidcCallbackResponse, OidcStartResponse, OwnerRecord, RemoteAuthMode, RuntimeMode, SetupState,
-    SetupStateFile,
+    AuthenticatedUser, LocalLoginRequest, LocalLoginResponse, LogoutResponse, OidcCallbackResponse,
+    OidcStartResponse, OwnerRecord, RemoteAuthMode, RuntimeMode, SetupState, SetupStateFile,
 };
 use openidconnect::core::CoreProviderMetadata;
 use openidconnect::{
@@ -26,7 +29,7 @@ use crate::AppState;
 use crate::session::DEFAULT_SESSION_TTL;
 use crate::store::write_audit_log;
 use crate::util::{
-    api_err, extract_bearer, local_subject_for_email, log_api_err, map_store_error, now_unix,
+    api_err, extract_bearer, local_subject_for_email, map_store_error, now_unix,
     trusted_proxy_subject_for_email,
 };
 
@@ -38,14 +41,11 @@ const MAX_GLOBAL_OIDC_STARTS_PER_WINDOW: usize = 120;
 const MAX_SOURCE_OIDC_STARTS_PER_WINDOW: usize = 20;
 const AUTO_LOCAL_OWNER_EMAIL: &str = "owner@local";
 
-fn require_verified_invitation_email(
-    email_verified: Option<bool>,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+fn require_verified_invitation_email(email_verified: Option<bool>) -> Result<(), ApiFailure> {
     if email_verified == Some(true) {
         Ok(())
     } else {
-        Err(api_err(
-            StatusCode::FORBIDDEN,
+        Err(forbidden(
             "unverified_email",
             "Identity provider did not verify the invited email address",
         ))
@@ -293,7 +293,7 @@ pub struct OidcConfig {
     pub client_secret: Option<String>,
 }
 
-fn oidc_admission_error(error: OidcAdmissionError) -> (StatusCode, Json<ApiError>) {
+fn oidc_admission_error(error: OidcAdmissionError) -> ApiFailure {
     match error {
         OidcAdmissionError::Capacity => api_err(
             StatusCode::TOO_MANY_REQUESTS,
@@ -317,7 +317,7 @@ async fn auto_complete_local_setup_if_needed(
     store: &crate::store::SetupStore,
     pool: &sqlx::SqlitePool,
     state_file: &mut oore_contract::SetupStateFile,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+) -> Result<(), ApiFailure> {
     if state_file.setup_state == SetupState::Ready {
         return Ok(());
     }
@@ -404,13 +404,12 @@ async fn auto_complete_local_setup_if_needed(
 // ── Helpers ──────────────────────────────────────────────────────
 
 /// Build the HTTP client used for OIDC discovery and token exchange.
-pub fn build_http_client() -> Result<reqwest::Client, (StatusCode, Json<ApiError>)> {
+pub fn build_http_client() -> Result<reqwest::Client, ApiFailure> {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        .map_err(log_internal_err(
             "http_client_error",
             "Failed to create HTTP client",
         ))
@@ -421,32 +420,25 @@ pub fn build_http_client() -> Result<reqwest::Client, (StatusCode, Json<ApiError
 /// When `allow_setup` is false (default for regular auth endpoints), returns
 /// an error unless `setup_state == Ready`. When `allow_setup` is true (used
 /// by setup OIDC verification), also allows `IdpConfigured` state.
-async fn load_oidc_config(state: &AppState) -> Result<OidcConfig, (StatusCode, Json<ApiError>)> {
+async fn load_oidc_config(state: &AppState) -> Result<OidcConfig, ApiFailure> {
     load_oidc_config_inner(state, false).await
 }
 
 /// Load OIDC config, optionally allowing setup states (`IdpConfigured`).
-pub async fn load_oidc_config_for_setup(
-    state: &AppState,
-) -> Result<OidcConfig, (StatusCode, Json<ApiError>)> {
+pub async fn load_oidc_config_for_setup(state: &AppState) -> Result<OidcConfig, ApiFailure> {
     load_oidc_config_inner(state, true).await
 }
 
 async fn load_oidc_config_inner(
     state: &AppState,
     allow_setup: bool,
-) -> Result<OidcConfig, (StatusCode, Json<ApiError>)> {
+) -> Result<OidcConfig, ApiFailure> {
     let sf = {
         let store = state.store.lock().await;
-        store.load().await.map_err(|e| {
-            // M4: Log the full error server-side, return generic message to client
-            error!(error = %e, "failed to load setup state");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to load setup state",
-            )
-        })?
+        store
+            .load()
+            .await
+            .map_err(map_store_error("Failed to load setup state"))?
     };
 
     let state_ok = if allow_setup {
@@ -456,8 +448,7 @@ async fn load_oidc_config_inner(
     };
 
     if !state_ok {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "setup_incomplete",
             "Auth endpoints are only available after setup is complete",
         ));
@@ -469,15 +460,12 @@ async fn load_oidc_config_inner(
 pub(crate) fn oidc_config_from_state_file(
     state_file: &SetupStateFile,
     encryption_key: &[u8],
-) -> Result<OidcConfig, (StatusCode, Json<ApiError>)> {
-    let oidc = state_file.oidc_config.as_ref().ok_or_else(|| {
-        api_err(
-            // Missing config is a user/actionable setup issue, not a server fault.
-            StatusCode::CONFLICT,
-            "oidc_not_configured",
-            "OIDC configuration is missing",
-        )
-    })?;
+) -> Result<OidcConfig, ApiFailure> {
+    // Missing config is a user/actionable setup issue, not a server fault.
+    let oidc = state_file
+        .oidc_config
+        .as_ref()
+        .ok_or_else(|| conflict("oidc_not_configured", "OIDC configuration is missing"))?;
 
     // C2: Decrypt client secret; the decrypted value is used briefly and dropped
     let secret = if let Some(s) = state_file.oidc_secret.as_ref() {
@@ -498,6 +486,155 @@ pub(crate) fn oidc_config_from_state_file(
     })
 }
 
+async fn discover_oidc_client(
+    oidc_config: OidcConfig,
+    redirect_uri: &str,
+    redirect_err_status: StatusCode,
+) -> Result<
+    (
+        reqwest::Client,
+        openidconnect::core::CoreClient<
+            openidconnect::EndpointSet,
+            openidconnect::EndpointNotSet,
+            openidconnect::EndpointNotSet,
+            openidconnect::EndpointNotSet,
+            openidconnect::EndpointMaybeSet,
+            openidconnect::EndpointMaybeSet,
+        >,
+    ),
+    ApiFailure,
+> {
+    let issuer = IssuerUrl::new(oidc_config.issuer_url).map_err(log_internal_err(
+        "oidc_config_error",
+        "Invalid OIDC issuer URL in configuration",
+    ))?;
+    let http_client = build_http_client()?;
+    let provider_metadata = CoreProviderMetadata::discover_async(issuer, &http_client)
+        .await
+        .map_err(log_bad_gateway(
+            "oidc_discovery_error",
+            "Failed to discover OIDC provider metadata",
+        ))?;
+    let redirect = RedirectUrl::new(redirect_uri.to_string()).map_err(crate::util::log_api_err(
+        redirect_err_status,
+        if redirect_err_status == StatusCode::BAD_REQUEST {
+            "invalid_redirect_uri"
+        } else {
+            "oidc_config_error"
+        },
+        "Invalid redirect URI",
+    ))?;
+    let client = openidconnect::core::CoreClient::from_provider_metadata(
+        provider_metadata,
+        ClientId::new(oidc_config.client_id),
+        oidc_config.client_secret.map(ClientSecret::new),
+    )
+    .set_redirect_uri(redirect);
+    Ok((http_client, client))
+}
+
+pub(crate) async fn begin_oidc_authorization(
+    oidc_config: OidcConfig,
+    redirect_uri: String,
+    redirect_err_status: StatusCode,
+    setup: Option<SetupOidcAuthorization>,
+) -> Result<(String, String, PendingAuth), ApiFailure> {
+    let (_http_client, client) =
+        discover_oidc_client(oidc_config, &redirect_uri, redirect_err_status).await?;
+    let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
+    let (auth_url, csrf_state, nonce) = client
+        .authorize_url(
+            AuthenticationFlow::<openidconnect::core::CoreResponseType>::AuthorizationCode,
+            CsrfToken::new_random,
+            Nonce::new_random,
+        )
+        .add_scope(Scope::new("email".to_string()))
+        .set_pkce_challenge(pkce_challenge)
+        .url();
+    let state_value = csrf_state.secret().clone();
+    Ok((
+        auth_url.to_string(),
+        state_value,
+        PendingAuth {
+            pkce_verifier,
+            nonce,
+            redirect_uri,
+            created_at: now_unix(),
+            setup,
+        },
+    ))
+}
+
+pub(crate) async fn exchange_oidc_code(
+    oidc_config: OidcConfig,
+    redirect_uri: &str,
+    code: String,
+    pkce_verifier: PkceCodeVerifier,
+    nonce: Nonce,
+) -> Result<(String, String, Option<String>, Option<bool>), ApiFailure> {
+    let (http_client, client) =
+        discover_oidc_client(oidc_config, redirect_uri, StatusCode::INTERNAL_SERVER_ERROR).await?;
+    let code_request =
+        client
+            .exchange_code(AuthorizationCode::new(code))
+            .map_err(log_internal_err(
+                "oidc_config_error",
+                "Token endpoint not available in OIDC configuration",
+            ))?;
+    let token_response = code_request
+        .set_pkce_verifier(pkce_verifier)
+        .request_async(&http_client)
+        .await
+        .map_err(log_bad_gateway(
+            "token_exchange_error",
+            "Failed to exchange authorization code for tokens",
+        ))?;
+    let id_token = token_response.id_token().ok_or_else(|| {
+        error!("no ID token in OIDC token response");
+        bad_gateway(
+            "missing_id_token",
+            "Identity provider did not return an ID token",
+        )
+    })?;
+    let id_token_verifier = client.id_token_verifier();
+    let claims = id_token
+        .claims(&id_token_verifier, &nonce)
+        .map_err(log_bad_gateway(
+            "id_token_verification_error",
+            "Failed to verify identity provider's ID token",
+        ))?;
+    let subject = claims.subject().to_string();
+    let email_verified = claims.email_verified();
+    let email = claims
+        .email()
+        .map(|addr: &EndUserEmail| addr.to_string())
+        .ok_or_else(|| {
+            warn!(subject = %subject, "ID token missing email claim");
+            bad_gateway(
+                "missing_email",
+                "Identity provider did not include an email claim in the ID token",
+            )
+        })?;
+    // Extract a picture URL when the provider includes one. CoreIdTokenClaims
+    // uses EmptyAdditionalClaims, so read the optional claim from the raw JWT.
+    let picture_url = {
+        let token_str = id_token.to_string();
+        token_str.split('.').nth(1).and_then(|payload| {
+            use base64::Engine;
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(payload)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .and_then(|val| {
+                    val.get("picture")
+                        .and_then(|v| v.as_str())
+                        .map(String::from)
+                })
+        })
+    };
+    Ok((email, subject, picture_url, email_verified))
+}
+
 // ── Handlers ─────────────────────────────────────────────────────
 
 /// `GET /v1/auth/oidc/start`
@@ -511,7 +648,7 @@ pub async fn oidc_start(
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Query(params): Query<OidcStartParams>,
-) -> Result<Json<OidcStartResponse>, (StatusCode, Json<ApiError>)> {
+) -> ApiResult<OidcStartResponse> {
     let oidc_config = load_oidc_config(&state).await?;
 
     // Determine redirect URI
@@ -535,69 +672,24 @@ pub async fn oidc_start(
             .map_err(oidc_admission_error)?;
     }
 
-    let discovery_result: Result<_, (StatusCode, Json<ApiError>)> = async {
-        let issuer = IssuerUrl::new(oidc_config.issuer_url).map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "oidc_config_error",
-            "Invalid OIDC issuer URL in configuration",
-        ))?;
-
-        let http_client = build_http_client()?;
-        let provider_metadata = CoreProviderMetadata::discover_async(issuer, &http_client)
-            .await
-            .map_err(log_api_err(
-                StatusCode::BAD_GATEWAY,
-                "oidc_discovery_error",
-                "Failed to discover OIDC provider metadata",
-            ))?;
-
-        let client = openidconnect::core::CoreClient::from_provider_metadata(
-            provider_metadata,
-            ClientId::new(oidc_config.client_id),
-            oidc_config.client_secret.map(ClientSecret::new),
-        )
-        .set_redirect_uri(RedirectUrl::new(redirect_uri.clone()).map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "oidc_config_error",
-            "Invalid redirect URI",
-        ))?);
-
-        let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
-        let (auth_url, csrf_state, nonce) = client
-            .authorize_url(
-                AuthenticationFlow::<openidconnect::core::CoreResponseType>::AuthorizationCode,
-                CsrfToken::new_random,
-                Nonce::new_random,
-            )
-            .add_scope(Scope::new("email".to_string()))
-            .set_pkce_challenge(pkce_challenge)
-            .url();
-        let state_value = csrf_state.secret().clone();
-
-        Ok((
-            OidcStartResponse {
-                authorization_url: auth_url.to_string(),
-                state: state_value.clone(),
-            },
-            state_value,
-            PendingAuth {
-                pkce_verifier,
-                nonce,
-                redirect_uri,
-                created_at: now_unix(),
-                setup: None,
-            },
-        ))
-    }
+    let discovery_result = begin_oidc_authorization(
+        oidc_config,
+        redirect_uri,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        None,
+    )
     .await;
 
     match discovery_result {
-        Ok((response, state_value, pending_auth)) => {
+        Ok((authorization_url, state_value, pending_auth)) => {
             let mut pending = state.pending_auth.lock().await;
             pending
-                .commit_public(&reservation_id, state_value, pending_auth)
+                .commit_public(&reservation_id, state_value.clone(), pending_auth)
                 .map_err(oidc_admission_error)?;
-            Ok(Json(response))
+            Ok(Json(OidcStartResponse {
+                authorization_url,
+                state: state_value,
+            }))
         }
         Err(error) => {
             state
@@ -619,7 +711,7 @@ pub async fn oidc_start(
 pub async fn oidc_callback(
     State(state): State<Arc<AppState>>,
     Json(params): Json<OidcCallbackParams>,
-) -> Result<Json<OidcCallbackResponse>, (StatusCode, Json<ApiError>)> {
+) -> ApiResult<OidcCallbackResponse> {
     // Retrieve and remove the pending auth entry (validates CSRF state)
     let pending = {
         let mut pending_map = state.pending_auth.lock().await;
@@ -628,8 +720,7 @@ pub async fn oidc_callback(
                 state_len = params.state.len(),
                 "unknown or expired OIDC state parameter"
             );
-            api_err(
-                StatusCode::BAD_REQUEST,
+            bad_request(
                 "invalid_state",
                 "Unknown or expired OIDC state parameter (possible CSRF attempt)",
             )
@@ -638,129 +729,28 @@ pub async fn oidc_callback(
 
     // Check if the pending auth has expired
     if now_unix() - pending.created_at >= PENDING_AUTH_TTL_SECS {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "auth_expired",
             "OIDC authorization request has expired",
         ));
     }
 
     if pending.setup.is_some() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_state",
             "OIDC state belongs to a setup flow",
         ));
     }
 
-    // Load OIDC config from state file
     let oidc_config = load_oidc_config(&state).await?;
-
-    // Parse issuer URL
-    let issuer = IssuerUrl::new(oidc_config.issuer_url).map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "oidc_config_error",
-        "Invalid OIDC issuer URL in configuration",
-    ))?;
-
-    // Perform OIDC discovery and build client
-    let http_client = build_http_client()?;
-    let provider_metadata = CoreProviderMetadata::discover_async(issuer, &http_client)
-        .await
-        .map_err(log_api_err(
-            StatusCode::BAD_GATEWAY,
-            "oidc_discovery_error",
-            "Failed to discover OIDC provider metadata",
-        ))?;
-
-    let oidc_client_id = ClientId::new(oidc_config.client_id);
-    let oidc_client_secret = oidc_config.client_secret.map(ClientSecret::new);
-
-    let client = openidconnect::core::CoreClient::from_provider_metadata(
-        provider_metadata,
-        oidc_client_id,
-        oidc_client_secret,
+    let (email, subject, picture_url, email_verified) = exchange_oidc_code(
+        oidc_config,
+        &pending.redirect_uri,
+        params.code,
+        pending.pkce_verifier,
+        pending.nonce,
     )
-    .set_redirect_uri(RedirectUrl::new(pending.redirect_uri).map_err(log_api_err(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "oidc_config_error",
-        "Invalid redirect URI",
-    ))?);
-
-    // Exchange the authorization code for tokens
-    let code_request = client
-        .exchange_code(AuthorizationCode::new(params.code))
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "oidc_config_error",
-            "Token endpoint not available in OIDC configuration",
-        ))?;
-
-    let token_response = code_request
-        .set_pkce_verifier(pending.pkce_verifier)
-        .request_async(&http_client)
-        .await
-        .map_err(log_api_err(
-            StatusCode::BAD_GATEWAY,
-            "token_exchange_error",
-            "Failed to exchange authorization code for tokens",
-        ))?;
-
-    // Extract and validate the ID token
-    let id_token = token_response.id_token().ok_or_else(|| {
-        error!("no ID token in OIDC token response");
-        api_err(
-            StatusCode::BAD_GATEWAY,
-            "missing_id_token",
-            "Identity provider did not return an ID token",
-        )
-    })?;
-
-    // Verify the ID token signature and claims
-    let id_token_verifier = client.id_token_verifier();
-    let nonce = pending.nonce;
-    let claims = id_token
-        .claims(&id_token_verifier, &nonce)
-        .map_err(log_api_err(
-            StatusCode::BAD_GATEWAY,
-            "id_token_verification_error",
-            "Failed to verify identity provider's ID token",
-        ))?;
-
-    // Extract user info from claims
-    let subject = claims.subject().to_string();
-    let email = claims
-        .email()
-        .map(|addr: &EndUserEmail| addr.to_string())
-        .ok_or_else(|| {
-            warn!(subject = %subject, "ID token missing email claim");
-            api_err(
-                StatusCode::BAD_GATEWAY,
-                "missing_email",
-                "Identity provider did not include an email claim in the ID token",
-            )
-        })?;
-
-    // Extract a picture URL when the provider includes one. CoreIdTokenClaims
-    // uses EmptyAdditionalClaims, so read the optional claim from the raw JWT.
-    let picture_url = {
-        let token_str = id_token.to_string();
-        let parts: Vec<&str> = token_str.split('.').collect();
-        if parts.len() >= 2 {
-            use base64::Engine;
-            base64::engine::general_purpose::URL_SAFE_NO_PAD
-                .decode(parts[1])
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-                .and_then(|val| {
-                    val.get("picture")
-                        .and_then(|v| v.as_str())
-                        .map(String::from)
-                })
-        } else {
-            None
-        }
-    };
+    .await?;
 
     // Look up user by oidc_subject
     let pool = &state.db;
@@ -794,10 +784,10 @@ pub async fn oidc_callback(
         let final_avatar = picture_url.or(uavatar);
         (uid, uemail, urole, final_avatar)
     } else {
-        if claims.email_verified() != Some(true) {
+        if email_verified != Some(true) {
             warn!(subject = %subject, "OIDC invitation activation rejected: email is unverified");
         }
-        require_verified_invitation_email(claims.email_verified())?;
+        require_verified_invitation_email(email_verified)?;
 
         // Check for invited user by email
         let invited = sqlx::query(
@@ -832,8 +822,7 @@ pub async fn oidc_callback(
         } else {
             // No matching user — reject login
             warn!(email = %email, subject = %subject, "OIDC login rejected: no matching user");
-            return Err(api_err(
-                StatusCode::FORBIDDEN,
+            return Err(forbidden(
                 "user_not_found",
                 "No user account exists for this identity. Contact an administrator.",
             ));
@@ -861,8 +850,7 @@ async fn issue_session(
     let session_token = sessions
         .create_session(user_id, DEFAULT_SESSION_TTL)
         .await
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        .map_err(log_internal_err(
             "session_error",
             "Failed to create session",
         ))?;
@@ -870,15 +858,13 @@ async fn issue_session(
     let session_info = sessions
         .validate_session(&session_token)
         .await
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        .map_err(log_internal_err(
             "session_error",
             "Failed to validate session",
         ))?
         .ok_or_else(|| {
             error!("just-created session could not be validated — possible race condition");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
+            internal_err(
                 "session_error",
                 "Session created but could not be validated",
             )
@@ -894,29 +880,22 @@ async fn issue_session(
 pub async fn logout(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Result<Json<LogoutResponse>, (StatusCode, Json<ApiError>)> {
-    let token = extract_bearer(&headers).ok_or_else(|| {
-        api_err(
-            StatusCode::UNAUTHORIZED,
-            "missing_auth",
-            "Authorization header required",
-        )
-    })?;
+) -> ApiResult<LogoutResponse> {
+    let token = extract_bearer(&headers)
+        .ok_or_else(|| unauthorized("missing_auth", "Authorization header required"))?;
 
     // Validate the session exists before revoking
     let session = state
         .sessions
         .validate_session(token)
         .await
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        .map_err(log_internal_err(
             "session_error",
             "Session validation failed",
         ))?;
 
     if session.is_none() {
-        return Err(api_err(
-            StatusCode::UNAUTHORIZED,
+        return Err(unauthorized(
             "invalid_session",
             "Invalid or expired session token",
         ));
@@ -926,8 +905,7 @@ pub async fn logout(
         .sessions
         .revoke_session(token)
         .await
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        .map_err(log_internal_err(
             "session_error",
             "Session revocation failed",
         ))?;
@@ -945,7 +923,7 @@ pub async fn local_login(
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(req): Json<LocalLoginRequest>,
-) -> Result<Json<LocalLoginResponse>, (StatusCode, Json<ApiError>)> {
+) -> ApiResult<LocalLoginResponse> {
     let effective_ip = crate::effective_client_ip(peer_addr, &headers);
     let requested_email = req
         .email
@@ -970,16 +948,14 @@ pub async fn local_login(
             source_ip = %effective_ip,
             "blocked local login attempt from non-loopback client"
         );
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "local_login_loopback_required",
             "Local login is only available from loopback clients",
         ));
     }
     if sf.setup_state != SetupState::Ready {
         if mode != RuntimeMode::Local {
-            return Err(api_err(
-                StatusCode::FORBIDDEN,
+            return Err(forbidden(
                 "mode_restricted",
                 "Local login during setup is only available in Local Only mode",
             ));
@@ -1002,8 +978,7 @@ pub async fn local_login(
                     has_forwarding_metadata(&headers),
                 )
                 .await;
-                return Err(api_err(
-                    StatusCode::FORBIDDEN,
+                return Err(forbidden(
                     "local_recovery_capability_required",
                     "External Access local recovery requires a capability minted by oore recovery",
                 ));
@@ -1034,7 +1009,7 @@ pub async fn local_login(
                         "Recovery capability is invalid, expired, or already used",
                     ),
                 };
-                return Err(api_err(StatusCode::FORBIDDEN, code, message));
+                return Err(forbidden(code, message));
             }
         };
         recovery_id = Some(consumed.id);
@@ -1070,8 +1045,7 @@ pub async fn local_login(
         .map_err(map_store_error("Failed to look up users"))?;
 
         if active_count != 1 {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "email_required",
                 "Specify email when multiple active users exist",
             ));
@@ -1085,13 +1059,8 @@ pub async fn local_login(
         .await
         .map_err(map_store_error("Failed to look up user"))?
     };
-    let row = row.ok_or_else(|| {
-        api_err(
-            StatusCode::FORBIDDEN,
-            "user_not_found",
-            "No active local user found for login",
-        )
-    })?;
+    let row =
+        row.ok_or_else(|| forbidden("user_not_found", "No active local user found for login"))?;
 
     let user_id: String = row.get("id");
     let user_email: String = row.get("email");
@@ -1120,8 +1089,7 @@ pub async fn local_login(
         {
             error!(error = %audit_error, "failed to audit local recovery login");
             let _ = state.sessions.revoke_session(&session_token).await;
-            return Err(api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
+            return Err(internal_err(
                 "audit_error",
                 "Failed to complete audited local recovery",
             ));
@@ -1164,7 +1132,7 @@ async fn audit_recovery_failure(
         "forwarding_metadata_present": forwarding_metadata_present,
     })
     .to_string();
-    if let Err(error) = write_audit_log(
+    crate::store::audit_event(
         pool,
         None,
         "local_recovery_login_failed",
@@ -1172,10 +1140,7 @@ async fn audit_recovery_failure(
         None,
         Some(&details),
     )
-    .await
-    {
-        error!(%error, "failed to audit rejected local recovery login");
-    }
+    .await;
 }
 
 /// `POST /v1/auth/trusted-proxy/login`
@@ -1187,7 +1152,7 @@ pub async fn trusted_proxy_login(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-) -> Result<Json<LocalLoginResponse>, (StatusCode, Json<ApiError>)> {
+) -> ApiResult<LocalLoginResponse> {
     let setup_state = {
         let store = state.store.lock().await;
         let sf = store
@@ -1198,8 +1163,7 @@ pub async fn trusted_proxy_login(
     };
 
     if setup_state != SetupState::Ready {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "setup_incomplete",
             "Auth endpoints are only available after setup is complete",
         ));
@@ -1209,8 +1173,7 @@ pub async fn trusted_proxy_login(
         .await
         .map_err(map_store_error("Failed to determine runtime mode"))?;
     if runtime_mode != RuntimeMode::Remote {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "mode_restricted",
             "Trusted proxy login is only available in External Access mode",
         ));
@@ -1220,8 +1183,7 @@ pub async fn trusted_proxy_login(
         .await
         .map_err(map_store_error("Failed to determine remote auth mode"))?;
     if remote_auth_mode != RemoteAuthMode::TrustedProxy {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "mode_restricted",
             "Trusted proxy login is not enabled for this instance",
         ));
@@ -1248,8 +1210,7 @@ pub async fn trusted_proxy_login(
         )
         .await;
 
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "trusted_proxy_peer_not_allowed",
             "Trusted proxy login requests must come from an allowlisted proxy peer",
         ));
@@ -1273,8 +1234,7 @@ pub async fn trusted_proxy_login(
     .await
     .map_err(map_store_error("Failed to look up user"))?
     .ok_or_else(|| {
-        api_err(
-            StatusCode::FORBIDDEN,
+        forbidden(
             "user_not_found",
             "No user account exists for this identity. Contact an administrator.",
         )
@@ -1288,11 +1248,7 @@ pub async fn trusted_proxy_login(
     let avatar_url: Option<String> = row.get("avatar_url");
 
     if user_status == "disabled" {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
-            "user_disabled",
-            "This user account is disabled",
-        ));
+        return Err(forbidden("user_disabled", "This user account is disabled"));
     }
 
     let oidc_subject = if user_status == "invited" {

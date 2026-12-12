@@ -1,10 +1,13 @@
+use crate::util::ApiFailure;
+use crate::util::SqliteRowExt;
+use crate::util::log_internal_err;
+use crate::util::{bad_request, not_found};
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, CreateNotificationChannelRequest, DeleteNotificationChannelResponse,
+    CreateNotificationChannelRequest, DeleteNotificationChannelResponse,
     ListNotificationChannelsResponse, ListNotificationDeliveriesResponse, NotificationChannel,
     NotificationChannelResponse, NotificationChannelType, NotificationDelivery,
     NotificationDeliveryStatus, SlackMention, SmtpConfig, SmtpConfigSummary,
@@ -20,7 +23,7 @@ use crate::crypto;
 use crate::extractors::AuthUser;
 use crate::notification_dispatch::{normalize_slack_identity, parse_slack_mentions};
 use crate::rbac::check_permission;
-use crate::util::{api_err, log_api_err, map_store_error, now_unix};
+use crate::util::{map_store_error, now_unix};
 
 use crate::util::ApiResult;
 
@@ -48,19 +51,14 @@ fn row_to_channel(row: &sqlx::sqlite::SqliteRow) -> NotificationChannel {
         channel_type,
         enabled: enabled_int != 0,
         events,
-        project_id: row.try_get("project_id").ok().flatten(),
+        project_id: row.opt("project_id"),
         has_url: encrypted_url.is_some(),
         has_secret: encrypted_secret.is_some(),
         has_smtp_config: encrypted_config.is_some(),
         url_host: None,
         smtp_summary: None,
-        slack_mentions: parse_slack_mentions(
-            row.try_get::<Option<String>, _>("slack_mentions_json")
-                .ok()
-                .flatten()
-                .as_deref(),
-        ),
-        slack_channel_id: row.try_get("slack_channel_id").ok().flatten(),
+        slack_mentions: parse_slack_mentions(row.opt::<String>("slack_mentions_json").as_deref()),
+        slack_channel_id: row.opt("slack_channel_id"),
         created_by: row.get("created_by"),
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
@@ -104,8 +102,8 @@ fn row_to_delivery(row: &sqlx::sqlite::SqliteRow) -> NotificationDelivery {
     NotificationDelivery {
         id: row.get("id"),
         channel_id: row.get("channel_id"),
-        build_id: row.try_get("build_id").ok().flatten(),
-        release_id: row.try_get("release_id").ok().flatten(),
+        build_id: row.opt("build_id"),
+        release_id: row.opt("release_id"),
         event_type: row.get("event_type"),
         status,
         attempt_count: row.get("attempt_count"),
@@ -141,11 +139,10 @@ const VALID_EVENTS: &[&str] = &[
     "approval_requested",
 ];
 
-fn validate_events(events: &[String]) -> Result<(), (StatusCode, Json<ApiError>)> {
+fn validate_events(events: &[String]) -> Result<(), ApiFailure> {
     for event in events {
         if !VALID_EVENTS.contains(&event.as_str()) {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_input",
                 format!(
                     "invalid event filter '{}'; valid values: {}",
@@ -158,18 +155,12 @@ fn validate_events(events: &[String]) -> Result<(), (StatusCode, Json<ApiError>)
     Ok(())
 }
 
-fn validate_url(url: &str) -> Result<(), (StatusCode, Json<ApiError>)> {
-    let parsed = url::Url::parse(url).map_err(|_| {
-        api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "invalid URL format",
-        )
-    })?;
+fn validate_url(url: &str) -> Result<(), ApiFailure> {
+    let parsed =
+        url::Url::parse(url).map_err(|_| bad_request("invalid_input", "invalid URL format"))?;
     let scheme = parsed.scheme();
     if scheme != "http" && scheme != "https" {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "URL must use http or https scheme",
         ));
@@ -182,7 +173,7 @@ fn validate_url(url: &str) -> Result<(), (StatusCode, Json<ApiError>)> {
 async fn validate_project_scope(
     pool: &sqlx::SqlitePool,
     project_id: Option<&str>,
-) -> Result<Option<String>, (StatusCode, Json<ApiError>)> {
+) -> Result<Option<String>, ApiFailure> {
     let Some(project_id) = project_id.map(str::trim).filter(|id| !id.is_empty()) else {
         return Ok(None);
     };
@@ -192,8 +183,7 @@ async fn validate_project_scope(
         .await
         .map_err(map_store_error("Failed to check project"))?;
     if exists == 0 {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "project_id does not match a project",
         ));
@@ -204,14 +194,13 @@ async fn validate_project_scope(
 fn validate_slack_bot_token(
     channel_type: NotificationChannelType,
     secret: Option<&str>,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+) -> Result<(), ApiFailure> {
     let token = secret.unwrap_or_default();
     if channel_type == NotificationChannelType::Slack
         && !token.is_empty()
         && !token.starts_with("xoxb-")
     {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "Slack bot token must start with xoxb-",
         ));
@@ -227,11 +216,11 @@ const MAX_SLACK_IDENTITY_LEN: usize = 320;
 fn validate_slack_mentions(
     channel_type: NotificationChannelType,
     mentions: &[SlackMention],
-) -> Result<Option<String>, (StatusCode, Json<ApiError>)> {
+) -> Result<Option<String>, ApiFailure> {
     if mentions.is_empty() {
         return Ok(None);
     }
-    let invalid = |message: String| api_err(StatusCode::BAD_REQUEST, "invalid_input", message);
+    let invalid = |message: String| bad_request("invalid_input", message);
     if channel_type != NotificationChannelType::Slack {
         return Err(invalid(
             "slack_mentions is only allowed for slack channels".to_string(),
@@ -273,8 +262,7 @@ fn validate_slack_mentions(
     }
     serde_json::to_string(&cleaned)
         .map(Some)
-        .map_err(log_api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        .map_err(log_internal_err(
             "serialization_error",
             "Failed to save Slack mentions",
         ))
@@ -285,13 +273,12 @@ fn validate_slack_mentions(
 fn validate_slack_channel_id(
     channel_type: NotificationChannelType,
     value: Option<&str>,
-) -> Result<Option<String>, (StatusCode, Json<ApiError>)> {
+) -> Result<Option<String>, ApiFailure> {
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
     if channel_type != NotificationChannelType::Slack {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "slack_channel_id is only allowed for slack channels",
         ));
@@ -303,8 +290,7 @@ fn validate_slack_channel_id(
             .bytes()
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit());
     if !valid {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             format!("'{value}' is not a Slack channel ID (for example C0123ABCD)"),
         ));
@@ -321,39 +307,31 @@ fn is_slack_member_id(value: &str) -> bool {
         && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
 
-fn validate_smtp_config(config: &SmtpConfig) -> Result<(), (StatusCode, Json<ApiError>)> {
+fn validate_smtp_config(config: &SmtpConfig) -> Result<(), ApiFailure> {
     if config.host.trim().is_empty() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "SMTP host must not be empty",
-        ));
+        return Err(bad_request("invalid_input", "SMTP host must not be empty"));
     }
     if config.port == 0 {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "SMTP port must be between 1 and 65535",
         ));
     }
     if !config.from_address.contains('@') {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "from_address must be a valid email address",
         ));
     }
     if config.recipients.is_empty() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "at least one recipient is required",
         ));
     }
     for r in &config.recipients {
         if !r.contains('@') {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_input",
                 format!("invalid recipient email address: {r}"),
             ));
@@ -374,8 +352,7 @@ pub async fn create_notification_channel(
 
     let name = req.name.trim();
     if name.is_empty() || name.len() > 200 {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "name must be 1-200 characters",
         ));
@@ -399,15 +376,13 @@ pub async fn create_notification_channel(
         | NotificationChannelType::Mattermost
         | NotificationChannelType::Slack => {
             let url = req.url.as_deref().ok_or_else(|| {
-                api_err(
-                    StatusCode::BAD_REQUEST,
+                bad_request(
                     "invalid_input",
                     "url is required for webhook, mattermost and slack channels",
                 )
             })?;
             if req.smtp_config.is_some() {
-                return Err(api_err(
-                    StatusCode::BAD_REQUEST,
+                return Err(bad_request(
                     "invalid_input",
                     "smtp_config is not allowed for webhook, mattermost and slack channels",
                 ));
@@ -424,8 +399,7 @@ pub async fn create_notification_channel(
                 .filter(|s| !s.is_empty())
                 .map(|s| crypto::encrypt(s, &state.encryption_key))
                 .transpose()
-                .map_err(log_api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
+                .map_err(log_internal_err(
                     "encryption_error",
                     "Failed to encrypt channel secret",
                 ))?;
@@ -434,23 +408,20 @@ pub async fn create_notification_channel(
         }
         NotificationChannelType::Email => {
             let smtp_config = req.smtp_config.as_ref().ok_or_else(|| {
-                api_err(
-                    StatusCode::BAD_REQUEST,
+                bad_request(
                     "invalid_input",
                     "smtp_config is required for email channels",
                 )
             })?;
             if req.url.is_some() {
-                return Err(api_err(
-                    StatusCode::BAD_REQUEST,
+                return Err(bad_request(
                     "invalid_input",
                     "url is not allowed for email channels",
                 ));
             }
             validate_smtp_config(smtp_config)?;
 
-            let config_json = serde_json::to_string(smtp_config).map_err(log_api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
+            let config_json = serde_json::to_string(smtp_config).map_err(log_internal_err(
                 "serialization_error",
                 "Failed to serialize SMTP config",
             ))?;
@@ -560,12 +531,15 @@ pub async fn list_notification_channels(
         "ASC"
     };
 
+    let push_search = |qb: &mut QueryBuilder<Sqlite>| {
+        if let Some(search) = search {
+            qb.push(" WHERE lower(name || ' ' || channel_type || ' ' || COALESCE(event_filter_json, '')) LIKE ")
+                .push_bind(format!("%{}%", search.to_lowercase()));
+        }
+    };
+
     let mut count = QueryBuilder::<Sqlite>::new("SELECT COUNT(*) FROM notification_channels");
-    if let Some(search) = search {
-        count
-            .push(" WHERE lower(name || ' ' || channel_type || ' ' || COALESCE(event_filter_json, '')) LIKE ")
-            .push_bind(format!("%{}%", search.to_lowercase()));
-    }
+    push_search(&mut count);
     let total: i64 = count
         .build_query_scalar()
         .fetch_one(pool)
@@ -573,11 +547,7 @@ pub async fn list_notification_channels(
         .map_err(map_store_error("Failed to list notification channels"))?;
 
     let mut query = QueryBuilder::<Sqlite>::new("SELECT * FROM notification_channels");
-    if let Some(search) = search {
-        query
-            .push(" WHERE lower(name || ' ' || channel_type || ' ' || COALESCE(event_filter_json, '')) LIKE ")
-            .push_bind(format!("%{}%", search.to_lowercase()));
-    }
+    push_search(&mut query);
     query
         .push(" ORDER BY ")
         .push(order)
@@ -599,6 +569,18 @@ pub async fn list_notification_channels(
     Ok(Json(ListNotificationChannelsResponse { channels, total }))
 }
 
+async fn load_channel_row(
+    pool: &sqlx::SqlitePool,
+    id: &str,
+) -> Result<sqlx::sqlite::SqliteRow, ApiFailure> {
+    sqlx::query("SELECT * FROM notification_channels WHERE id = ?1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(map_store_error("Failed to fetch notification channel"))?
+        .ok_or_else(|| not_found("not_found", "Notification channel not found"))
+}
+
 /// `GET /v1/settings/notification-channels/{id}` — get a single notification channel.
 pub async fn get_notification_channel(
     State(state): State<Arc<AppState>>,
@@ -606,22 +588,7 @@ pub async fn get_notification_channel(
     Path(id): Path<String>,
 ) -> ApiResult<NotificationChannelResponse> {
     check_permission(&state.enforcer, &auth.0.role, "instance_settings", "read").await?;
-
-    let pool = &state.db;
-
-    let row = sqlx::query("SELECT * FROM notification_channels WHERE id = ?1")
-        .bind(&id)
-        .fetch_optional(pool)
-        .await
-        .map_err(map_store_error("Failed to fetch notification channel"))?
-        .ok_or_else(|| {
-            api_err(
-                StatusCode::NOT_FOUND,
-                "not_found",
-                "Notification channel not found",
-            )
-        })?;
-
+    let row = load_channel_row(&state.db, &id).await?;
     Ok(Json(NotificationChannelResponse {
         channel: row_to_channel_detail(&row, &state.encryption_key),
     }))
@@ -635,23 +602,8 @@ pub async fn update_notification_channel(
     Json(req): Json<UpdateNotificationChannelRequest>,
 ) -> ApiResult<NotificationChannelResponse> {
     check_permission(&state.enforcer, &auth.0.role, "instance_settings", "write").await?;
-
     let pool = &state.db;
-
-    // Verify channel exists
-    let existing = sqlx::query("SELECT * FROM notification_channels WHERE id = ?1")
-        .bind(&id)
-        .fetch_optional(pool)
-        .await
-        .map_err(map_store_error("Failed to fetch notification channel"))?
-        .ok_or_else(|| {
-            api_err(
-                StatusCode::NOT_FOUND,
-                "not_found",
-                "Notification channel not found",
-            )
-        })?;
-
+    let existing = load_channel_row(pool, &id).await?;
     let now = now_unix();
 
     // Build update fields
@@ -662,8 +614,7 @@ pub async fn update_notification_channel(
         .unwrap_or_else(|| existing.get::<&str, _>("name"));
 
     if name.is_empty() || name.len() > 200 {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "name must be 1-200 characters",
         ));
@@ -686,10 +637,7 @@ pub async fn update_notification_channel(
 
     let project_id = match req.project_id.as_deref() {
         Some(project_id) => validate_project_scope(pool, Some(project_id)).await?,
-        None => existing
-            .try_get::<Option<String>, _>("project_id")
-            .ok()
-            .flatten(),
+        None => existing.opt::<String>("project_id"),
     };
 
     // Determine existing channel type for field-level validation
@@ -700,18 +648,12 @@ pub async fn update_notification_channel(
 
     let slack_mentions_json = match req.slack_mentions.as_deref() {
         Some(mentions) => validate_slack_mentions(channel_type, mentions)?,
-        None => existing
-            .try_get::<Option<String>, _>("slack_mentions_json")
-            .ok()
-            .flatten(),
+        None => existing.opt::<String>("slack_mentions_json"),
     };
 
     let slack_channel_id = match req.slack_channel_id.as_deref() {
         Some(value) => validate_slack_channel_id(channel_type, Some(value))?,
-        None => existing
-            .try_get::<Option<String>, _>("slack_channel_id")
-            .ok()
-            .flatten(),
+        None => existing.opt::<String>("slack_channel_id"),
     };
 
     let (encrypted_url, encrypted_secret, encrypted_config) = match channel_type {
@@ -719,8 +661,7 @@ pub async fn update_notification_channel(
         | NotificationChannelType::Mattermost
         | NotificationChannelType::Slack => {
             if req.smtp_config.is_some() {
-                return Err(api_err(
-                    StatusCode::BAD_REQUEST,
+                return Err(bad_request(
                     "invalid_input",
                     "smtp_config is not allowed for webhook, mattermost and slack channels",
                 ));
@@ -760,15 +701,13 @@ pub async fn update_notification_channel(
         }
         NotificationChannelType::Email => {
             if req.url.is_some() {
-                return Err(api_err(
-                    StatusCode::BAD_REQUEST,
+                return Err(bad_request(
                     "invalid_input",
                     "url is not allowed for email channels",
                 ));
             }
             if req.secret.is_some() {
-                return Err(api_err(
-                    StatusCode::BAD_REQUEST,
+                return Err(bad_request(
                     "invalid_input",
                     "secret is not allowed for email channels",
                 ));
@@ -783,14 +722,12 @@ pub async fn update_notification_channel(
                         &state.encryption_key,
                         "Failed to decrypt existing SMTP config",
                     )?;
-                    serde_json::from_str(&json).map_err(log_api_err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
+                    serde_json::from_str(&json).map_err(log_internal_err(
                         "deserialization_error",
                         "Failed to parse existing SMTP config",
                     ))?
                 } else {
-                    return Err(api_err(
-                        StatusCode::BAD_REQUEST,
+                    return Err(bad_request(
                         "invalid_state",
                         "Email channel has no existing SMTP config",
                     ));
@@ -813,8 +750,7 @@ pub async fn update_notification_channel(
                     .as_ref()
                     .is_some_and(|password| !password.is_empty());
                 if authority_changed && !has_fresh_password {
-                    return Err(api_err(
-                        StatusCode::BAD_REQUEST,
+                    return Err(bad_request(
                         "smtp_password_required_for_authority_change",
                         "SMTP password is required when server or authentication settings change",
                     ));
@@ -845,8 +781,7 @@ pub async fn update_notification_channel(
 
                 validate_smtp_config(&config)?;
 
-                let config_json = serde_json::to_string(&config).map_err(log_api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
+                let config_json = serde_json::to_string(&config).map_err(log_internal_err(
                     "serialization_error",
                     "Failed to serialize SMTP config",
                 ))?;
@@ -930,11 +865,7 @@ pub async fn delete_notification_channel(
         .map_err(map_store_error("Failed to delete notification channel"))?;
 
     if result.rows_affected() == 0 {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Notification channel not found",
-        ));
+        return Err(not_found("not_found", "Notification channel not found"));
     }
 
     crate::store::audit_event(
@@ -967,13 +898,7 @@ pub async fn test_notification_channel(
         .fetch_optional(pool)
         .await
         .map_err(map_store_error("Failed to fetch notification channel"))?
-        .ok_or_else(|| {
-            api_err(
-                StatusCode::NOT_FOUND,
-                "not_found",
-                "Notification channel not found",
-            )
-        })?;
+        .ok_or_else(|| not_found("not_found", "Notification channel not found"))?;
 
     let channel_type_str: String = row.get("channel_type");
     let channel_type = channel_type_str
@@ -987,25 +912,15 @@ pub async fn test_notification_channel(
                 .as_deref()
                 .map(|ec| crypto::decrypt(ec, &state.encryption_key))
                 .transpose()
-                .map_err(log_api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
+                .map_err(log_internal_err(
                     "decryption_error",
                     "Failed to decrypt SMTP config",
                 ))?
-                .ok_or_else(|| {
-                    api_err(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_state",
-                        "Email channel has no SMTP config",
-                    )
-                })?;
+                .ok_or_else(|| bad_request("invalid_state", "Email channel has no SMTP config"))?;
 
-            let smtp_config: SmtpConfig =
-                serde_json::from_str(&config_json).map_err(log_api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "deserialization_error",
-                    "Failed to parse SMTP config",
-                ))?;
+            let smtp_config: SmtpConfig = serde_json::from_str(&config_json).map_err(
+                log_internal_err("deserialization_error", "Failed to parse SMTP config"),
+            )?;
 
             crate::notification_dispatch::send_test_email(&smtp_config).await
         }
@@ -1017,36 +932,24 @@ pub async fn test_notification_channel(
                 .as_deref()
                 .map(|eu| crypto::decrypt(eu, &state.encryption_key))
                 .transpose()
-                .map_err(log_api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
+                .map_err(log_internal_err(
                     "decryption_error",
                     "Failed to decrypt channel URL",
                 ))?
-                .ok_or_else(|| {
-                    api_err(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_state",
-                        "Channel has no URL configured",
-                    )
-                })?;
+                .ok_or_else(|| bad_request("invalid_state", "Channel has no URL configured"))?;
 
             let secret = encrypted_secret
                 .as_deref()
                 .map(|es| crypto::decrypt(es, &state.encryption_key))
                 .transpose()
-                .map_err(log_api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
+                .map_err(log_internal_err(
                     "decryption_error",
                     "Failed to decrypt channel secret",
                 ))?;
 
             if channel_type == NotificationChannelType::Slack {
-                let mentions = parse_slack_mentions(
-                    row.try_get::<Option<String>, _>("slack_mentions_json")
-                        .ok()
-                        .flatten()
-                        .as_deref(),
-                );
+                let mentions =
+                    parse_slack_mentions(row.opt::<String>("slack_mentions_json").as_deref());
                 crate::notification_dispatch::send_slack_test(
                     &url,
                     secret.as_deref(),
@@ -1103,11 +1006,7 @@ pub async fn list_deliveries(
             .map_err(map_store_error("Failed to check channel"))?;
 
     if exists == 0 {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Notification channel not found",
-        ));
+        return Err(not_found("not_found", "Notification channel not found"));
     }
 
     let rows = sqlx::query(
@@ -1130,6 +1029,7 @@ pub async fn list_deliveries(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::StatusCode;
 
     async fn channel_row(
         encrypted_url: Option<String>,

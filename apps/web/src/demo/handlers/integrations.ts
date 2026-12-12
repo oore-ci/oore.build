@@ -1,14 +1,15 @@
 import { demoApi } from './api'
-import { HttpResponse } from 'msw'
 import * as z from 'zod'
 import { ago } from '../seed'
 import type { Integration } from '@oore/client/models'
-import { requireDemoInstancePermission } from '../authorization'
 import { demoState } from '../state'
 import {
   demoDelay,
   demoError,
   demoNotFound,
+  instanceOnly,
+  json,
+  matchesQuery,
   nowEpoch,
   paginate,
   parseBody,
@@ -24,13 +25,13 @@ export const integrationHandlers = [
     await demoDelay(80)
     const resourceId = new URL(request.url).searchParams.get('resource_id')
     const source = demoState.integrations.find(
-      (integration) =>
-        integration.provider === 'gitlab' &&
-        integration.status === 'error' &&
-        (!resourceId || integration.id === resourceId),
+      (i) =>
+        i.provider === 'gitlab' &&
+        i.status === 'error' &&
+        (!resourceId || i.id === resourceId),
     )
-    if (!source) return HttpResponse.json({ incidents: [] })
-    return HttpResponse.json({
+    if (!source) return json({ incidents: [] })
+    return json({
       incidents: [
         {
           id: `incident-${source.id}`,
@@ -52,50 +53,42 @@ export const integrationHandlers = [
 
   demoApi.listIntegrations(async ({ request }) => {
     await demoDelay(150)
-    const url = new URL(request.url)
-    const provider = url.searchParams.get('provider')
-    const query = url.searchParams.get('q')?.toLowerCase()
-    const sort = url.searchParams.get('sort') ?? 'updated_at'
-    const direction = url.searchParams.get('direction') === 'asc' ? 1 : -1
-    const integrations = (
-      provider
-        ? demoState.integrations.filter((item) => item.provider === provider)
-        : demoState.integrations
-    )
-      .filter((integration) =>
-        query
-          ? [
-              integration.display_name,
-              integration.provider,
-              integration.host_url,
-              integration.auth_mode,
-              integration.status,
-            ]
-              .filter(Boolean)
-              .some((value) => value?.toLowerCase().includes(query))
-          : true,
+    const sp = new URL(request.url).searchParams
+    const provider = sp.get('provider')
+    const query = sp.get('q')
+    const sort = sp.get('sort') ?? 'updated_at'
+    const dir = sp.get('direction') === 'asc' ? 1 : -1
+    const list = demoState.integrations
+      .filter(
+        (i) =>
+          (!provider || i.provider === provider) &&
+          matchesQuery(query, [
+            i.display_name,
+            i.provider,
+            i.host_url,
+            i.auth_mode,
+            i.status,
+          ]),
       )
-      .slice()
-      .sort((left, right) => {
-        const result =
+      .sort((l, r) => {
+        const cmp =
           sort === 'name'
-            ? (left.display_name ?? left.provider).localeCompare(
-                right.display_name ?? right.provider,
+            ? (l.display_name ?? l.provider).localeCompare(
+                r.display_name ?? r.provider,
               )
             : sort === 'provider'
-              ? left.provider.localeCompare(right.provider)
+              ? l.provider.localeCompare(r.provider)
               : sort === 'status'
-                ? left.status.localeCompare(right.status)
-                : left.updated_at - right.updated_at
-        return direction * result
+                ? l.status.localeCompare(r.status)
+                : l.updated_at - r.updated_at
+        return dir * cmp
       })
-    const page = paginate(integrations, url.searchParams, 20, 200)
-    return HttpResponse.json({
+    const page = paginate(list, sp, 20, 200)
+    return json({
       integrations: page.items,
       total: page.total,
-      active_total: demoState.integrations.filter(
-        (integration) => integration.status === 'active',
-      ).length,
+      active_total: demoState.integrations.filter((i) => i.status === 'active')
+        .length,
     })
   }),
 
@@ -103,47 +96,38 @@ export const integrationHandlers = [
     await demoDelay(150)
     const integration = demoState.integrations.find((i) => i.id === params.id)
     if (!integration) return demoNotFound('Integration')
-    const installations = demoState.installations[integration.id] ?? []
-    const repos = demoState.repositories[integration.id] ?? []
-    return HttpResponse.json({
+    return json({
       integration,
-      installation_count: installations.length,
-      repository_count: repos.length,
+      installation_count: (demoState.installations[integration.id] ?? [])
+        .length,
+      repository_count: (demoState.repositories[integration.id] ?? []).length,
       last_webhook_at: ago(3600),
     })
   }),
 
-  demoApi.deleteIntegration(async ({ params, request }) => {
-    await demoDelay(200)
-    const forbidden = requireDemoInstancePermission(
-      request,
-      'integrations:delete',
-    )
-    if (forbidden) return forbidden
-    const id = String(params.id)
-    const repositoryIds = new Set(
-      (demoState.repositories[id] ?? []).map((repository) => repository.id),
-    )
-    demoState.integrations = demoState.integrations.filter(
-      (integration) => integration.id !== id,
-    )
-    delete demoState.installations[id]
-    delete demoState.repositories[id]
-    for (const project of demoState.projects) {
-      if (project.repository_id && repositoryIds.has(project.repository_id)) {
-        project.repository_id = undefined
-        project.repository_full_name = undefined
-        project.repository_avatar_url = undefined
+  demoApi.deleteIntegration(
+    instanceOnly('integrations:delete', 200, ({ params }) => {
+      const id = String(params.id)
+      const repoIds = new Set(
+        (demoState.repositories[id] ?? []).map((r) => r.id),
+      )
+      demoState.integrations = demoState.integrations.filter((i) => i.id !== id)
+      delete demoState.installations[id]
+      delete demoState.repositories[id]
+      for (const p of demoState.projects) {
+        if (p.repository_id && repoIds.has(p.repository_id)) {
+          p.repository_id = undefined
+          p.repository_full_name = undefined
+          p.repository_avatar_url = undefined
+        }
       }
-    }
-    return HttpResponse.json({ ok: true })
-  }),
+      return json({ ok: true })
+    }),
+  ),
 
   demoApi.listRepositories(async ({ params, request }) => {
     await demoDelay(150)
-    const integration = demoState.integrations.find(
-      (candidate) => candidate.id === params.id,
-    )
+    const integration = demoState.integrations.find((c) => c.id === params.id)
     if (demoState.scenario === 'degraded' && integration?.status === 'error') {
       return demoError(
         'Source synchronization is unavailable.',
@@ -151,198 +135,137 @@ export const integrationHandlers = [
         503,
       )
     }
-    const url = new URL(request.url)
-    const repositories = demoState.repositories[String(params.id)] ?? []
-    const query = url.searchParams.get('q')?.toLowerCase()
-    const filtered = repositories.filter((repository) =>
-      query
-        ? [
-            repository.full_name,
-            repository.default_branch,
-            repository.is_private ? 'private' : 'public',
-          ]
-            .filter(Boolean)
-            .some((value) => value?.toLowerCase().includes(query))
-        : true,
+    const sp = new URL(request.url).searchParams
+    const query = sp.get('q')
+    const filtered = (demoState.repositories[String(params.id)] ?? []).filter(
+      (r) =>
+        matchesQuery(query, [
+          r.full_name,
+          r.default_branch,
+          r.is_private ? 'private' : 'public',
+        ]),
     )
-    const page = paginate(filtered, url.searchParams, 500, 500)
-    return HttpResponse.json({
-      repositories: page.items,
-      total: page.total,
-    })
+    const page = paginate(filtered, sp, 500, 500)
+    return json({ repositories: page.items, total: page.total })
   }),
 
   demoApi.listSourceRepositories(async ({ request }) => {
     await demoDelay(150)
-    const url = new URL(request.url)
-    const query = url.searchParams.get('q')?.toLowerCase()
-    const repositories = Object.entries(demoState.repositories)
-      .flatMap(([integrationId, repositories]) => {
-        const integration = demoState.integrations.find(
-          (candidate) => candidate.id === integrationId,
-        )
-        if (!integration) return []
-        return (repositories ?? []).map((repository) => ({
-          ...repository,
-          integration_id: integration.id,
-          provider: integration.provider,
-          host_url: integration.host_url,
-        }))
+    const sp = new URL(request.url).searchParams
+    const query = sp.get('q')
+    const repos = Object.entries(demoState.repositories)
+      .flatMap(([integrationId, list]) => {
+        const i = demoState.integrations.find((c) => c.id === integrationId)
+        return i
+          ? (list ?? []).map((r) => ({
+              ...r,
+              integration_id: i.id,
+              provider: i.provider,
+              host_url: i.host_url,
+            }))
+          : []
       })
-      .filter((repository) =>
-        query
-          ? [
-              repository.full_name,
-              repository.default_branch,
-              repository.provider,
-              repository.host_url,
-            ]
-              .filter(Boolean)
-              .some((value) => value?.toLowerCase().includes(query))
-          : true,
+      .filter((r) =>
+        matchesQuery(query, [
+          r.full_name,
+          r.default_branch,
+          r.provider,
+          r.host_url,
+        ]),
       )
-      .slice()
-      .sort((left, right) => left.full_name.localeCompare(right.full_name))
-    const page = paginate(repositories, url.searchParams, 100, 100)
-    return HttpResponse.json({
-      repositories: page.items,
-      total: page.total,
-    })
+      .sort((a, b) => a.full_name.localeCompare(b.full_name))
+    const page = paginate(repos, sp, 100, 100)
+    return json({ repositories: page.items, total: page.total })
   }),
 
-  demoApi.syncInstallations(async ({ params, request }) => {
-    await demoDelay(300)
-    const forbidden = requireDemoInstancePermission(
-      request,
-      'integrations:write',
-    )
-    if (forbidden) return forbidden
-    return HttpResponse.json({
-      installations: demoState.installations[String(params.id)] ?? [],
-    })
-  }),
+  demoApi.syncInstallations(
+    instanceOnly('integrations:write', 300, ({ params }) =>
+      json({ installations: demoState.installations[String(params.id)] ?? [] }),
+    ),
+  ),
+  demoApi.githubStart(
+    instanceOnly('integrations:write', 200, () =>
+      json({ create_url: '#demo-github-app' }),
+    ),
+  ),
+  demoApi.gitlabStart(
+    instanceOnly('integrations:write', 300, () =>
+      json({ integration: demoState.integrations[1] }),
+    ),
+  ),
+  demoApi.gitlabAuthorize(
+    instanceOnly('integrations:write', 200, () =>
+      json({ authorize_url: '#demo-gitlab-auth' }),
+    ),
+  ),
 
-  // GitHub App creation — return a no-op URL
-  demoApi.githubStart(async ({ request }) => {
-    await demoDelay(200)
-    const forbidden = requireDemoInstancePermission(
-      request,
-      'integrations:write',
-    )
-    if (forbidden) return forbidden
-    return HttpResponse.json({ create_url: '#demo-github-app' })
-  }),
-
-  // GitLab integration
-  demoApi.gitlabStart(async ({ request }) => {
-    await demoDelay(300)
-    const forbidden = requireDemoInstancePermission(
-      request,
-      'integrations:write',
-    )
-    if (forbidden) return forbidden
-    return HttpResponse.json({ integration: demoState.integrations[1] })
-  }),
-
-  demoApi.gitlabAuthorize(async ({ request }) => {
-    await demoDelay(200)
-    const forbidden = requireDemoInstancePermission(
-      request,
-      'integrations:write',
-    )
-    if (forbidden) return forbidden
-    return HttpResponse.json({ authorize_url: '#demo-gitlab-auth' })
-  }),
-
-  // GitLab access tokens: checking one, replacing one, and the webhook
-  // secret a repository needs when Oore signs in with a token.
   demoApi.checkGitlabPersonalToken(async ({ params }) => {
     await demoDelay(200)
-    const integration = demoState.integrations.find(
-      (candidate) => candidate.id === params.id,
-    )
-    return HttpResponse.json({
+    const integration = demoState.integrations.find((c) => c.id === params.id)
+    return json({
       status: integration?.status === 'error' ? 'rejected' : 'valid',
       checked_at: ago(0),
       expires_at: ago(-60 * 86_400),
     })
   }),
 
-  demoApi.replaceGitlabPersonalToken(async ({ params, request }) => {
-    await demoDelay(300)
-    const forbidden = requireDemoInstancePermission(
-      request,
-      'integrations:write',
-    )
-    if (forbidden) return forbidden
-    const integration = demoState.integrations.find(
-      (candidate) => candidate.id === params.id,
-    )
-    if (integration) {
-      integration.status = 'active'
-      integration.status_reason = undefined
-    }
-    return HttpResponse.json({
-      status: 'valid',
-      checked_at: ago(0),
-      expires_at: ago(-365 * 86_400),
-    })
-  }),
+  demoApi.replaceGitlabPersonalToken(
+    instanceOnly('integrations:write', 300, ({ params }) => {
+      const integration = demoState.integrations.find((c) => c.id === params.id)
+      if (integration) {
+        integration.status = 'active'
+        integration.status_reason = undefined
+      }
+      return json({
+        status: 'valid',
+        checked_at: ago(0),
+        expires_at: ago(-365 * 86_400),
+      })
+    }),
+  ),
 
-  demoApi.rotateGitlabRepositoryWebhookSecret(async ({ params, request }) => {
-    await demoDelay(200)
-    const forbidden = requireDemoInstancePermission(
-      request,
-      'integrations:write',
-    )
-    if (forbidden) return forbidden
-    return HttpResponse.json({
-      repository_id: String(params.id),
-      rotated_at: ago(0),
-      webhook_secret: `glwh_demo_${crypto.randomUUID().replaceAll('-', '')}`,
-    })
-  }),
+  demoApi.rotateGitlabRepositoryWebhookSecret(
+    instanceOnly('integrations:write', 200, ({ params }) =>
+      json({
+        repository_id: String(params.id),
+        rotated_at: ago(0),
+        webhook_secret: `glwh_demo_${crypto.randomUUID().replaceAll('-', '')}`,
+      }),
+    ),
+  ),
 
-  demoApi.createLocalGitIntegration(async ({ request }) => {
-    await demoDelay(200)
-    const forbidden = requireDemoInstancePermission(
-      request,
-      'integrations:write',
-    )
-    if (forbidden) return forbidden
-    const payload = await parseBody(request, createLocalGitSchema)
-    const now = nowEpoch()
-    const index =
-      demoState.integrations.filter(
-        (candidate) => candidate.provider === 'local_git',
-      ).length + 1
-    const integration: Integration = {
-      id: `integ-demo-local-${index.toString().padStart(3, '0')}`,
-      provider: 'local_git',
-      host_url: 'local://filesystem',
-      auth_mode: 'local_path',
-      status: 'active',
-      display_name: payload.display_name || `local-repo-${index}`,
-      created_by: 'usr-demo-owner-001',
-      created_at: now,
-      updated_at: now,
-    }
-    demoState.integrations.unshift(integration)
-    const repository = {
-      id: `repo-demo-local-${index.toString().padStart(3, '0')}`,
-      installation_id: '',
-      external_id: payload.repository_path ?? '/tmp/demo-repo',
-      full_name: (payload.repository_path ?? 'demo-repo').split('/').pop()!,
-      is_private: true,
-      created_at: now,
-      updated_at: now,
-    }
-    demoState.repositories[integration.id] = [repository]
-    demoState.installations[integration.id] = []
-
-    return HttpResponse.json({
-      integration,
-      repository,
-    })
-  }),
+  demoApi.createLocalGitIntegration(
+    instanceOnly('integrations:write', 200, async ({ request }) => {
+      const payload = await parseBody(request, createLocalGitSchema)
+      const now = nowEpoch()
+      const idx =
+        demoState.integrations.filter((c) => c.provider === 'local_git')
+          .length + 1
+      const pad = idx.toString().padStart(3, '0')
+      const integration: Integration = {
+        id: `integ-demo-local-${pad}`,
+        provider: 'local_git',
+        host_url: 'local://filesystem',
+        auth_mode: 'local_path',
+        status: 'active',
+        display_name: payload.display_name || `local-repo-${idx}`,
+        created_by: 'usr-demo-owner-001',
+        created_at: now,
+        updated_at: now,
+      }
+      const repository = {
+        id: `repo-demo-local-${pad}`,
+        installation_id: '',
+        external_id: payload.repository_path ?? '/tmp/demo-repo',
+        full_name: (payload.repository_path ?? 'demo-repo').split('/').pop()!,
+        is_private: true,
+        created_at: now,
+        updated_at: now,
+      }
+      demoState.integrations.unshift(integration)
+      demoState.repositories[integration.id] = [repository]
+      demoState.installations[integration.id] = []
+      return json({ integration, repository })
+    }),
+  ),
 ]

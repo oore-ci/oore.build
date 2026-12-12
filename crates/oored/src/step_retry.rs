@@ -8,15 +8,18 @@
 //! source build's App Bundle or IPA, stores them again as the retry's own
 //! artifacts, and runs only the retried uploads.
 
+use crate::util::ApiFailure;
+use crate::util::ApiResult;
+use crate::util::{bad_request, conflict, forbidden, not_found};
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use oore_contract::{
-    ApiError, Build, BuildRetryRef, PUBLISH_APP_STORE_STEP, PUBLISH_PLAY_STEP,
-    RETRYABLE_BUILD_STEPS, RerunBuildResponse, RetryBuildStepRequest, RunnerRetryArtifact,
-    RunnerRetryArtifactsResponse, StepResult,
+    Build, BuildRetryRef, PUBLISH_APP_STORE_STEP, PUBLISH_PLAY_STEP, RETRYABLE_BUILD_STEPS,
+    RerunBuildResponse, RetryBuildStepRequest, RunnerRetryArtifact, RunnerRetryArtifactsResponse,
+    StepResult,
 };
 use serde_json::Value;
 use sqlx::{FromRow, Row, SqlitePool};
@@ -27,8 +30,6 @@ use crate::extractors::AuthUser;
 use crate::project_rbac::ProjectPermission;
 use crate::runners::{RunnerAuth, require_active_job_signing_grant};
 use crate::util::{api_err, now_unix};
-
-type ApiFailure = (StatusCode, Json<ApiError>);
 
 /// The rehearsal check that must have passed before a rehearsal's stored
 /// bundle or IPA can be released to that store.
@@ -317,8 +318,7 @@ pub(crate) async fn retryable_steps(
 
 /// The answer when another retry already runs `step`.
 pub(crate) fn retry_in_progress(step: &str, build_number: i64) -> ApiFailure {
-    api_err(
-        StatusCode::CONFLICT,
+    conflict(
         "retry_in_progress",
         format!("{step} is already being retried in build #{build_number}"),
     )
@@ -338,7 +338,7 @@ pub async fn retry_build_step(
         .fetch_optional(pool)
         .await
         .map_err(|e| store_error("Failed to fetch build", e))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
+        .ok_or_else(|| not_found("not_found", "Build not found"))?;
     let build = crate::builds::row_to_build(&row);
 
     crate::project_rbac::require_project_access(
@@ -350,16 +350,14 @@ pub async fn retry_build_step(
     .await?;
 
     if !is_terminal(&build.status) {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "build_not_terminal",
             "Cannot retry a step of a build that is still in progress",
         ));
     }
     let step = req.step.trim();
     if !RETRYABLE_BUILD_STEPS.contains(&step) {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "step_not_retryable",
             format!(
                 "Only store uploads ({}) can be retried on their own. Re-run the build to run other steps again.",
@@ -377,8 +375,7 @@ pub async fn retry_build_step(
         .await
         .map_err(|e| store_error("Failed to check which steps can be retried", e))?;
     let Some(position) = retryable.iter().position(|candidate| candidate == step) else {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "step_not_retryable",
             format!(
                 "{step} cannot be retried for this build. It needs the build's stored artifacts, publishing turned on for that store, and an upload that has not already succeeded, here or in an earlier retry."
@@ -390,8 +387,7 @@ pub async fn retry_build_step(
         .await
         .map_err(|e| store_error("Failed to check release freezes", e))?;
     if let Some(freeze) = freeze {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "release_frozen",
             format!(
                 "Releases are frozen for this app ({}). Store uploads wait until the freeze ends.",
@@ -411,10 +407,9 @@ pub async fn get_job_retry_artifacts(
     Path((runner_id, job_id)): Path<(String, String)>,
     runner_auth: RunnerAuth,
     headers: HeaderMap,
-) -> Result<Json<RunnerRetryArtifactsResponse>, ApiFailure> {
+) -> ApiResult<RunnerRetryArtifactsResponse> {
     if runner_auth.runner_id != runner_id {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "runner_mismatch",
             "Runner token does not match the requested runner ID",
         ));
@@ -432,11 +427,7 @@ pub async fn get_job_retry_artifacts(
     let (Some(steps), Some(source_build_id)) =
         (retry_steps_from_snapshot(&snapshot), source_build_id)
     else {
-        return Err(api_err(
-            StatusCode::CONFLICT,
-            "not_a_retry",
-            "This build is not a step retry",
-        ));
+        return Err(conflict("not_a_retry", "This build is not a step retry"));
     };
 
     let artifacts = stored_artifacts(&state.db, &source_build_id)

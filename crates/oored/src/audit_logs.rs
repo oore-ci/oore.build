@@ -1,14 +1,16 @@
 //! The audit log: who did what, read back with the names of the records
 //! each entry refers to so a reader never has to decode an id.
 
+use crate::util::ApiFailure;
+use crate::util::SqliteRowExt;
+use crate::util::{bad_request, forbidden};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, AuditLogActivityDay, AuditLogActivityResponse, AuditLogCategory, AuditLogEntry,
+    AuditLogActivityDay, AuditLogActivityResponse, AuditLogCategory, AuditLogEntry,
     ListAuditLogsResponse,
 };
 use serde::Deserialize;
@@ -17,7 +19,7 @@ use sqlx::{Row, SqlitePool};
 use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::rbac::check_permission;
-use crate::util::{api_err, map_store_error, now_unix};
+use crate::util::{map_store_error, now_unix};
 
 use crate::util::ApiResult;
 
@@ -128,15 +130,14 @@ pub struct ListAuditLogsQuery {
 fn audit_log_order_clause(
     sort: Option<&str>,
     direction: Option<&str>,
-) -> Result<String, (StatusCode, Json<ApiError>)> {
+) -> Result<String, ApiFailure> {
     let column = match sort.unwrap_or("created_at") {
         "created_at" => "a.created_at",
         "actor_email" => "u.email COLLATE NOCASE",
         "action" => "a.action COLLATE NOCASE",
         "resource_type" => "a.resource_type COLLATE NOCASE",
         _ => {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_input",
                 "sort must be created_at, actor_email, action, or resource_type",
             ));
@@ -146,8 +147,7 @@ fn audit_log_order_clause(
         "asc" => "ASC",
         "desc" => "DESC",
         _ => {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_input",
                 "direction must be asc or desc",
             ));
@@ -290,18 +290,13 @@ pub async fn list_audit_logs(
 
     let requested_limit = params.limit.unwrap_or(50);
     if requested_limit <= 0 {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "limit must be greater than zero",
         ));
     }
     if params.offset.is_some_and(|offset| offset < 0) {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "offset must not be negative",
-        ));
+        return Err(bad_request("invalid_input", "offset must not be negative"));
     }
     let limit = requested_limit.min(200);
     let offset = params.offset.unwrap_or(0);
@@ -315,10 +310,9 @@ pub async fn list_audit_logs(
 
 /// The audit log spans every app, so a token limited to chosen apps may not
 /// read it.
-fn refuse_app_limited_token(auth: &AuthUser) -> Result<(), (StatusCode, Json<ApiError>)> {
+fn refuse_app_limited_token(auth: &AuthUser) -> Result<(), ApiFailure> {
     match auth.0.token.as_deref() {
-        Some(grant) if !grant.project_ids.is_empty() => Err(api_err(
-            StatusCode::FORBIDDEN,
+        Some(grant) if !grant.project_ids.is_empty() => Err(forbidden(
             "token_limited_to_apps",
             "This token is limited to chosen apps, so it cannot read the audit log of the whole instance",
         )),
@@ -337,8 +331,8 @@ fn row_to_audit_log_entry(row: &sqlx::sqlite::SqliteRow) -> AuditLogEntry {
         actor_kind: row
             .get::<Option<String>, _>("actor_kind")
             .map(|kind| oore_contract::UserKind::from_db(&kind)),
-        token_id: row.try_get("token_id").ok().flatten(),
-        token_name: row.try_get("token_name").ok().flatten(),
+        token_id: row.opt("token_id"),
+        token_name: row.opt("token_name"),
         category: audit_category(&action, &resource_type),
         action,
         resource_type,
@@ -611,16 +605,14 @@ pub async fn get_audit_log_activity(
 
     let days = params.days.unwrap_or(DEFAULT_ACTIVITY_DAYS);
     if !(1..=MAX_ACTIVITY_DAYS).contains(&days) {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "days must be between 1 and 90",
         ));
     }
     let offset_minutes = params.utc_offset_minutes.unwrap_or(0);
     if !(-720..=840).contains(&offset_minutes) {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "utc_offset_minutes must be between -720 and 840",
         ));

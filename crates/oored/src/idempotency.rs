@@ -2,6 +2,7 @@
 //! with the same key and body replays the first answer instead of starting
 //! a second build or rollout step.
 
+use crate::util::{bad_request, conflict, internal_err};
 use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
@@ -53,8 +54,7 @@ pub async fn idempotent(
         .filter(|key| valid_key(key))
         .map(str::to_string)
     else {
-        return api_err(
-            StatusCode::BAD_REQUEST,
+        return bad_request(
             "invalid_idempotency_key",
             "Idempotency-Key must be 1 to 255 visible ASCII characters",
         )
@@ -89,12 +89,8 @@ pub async fn idempotent(
         Ok(Claim::Existing(stored)) => return stored.answer(&body_hash),
         Err(e) => {
             error!(error = %e, "failed to check the idempotency key");
-            return api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to check the Idempotency-Key",
-            )
-            .into_response();
+            return internal_err("store_error", "Failed to check the Idempotency-Key")
+                .into_response();
         }
     }
 
@@ -113,8 +109,7 @@ pub async fn idempotent(
     let (mut parts, body) = response.into_parts();
     let Ok(bytes) = to_bytes(body, MAX_BODY_BYTES).await else {
         release(pool, &scope).await;
-        return api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        return internal_err(
             "internal_error",
             "The response was too large to keep for Idempotency-Key",
         )
@@ -157,8 +152,7 @@ struct Stored {
 impl Stored {
     fn answer(self, body_hash: &str) -> Response {
         if self.body_hash != body_hash {
-            return api_err(
-                StatusCode::CONFLICT,
+            return conflict(
                 "idempotency_key_reused",
                 "This Idempotency-Key was already used with a different request body",
             )
@@ -169,8 +163,7 @@ impl Stored {
             .and_then(|status| u16::try_from(status).ok())
             .and_then(|status| StatusCode::from_u16(status).ok())
         else {
-            return api_err(
-                StatusCode::CONFLICT,
+            return conflict(
                 "idempotency_in_progress",
                 "A request with this Idempotency-Key is still running",
             )

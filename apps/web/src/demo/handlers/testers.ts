@@ -6,62 +6,65 @@ import type {
   TesterGroup,
   TesterGroupMember,
 } from '@oore/client/models'
-
 import { demoApi } from './api'
 import { ago } from '../seed'
 import { demoState } from '../state'
-import { demoDelay, demoNotFound, findVisibleBuild, parseBody } from './helpers'
+import {
+  demoDelay,
+  demoNotFound,
+  findVisibleBuild,
+  json,
+  parseBody,
+  uid,
+} from './helpers'
 
 const DAY = 86_400
-
 const groupSchema = z.object({
   name: z.string(),
   member_user_ids: z.array(z.string()),
 })
-const registrationSchema = z.object({ device_name: z.string().nullish() })
+const regSchema = z.object({ device_name: z.string().nullish() })
 
-function members(userIds: Array<string>): Array<TesterGroupMember> {
-  return userIds.flatMap((id) => {
-    const user = demoState.users.find((candidate) => candidate.id === id)
-    return user
-      ? [{ user_id: user.id, email: user.email, name: user.display_name }]
-      : []
+const members = (ids: Array<string>): Array<TesterGroupMember> =>
+  ids.flatMap((id) => {
+    const u = demoState.users.find((c) => c.id === id)
+    return u ? [{ user_id: u.id, email: u.email, name: u.display_name }] : []
   })
-}
 
 /** What retention will do with a build, for the build page. */
 export function demoRetention(buildId: string): BuildRetention {
   const live = demoState.releases.some(
-    (release) =>
-      release.build_id === buildId &&
-      ['rolling', 'paused', 'in_review', 'complete'].includes(release.state),
+    (r) =>
+      r.build_id === buildId &&
+      ['rolling', 'paused', 'in_review', 'complete'].includes(r.state),
   )
-  const build = demoState.builds.find((candidate) => candidate.id === buildId)
+  const b = demoState.builds.find((c) => c.id === buildId)
   return {
     kept: false,
     kept_by_release: live,
     kept_by_status: false,
-    expires_at: live ? null : (build?.created_at ?? ago(0)) + 30 * DAY,
+    expires_at: live ? null : (b?.created_at ?? ago(0)) + 30 * DAY,
   }
 }
 
 export const testerHandlers = [
   demoApi.listTesterGroups(async () => {
     await demoDelay(120)
-    return HttpResponse.json({ groups: [...demoState.testerGroups.values()] })
+    return json({ groups: [...demoState.testerGroups.values()] })
   }),
 
   demoApi.createTesterGroup(async ({ request }) => {
     const body = await parseBody(request, groupSchema)
+    const now = ago(0)
     const group: TesterGroup = {
-      id: `tg-demo-${crypto.randomUUID().slice(0, 8)}`,
+      id: uid('tg-demo'),
       name: body.name,
       members: members(body.member_user_ids),
-      created_at: ago(0),
-      updated_at: ago(0),
+      created_at: now,
+      updated_at: now,
     }
     demoState.testerGroups.set(group.id, group)
-    return HttpResponse.json(group)
+    return json(group)
   }),
 
   demoApi.updateTesterGroup(async ({ params, request }) => {
@@ -75,7 +78,7 @@ export const testerHandlers = [
       updated_at: ago(0),
     }
     demoState.testerGroups.set(group.id, group)
-    return HttpResponse.json(group)
+    return json(group)
   }),
 
   demoApi.deleteTesterGroup(({ params }) => {
@@ -85,31 +88,37 @@ export const testerHandlers = [
 
   demoApi.listRecentFeedback(async ({ request }) => {
     await demoDelay(150)
-    const days = Number(new URL(request.url).searchParams.get('days') ?? 7)
-    const since = ago(days * DAY)
+    const since = ago(
+      Number(new URL(request.url).searchParams.get('days') ?? 7) * DAY,
+    )
     const feedback: Array<RecentFeedback> = []
     for (const [buildId, notes] of Object.entries(demoState.buildFeedback)) {
-      const build = findVisibleBuild(request, buildId)
-      if (!build) continue
-      const project = demoState.projects.find((p) => p.id === build.project_id)
+      const b = findVisibleBuild(request, buildId)
+      if (!b) continue
+      const project_name =
+        demoState.projects.find((p) => p.id === b.project_id)?.name ?? 'App'
       for (const note of notes ?? []) {
-        if (note.created_at < since) continue
-        feedback.push({
-          feedback: note,
-          project_id: build.project_id,
-          project_name: project?.name ?? 'App',
-          build_number: build.build_number,
-        })
+        if (note.created_at >= since) {
+          feedback.push({
+            feedback: note,
+            project_id: b.project_id,
+            project_name,
+            build_number: b.build_number,
+          })
+        }
       }
     }
-    feedback.sort((a, b) => b.feedback.created_at - a.feedback.created_at)
-    return HttpResponse.json({ feedback })
+    return json({
+      feedback: feedback.sort(
+        (a, b) => b.feedback.created_at - a.feedback.created_at,
+      ),
+    })
   }),
 
   demoApi.createDeviceRegistration(async ({ params, request }) => {
     await demoDelay(300)
-    const body = await parseBody(request, registrationSchema)
-    const id = `devreg-demo-${crypto.randomUUID().slice(0, 8)}`
+    const body = await parseBody(request, regSchema)
+    const id = uid('devreg-demo')
     const registration = {
       id,
       pipeline_id: String(params.pipeline_id),
@@ -120,7 +129,7 @@ export const testerHandlers = [
       expires_at: ago(-15 * 60),
     }
     demoState.deviceRegistrations.set(id, { registration, polls: 0 })
-    return HttpResponse.json(registration)
+    return json(registration)
   }),
 
   demoApi.getDeviceRegistration(({ params }) => {
@@ -128,9 +137,7 @@ export const testerHandlers = [
       String(params.registration_id),
     )
     if (!entry) return demoNotFound('Registration')
-    entry.polls += 1
-    // The demo phone "installs" the profile after a few seconds.
-    if (entry.polls > 2) {
+    if (++entry.polls > 2) {
       entry.registration = {
         ...entry.registration,
         state: 'registered',
@@ -138,6 +145,6 @@ export const testerHandlers = [
         profile_url: null,
       }
     }
-    return HttpResponse.json(entry.registration)
+    return json(entry.registration)
   }),
 ]

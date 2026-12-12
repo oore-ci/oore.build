@@ -20,6 +20,8 @@
 //! signs that request in as the token with gates off. Extensions never come
 //! from the wire.
 
+use crate::util::ApiFailure;
+use crate::util::{bad_request, conflict, forbidden, internal_err, not_found};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -31,8 +33,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use oore_contract::{
-    ApiError, ApprovalRequest, ApprovalRequestResult, ApprovalRequestStatus,
-    ListApprovalRequestsResponse,
+    ApprovalRequest, ApprovalRequestResult, ApprovalRequestStatus, ListApprovalRequestsResponse,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -46,10 +47,7 @@ use crate::AppState;
 use crate::extractors::AuthUser;
 use crate::project_rbac::{ProjectPermission, resolve_effective_project_role, role_allows};
 use crate::session::{Ability, AuthSource, GateCheck, GatedCall, SessionInfo, current_gate};
-use crate::store::write_audit_log;
 use crate::util::{api_err, map_store_error, now_unix};
-
-type ApiErr = (StatusCode, Json<ApiError>);
 
 /// How long a request waits for a person.
 pub const APPROVAL_TTL_SECS: i64 = 24 * 60 * 60;
@@ -184,12 +182,7 @@ pub async fn hold_gated_calls(
         }
         Err(e) => {
             error!(error = %e, "failed to keep a call for approval");
-            api_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "store_error",
-                "Failed to keep the call for approval",
-            )
-            .into_response()
+            internal_err("store_error", "Failed to keep the call for approval").into_response()
         }
     }
 }
@@ -283,7 +276,7 @@ async fn create(
         .await?
         .ok_or_else(|| anyhow::anyhow!("approval request vanished"))?;
     let actor: Option<String> = row.get("requested_by");
-    if let Err(e) = write_audit_log(
+    crate::store::audit_event(
         pool,
         actor.as_deref(),
         "approval_request_created",
@@ -296,10 +289,7 @@ async fn create(
             call.path
         )),
     )
-    .await
-    {
-        error!(error = %e, "failed to write audit log for an approval request");
-    }
+    .await;
     info!(approval_request_id = %id, token_id = %grant.id, ability = held.ability.as_str(), "call held for approval");
 
     let view = to_view(state, &row, None).await;
@@ -644,7 +634,7 @@ async fn can_see(pool: &SqlitePool, viewer: &SessionInfo, row: &SqliteRow) -> bo
     .is_some()
 }
 
-async fn visible_row(state: &AppState, auth: &AuthUser, id: &str) -> Result<SqliteRow, ApiErr> {
+async fn visible_row(state: &AppState, auth: &AuthUser, id: &str) -> Result<SqliteRow, ApiFailure> {
     expire_due(&state.db)
         .await
         .map_err(store_error("Failed to load the approval request"))?;
@@ -653,11 +643,7 @@ async fn visible_row(state: &AppState, auth: &AuthUser, id: &str) -> Result<Sqli
         .map_err(store_error("Failed to load the approval request"))?;
     match row {
         Some(row) if can_see(&state.db, &auth.0, &row).await => Ok(row),
-        _ => Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Approval request not found",
-        )),
+        _ => Err(not_found("not_found", "Approval request not found")),
     }
 }
 
@@ -673,7 +659,7 @@ pub async fn list_approval_requests(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Query(params): Query<ListApprovalRequestsQuery>,
-) -> Result<Json<ListApprovalRequestsResponse>, ApiErr> {
+) -> Result<Json<ListApprovalRequestsResponse>, ApiFailure> {
     let pool = &state.db;
     expire_due(pool)
         .await
@@ -685,8 +671,7 @@ pub async fn list_approval_requests(
         Some(value) => {
             let parsed = parse_status(value);
             if status_name(parsed) != value {
-                return Err(api_err(
-                    StatusCode::BAD_REQUEST,
+                return Err(bad_request(
                     "invalid_input",
                     "status must be pending, running, approved, failed, denied, expired or all",
                 ));
@@ -755,28 +740,26 @@ pub async fn get_approval_request(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path(id): Path<String>,
-) -> Result<Json<ApprovalRequest>, ApiErr> {
+) -> Result<Json<ApprovalRequest>, ApiFailure> {
     let row = visible_row(&state, &auth, &id).await?;
     Ok(Json(to_view(&state, &row, Some(&auth.0)).await))
 }
 
 // ── Deciding ────────────────────────────────────────────────────
 
-fn require_person(auth: &AuthUser) -> Result<(), ApiErr> {
+fn require_person(auth: &AuthUser) -> Result<(), ApiFailure> {
     if auth.0.auth_source == AuthSource::Session {
         Ok(())
     } else {
-        Err(api_err(
-            StatusCode::FORBIDDEN,
+        Err(forbidden(
             "approval_needs_person",
             "Only a signed-in person can approve or deny a request, not an API token",
         ))
     }
 }
 
-fn not_pending() -> ApiErr {
-    api_err(
-        StatusCode::CONFLICT,
+fn not_pending() -> ApiFailure {
+    conflict(
         "approval_request_not_pending",
         "This request was already approved, denied or expired",
     )
@@ -789,15 +772,14 @@ pub async fn approve_approval_request(
     auth: AuthUser,
     Path(id): Path<String>,
     request: Request,
-) -> Result<Json<ApprovalRequest>, ApiErr> {
+) -> Result<Json<ApprovalRequest>, ApiFailure> {
     require_person(&auth)?;
     let row = visible_row(&state, &auth, &id).await?;
     if row.get::<String, _>("status") != "pending" {
         return Err(not_pending());
     }
     if !can_approve(&state, &auth.0, &row).await {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "approval_not_allowed",
             "You cannot do this yourself, so you cannot approve it",
         ));
@@ -821,7 +803,7 @@ pub async fn approve_approval_request(
     }
     let summary: String = row.get("summary");
     let token_name: String = row.get("token_name");
-    if let Err(e) = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         "approval_request_approved",
@@ -829,10 +811,7 @@ pub async fn approve_approval_request(
         Some(&id),
         Some(&format!("call={summary}, token={token_name}")),
     )
-    .await
-    {
-        error!(error = %e, "failed to write audit log for an approval");
-    }
+    .await;
 
     // The token must still work now, not only when it asked.
     let token_id: String = row.get("token_id");
@@ -853,8 +832,7 @@ pub async fn approve_approval_request(
             body.to_string().as_bytes(),
         )
         .await?;
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "approval_token_invalid",
             "The token that asked was revoked or expired, so the call did not run",
         ));
@@ -973,7 +951,7 @@ async fn finish(
     result_status: u16,
     content_type: Option<&str>,
     body: &[u8],
-) -> Result<(), ApiErr> {
+) -> Result<(), ApiFailure> {
     let sealed = if body.is_empty() {
         None
     } else {
@@ -1005,7 +983,7 @@ pub async fn deny_approval_request(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path(id): Path<String>,
-) -> Result<Json<ApprovalRequest>, ApiErr> {
+) -> Result<Json<ApprovalRequest>, ApiFailure> {
     require_person(&auth)?;
     let row = visible_row(&state, &auth, &id).await?;
     if row.get::<String, _>("status") != "pending" {
@@ -1014,8 +992,7 @@ pub async fn deny_approval_request(
     // The token's owner may always say no to their own agent.
     let own = owns(&row, &auth.0.user_id);
     if !own && !can_approve(&state, &auth.0, &row).await {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "approval_not_allowed",
             "You cannot do this yourself, so you cannot decide on it",
         ));
@@ -1037,7 +1014,7 @@ pub async fn deny_approval_request(
     }
     let summary: String = row.get("summary");
     let token_name: String = row.get("token_name");
-    if let Err(e) = write_audit_log(
+    crate::store::audit_event(
         pool,
         Some(&auth.0.user_id),
         "approval_request_denied",
@@ -1045,10 +1022,7 @@ pub async fn deny_approval_request(
         Some(&id),
         Some(&format!("call={summary}, token={token_name}")),
     )
-    .await
-    {
-        error!(error = %e, "failed to write audit log for a denial");
-    }
+    .await;
     let row = load_row(pool, &id)
         .await
         .map_err(store_error("Failed to load the approval request"))?

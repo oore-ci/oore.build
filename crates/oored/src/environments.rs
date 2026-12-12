@@ -26,10 +26,9 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, ApproverRole, CreateProjectEnvironmentRequest, CreatePromotionRequest,
-    EnvironmentApprover, EnvironmentApprovers, EnvironmentApproversInput, EnvironmentPromotion,
+    ApproverRole, CreateProjectEnvironmentRequest, CreatePromotionRequest, EnvironmentApprover,
+    EnvironmentApprovers, EnvironmentApproversInput, EnvironmentPromotion,
     ListProjectEnvironmentsResponse, OkResponse, ProjectEnvironment, ProjectRole,
     PromotionDecisionRequest, PromotionState, Release, ReleaseApprovalGate, ReleasePolicy,
     ReleaseState, ReleaseStore, UpdateProjectEnvironmentRequest,
@@ -50,9 +49,10 @@ use crate::releases::{
     user_actor,
 };
 use crate::session::AuthSource;
-use crate::util::{api_err, now_unix};
-
-use crate::util::ApiResult;
+use crate::util::{
+    ApiFailure, ApiResult, SqliteRowExt, bad_gateway, bad_request, clean_text, conflict, forbidden,
+    internal_err, is_unique_violation, not_found, now_unix,
+};
 
 /// Environments one project may define.
 const MAX_ENVIRONMENTS: i64 = 12;
@@ -105,29 +105,22 @@ impl EnvironmentError {
         }
     }
 
-    pub fn into_api(self) -> (StatusCode, Json<ApiError>) {
+    pub fn into_api(self) -> ApiFailure {
         match self {
-            Self::NotFound(message) => api_err(StatusCode::NOT_FOUND, "not_found", message),
-            Self::Invalid(message) => api_err(StatusCode::BAD_REQUEST, "invalid_input", message),
-            Self::Forbidden(message) => {
-                api_err(StatusCode::FORBIDDEN, "permission_denied", message)
-            }
-            Self::Conflict { code, message } => api_err(StatusCode::CONFLICT, code, message),
+            Self::NotFound(message) => not_found("not_found", message),
+            Self::Invalid(message) => bad_request("invalid_input", message),
+            Self::Forbidden(message) => forbidden("permission_denied", message),
+            Self::Conflict { code, message } => conflict(code, message),
             Self::Store(error) => {
                 warn!(error = %error, "store rejected promotion");
-                api_err(
-                    StatusCode::BAD_GATEWAY,
+                bad_gateway(
                     "store_rejected",
                     format!("The store did not accept the promotion: {}", short(&error)),
                 )
             }
             Self::Db(error) => {
                 error!(error = %error, "environment store error");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to update environments",
-                )
+                internal_err("store_error", "Failed to update environments")
             }
         }
     }
@@ -135,13 +128,7 @@ impl EnvironmentError {
 
 /// One line of an error, short enough for a reason column.
 fn short(error: &anyhow::Error) -> String {
-    format!("{error:#}")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(MAX_REASON_LEN)
-        .collect()
+    clean_text(&format!("{error:#}"), MAX_REASON_LEN)
 }
 
 fn clean_reason(reason: Option<&str>) -> Option<String> {
@@ -493,13 +480,13 @@ fn row_to_environment(row: &SqliteRow) -> Result<ProjectEnvironment, Environment
         position: row.get("position"),
         store,
         track: row.get("track"),
-        approval_required: row.get::<i64, _>("approval_required") != 0,
+        approval_required: row.flag("approval_required"),
         approvers: EnvironmentApprovers {
             role: approver_role,
             users: Vec::new(),
         },
         rollout_policy,
-        submit_for_review: row.get::<i64, _>("submit_for_review") != 0,
+        submit_for_review: row.flag("submit_for_review"),
         latest_release: None,
         promotable: true,
         created_at: row.get("created_at"),
@@ -676,13 +663,9 @@ async fn audit(
     resource_id: &str,
     details: serde_json::Value,
 ) {
-    let actor_id = match actor {
-        ReleaseActor::User { user_id, .. } => Some(user_id.as_str()),
-        ReleaseActor::System => None,
-    };
     crate::store::audit_event(
         pool,
-        actor_id,
+        actor_id(actor),
         action,
         resource_type,
         Some(resource_id),
@@ -705,8 +688,16 @@ fn actor_id(actor: &ReleaseActor) -> Option<&str> {
     }
 }
 
-fn unique_violation(error: &sqlx::Error) -> bool {
-    matches!(error, sqlx::Error::Database(db) if db.is_unique_violation())
+fn env_audit_fields(env: &ProjectEnvironment) -> serde_json::Value {
+    serde_json::json!({
+        "name": env.name,
+        "track": env.track,
+        "approval_required": env.approval_required,
+        "approvers": approvers_audit(&env.approvers),
+        "rollout_policy": env.rollout_policy,
+        "submit_for_review": env.submit_for_review,
+        "position": env.position,
+    })
 }
 
 // ── Environments ────────────────────────────────────────────────
@@ -769,7 +760,7 @@ pub(crate) async fn create_environment(
     .execute(&mut *tx)
     .await;
     if let Err(error) = inserted {
-        return Err(if unique_violation(&error) {
+        return Err(if is_unique_violation(&error) {
             EnvironmentError::conflict(
                 "environment_exists",
                 "Another environment already uses this key, or this store and track",
@@ -893,7 +884,7 @@ pub(crate) async fn update_environment(
     .execute(&mut *tx)
     .await;
     match updated {
-        Err(error) if unique_violation(&error) => {
+        Err(error) if is_unique_violation(&error) => {
             return Err(EnvironmentError::conflict(
                 "environment_exists",
                 "Another environment already uses this store and track",
@@ -917,24 +908,8 @@ pub(crate) async fn update_environment(
             "actor_email": actor_email(actor),
             "project_id": project_id,
             "key": environment.key,
-            "before": {
-                "name": current.name,
-                "track": current.track,
-                "approval_required": current.approval_required,
-                "approvers": approvers_audit(&current.approvers),
-                "rollout_policy": current.rollout_policy,
-                "submit_for_review": current.submit_for_review,
-                "position": current.position,
-            },
-            "after": {
-                "name": environment.name,
-                "track": environment.track,
-                "approval_required": environment.approval_required,
-                "approvers": approvers_audit(&environment.approvers),
-                "rollout_policy": environment.rollout_policy,
-                "submit_for_review": environment.submit_for_review,
-                "position": environment.position,
-            },
+            "before": env_audit_fields(&current),
+            "after": env_audit_fields(&environment),
         }),
     )
     .await;
@@ -1733,10 +1708,7 @@ async fn execute_promotion(
 
 // ── HTTP handlers ───────────────────────────────────────────────
 
-async fn require_project_exists(
-    state: &AppState,
-    project_id: &str,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+async fn require_project_exists(state: &AppState, project_id: &str) -> Result<(), ApiFailure> {
     let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM projects WHERE id = ?1")
         .bind(project_id)
         .fetch_optional(&state.db)
@@ -1744,11 +1716,7 @@ async fn require_project_exists(
         .map_err(|error| EnvironmentError::from(error).into_api())?;
     match exists {
         Some(_) => Ok(()),
-        None => Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Project not found",
-        )),
+        None => Err(not_found("not_found", "Project not found")),
     }
 }
 
@@ -1757,7 +1725,7 @@ async fn role_with(
     auth: &AuthUser,
     project_id: &str,
     permission: ProjectPermission,
-) -> Result<EffectiveProjectRole, (StatusCode, Json<ApiError>)> {
+) -> Result<EffectiveProjectRole, ApiFailure> {
     let role = project_role(state, auth, project_id).await?;
     require_project_permission(&role, ProjectPermission::Read)?;
     require_project_exists(state, project_id).await?;
@@ -1895,7 +1863,7 @@ pub async fn get_promotion_readiness(
             .fetch_optional(&state.db)
             .await
             .map_err(|error| EnvironmentError::from(error).into_api())?
-            .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
+            .ok_or_else(|| not_found("not_found", "Build not found"))?;
     let mut items = Vec::new();
     if environment.store == ReleaseStore::AppStore && environment.track == "app_store" {
         let source = find_source_release(&state.db, &query.build_id, &environment)
@@ -1999,1069 +1967,13 @@ async fn decide(
 mod tests {
     use std::assert_matches;
 
+    use axum::http::StatusCode;
     use oore_contract::ProjectRole;
 
     use super::*;
     use crate::releases::tests::{FakeStore, new_release, pool};
     use crate::releases::{create_release, load_release, run_rollout_tick};
     use crate::scheduler::Scheduler;
-
-    fn developer() -> (EffectiveProjectRole, ReleaseActor) {
-        (
-            EffectiveProjectRole::Member(ProjectRole::Developer),
-            ReleaseActor::User {
-                user_id: "u1".into(),
-                email: "dev@example.com".into(),
-            },
-        )
-    }
-
-    fn maintainer() -> (EffectiveProjectRole, ReleaseActor) {
-        (
-            EffectiveProjectRole::Member(ProjectRole::Maintainer),
-            ReleaseActor::User {
-                user_id: "u2".into(),
-                email: "lead@example.com".into(),
-            },
-        )
-    }
-
-    async fn setup() -> SqlitePool {
-        let pool = pool().await;
-        sqlx::query(
-            "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
-             VALUES ('u2', 'lead@example.com', 'sub2', 'developer', 0, 0)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        pool
-    }
-
-    fn environment(
-        key: &str,
-        track: &str,
-        approval_required: bool,
-    ) -> CreateProjectEnvironmentRequest {
-        CreateProjectEnvironmentRequest {
-            key: key.into(),
-            name: format!("{}{}", key[..1].to_uppercase(), &key[1..]),
-            store: ReleaseStore::GooglePlay,
-            track: track.into(),
-            approval_required,
-            rollout_policy: Some(ReleasePolicy {
-                // Play stages only production and open testing.
-                steps: if play_track_stages(track) {
-                    vec![0.1, 0.5, 1.0]
-                } else {
-                    vec![1.0]
-                },
-                interval_hours: 12.0,
-                ..ReleasePolicy::default()
-            }),
-            submit_for_review: false,
-            approvers: None,
-        }
-    }
-
-    /// A runner upload to the internal track, recorded as complete.
-    async fn internal_upload(deps: ReleaseDeps<'_>) -> Release {
-        create_release(
-            deps,
-            NewRelease {
-                state: ReleaseState::Complete,
-                rollout_fraction: 1.0,
-                ..new_release("internal", ReleasePolicy::default())
-            },
-            &ReleaseActor::System,
-            Some("uploaded by the runner"),
-        )
-        .await
-        .unwrap()
-    }
-
-    async fn count(pool: &SqlitePool, sql: &str) -> i64 {
-        sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_string()))
-            .fetch_one(pool)
-            .await
-            .unwrap()
-    }
-
-    #[tokio::test]
-    async fn promoting_to_production_creates_the_release_with_its_policy_without_a_build() {
-        let pool = setup().await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let (role, actor) = maintainer();
-        let internal = create_environment(
-            &pool,
-            "p1",
-            &actor,
-            environment("internal", "internal", false),
-        )
-        .await
-        .unwrap();
-        let production = create_environment(
-            &pool,
-            "p1",
-            &actor,
-            environment("production", "production", false),
-        )
-        .await
-        .unwrap();
-        assert_eq!((internal.position, production.position), (0, 1));
-
-        let source = internal_upload(deps).await;
-        // An upload to a track an environment targets lands in it.
-        assert_eq!(source.environment_id.as_deref(), Some(internal.id.as_str()));
-        let builds_before = count(&pool, "SELECT COUNT(*) FROM builds").await;
-
-        let promotion = request_promotion(
-            deps,
-            "p1",
-            &role,
-            &actor,
-            CreatePromotionRequest {
-                build_id: "b1".into(),
-                environment_id: production.id.clone(),
-                reason: Some("QA signed off".into()),
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(promotion.state, PromotionState::Completed);
-        assert_eq!(
-            promotion.source_environment_name.as_deref(),
-            Some("Internal")
-        );
-        assert_eq!(
-            *store.promotions.lock().unwrap(),
-            vec![(source.id.clone(), "production".to_string(), Some(0.1))]
-        );
-
-        let release = load_release(&pool, promotion.release_id.as_deref().unwrap())
-            .await
-            .unwrap();
-        assert_eq!(release.build_id.as_deref(), Some("b1"));
-        assert_eq!(release.track, "production");
-        assert_eq!(release.version_code, Some(120));
-        assert_eq!(
-            release.environment_id.as_deref(),
-            Some(production.id.as_str())
-        );
-        assert_eq!(release.environment_name.as_deref(), Some("Production"));
-        assert_eq!(
-            release.promoted_from_release_id.as_deref(),
-            Some(source.id.as_str())
-        );
-        assert_eq!(release.state, ReleaseState::Rolling);
-        assert_eq!(release.rollout_fraction, 0.1);
-        assert_eq!(release.policy, production.rollout_policy);
-        assert_eq!(
-            count(&pool, "SELECT COUNT(*) FROM builds").await,
-            builds_before
-        );
-
-        // The rollout monitor drives it on the environment's schedule.
-        let due = release.next_step_at.unwrap();
-        assert_eq!(due - release.created_at, 12 * 3600);
-        run_rollout_tick(deps, due, 100).await.unwrap();
-        assert_eq!(
-            load_release(&pool, &release.id)
-                .await
-                .unwrap()
-                .rollout_fraction,
-            0.5
-        );
-
-        for action in ["promotion_requested", "promotion_completed"] {
-            let audits = count(
-                &pool,
-                &format!(
-                    "SELECT COUNT(*) FROM audit_logs WHERE action = '{action}' AND actor_id = 'u2' \
-                     AND resource_type = 'environment_promotion'"
-                ),
-            )
-            .await;
-            assert_eq!(audits, 1, "{action}");
-        }
-
-        // Promoting the same build again is refused.
-        let again = request_promotion(
-            deps,
-            "p1",
-            &role,
-            &actor,
-            CreatePromotionRequest {
-                build_id: "b1".into(),
-                environment_id: production.id.clone(),
-                reason: None,
-            },
-        )
-        .await;
-        assert_matches!(
-            again,
-            Err(EnvironmentError::Conflict {
-                code: "already_in_environment",
-                ..
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn an_approval_holds_the_store_change_until_a_maintainer_approves() {
-        let pool = setup().await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let (lead_role, lead) = maintainer();
-        let (dev_role, dev) = developer();
-        let production = create_environment(
-            &pool,
-            "p1",
-            &lead,
-            environment("production", "production", true),
-        )
-        .await
-        .unwrap();
-        internal_upload(deps).await;
-        let request = || CreatePromotionRequest {
-            build_id: "b1".into(),
-            environment_id: production.id.clone(),
-            reason: None,
-        };
-
-        let pending = request_promotion(deps, "p1", &dev_role, &dev, request())
-            .await
-            .unwrap();
-        assert_eq!(pending.state, PromotionState::Pending);
-        assert!(!pending.can_decide);
-        assert!(store.promotions.lock().unwrap().is_empty());
-        assert_matches!(
-            request_promotion(deps, "p1", &dev_role, &dev, request()).await,
-            Err(EnvironmentError::Conflict {
-                code: "promotion_pending",
-                ..
-            })
-        );
-        assert_matches!(
-            decide_promotion(deps, "p1", &pending.id, &dev_role, &dev, true, None).await,
-            Err(EnvironmentError::Forbidden(_))
-        );
-
-        let approved =
-            decide_promotion(deps, "p1", &pending.id, &lead_role, &lead, true, Some("Go"))
-                .await
-                .unwrap();
-        assert_eq!(approved.state, PromotionState::Completed);
-        assert_eq!(
-            approved.decided_by_email.as_deref(),
-            Some("lead@example.com")
-        );
-        assert_eq!(store.promotions.lock().unwrap().len(), 1);
-        let release = load_release(&pool, approved.release_id.as_deref().unwrap())
-            .await
-            .unwrap();
-        // The promotion was the approval; the release itself is not gated again.
-        assert!(!release.awaiting_approval);
-        assert_matches!(
-            decide_promotion(deps, "p1", &pending.id, &lead_role, &lead, true, None).await,
-            Err(EnvironmentError::Conflict {
-                code: "promotion_not_pending",
-                ..
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn a_rejected_promotion_never_reaches_the_store() {
-        let pool = setup().await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let (lead_role, lead) = maintainer();
-        let (dev_role, dev) = developer();
-        let beta = create_environment(&pool, "p1", &lead, environment("beta", "open", true))
-            .await
-            .unwrap();
-        internal_upload(deps).await;
-        let pending = request_promotion(
-            deps,
-            "p1",
-            &dev_role,
-            &dev,
-            CreatePromotionRequest {
-                build_id: "b1".into(),
-                environment_id: beta.id.clone(),
-                reason: None,
-            },
-        )
-        .await
-        .unwrap();
-        let rejected = decide_promotion(
-            deps,
-            "p1",
-            &pending.id,
-            &lead_role,
-            &lead,
-            false,
-            Some("crash in onboarding"),
-        )
-        .await
-        .unwrap();
-        assert_eq!(rejected.state, PromotionState::Rejected);
-        assert_eq!(
-            rejected.decision_reason.as_deref(),
-            Some("crash in onboarding")
-        );
-        assert!(store.promotions.lock().unwrap().is_empty());
-        assert_eq!(count(&pool, "SELECT COUNT(*) FROM releases").await, 1);
-    }
-
-    #[tokio::test]
-    async fn developers_cannot_promote_straight_into_an_environment() {
-        let pool = setup().await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let (_, lead) = maintainer();
-        let (dev_role, dev) = developer();
-        let production = create_environment(
-            &pool,
-            "p1",
-            &lead,
-            environment("production", "production", false),
-        )
-        .await
-        .unwrap();
-        internal_upload(deps).await;
-        let result = request_promotion(
-            deps,
-            "p1",
-            &dev_role,
-            &dev,
-            CreatePromotionRequest {
-                build_id: "b1".into(),
-                environment_id: production.id,
-                reason: None,
-            },
-        )
-        .await;
-        assert_matches!(result, Err(EnvironmentError::Forbidden(_)));
-        let viewer = EffectiveProjectRole::Member(ProjectRole::Viewer);
-        let list = list_environments(
-            &pool,
-            "p1",
-            Viewer {
-                role: &viewer,
-                user_id: None,
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(list.environments.len(), 1);
-        assert!(list.promotions.is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_store_rejection_fails_the_promotion_and_allows_a_retry() {
-        let pool = setup().await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let (role, actor) = maintainer();
-        let internal = create_environment(
-            &pool,
-            "p1",
-            &actor,
-            environment("internal", "internal", false),
-        )
-        .await
-        .unwrap();
-        let production = create_environment(
-            &pool,
-            "p1",
-            &actor,
-            environment("production", "production", false),
-        )
-        .await
-        .unwrap();
-        internal_upload(deps).await;
-        let request = || CreatePromotionRequest {
-            build_id: "b1".into(),
-            environment_id: production.id.clone(),
-            reason: None,
-        };
-
-        *store.promote_fails.lock().unwrap() = true;
-        let failed = request_promotion(deps, "p1", &role, &actor, request()).await;
-        assert_matches!(failed, Err(EnvironmentError::Store(_)));
-        let list = list_environments(
-            &pool,
-            "p1",
-            Viewer {
-                role: &role,
-                user_id: None,
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(list.promotions.len(), 1);
-        assert_eq!(list.promotions[0].state, PromotionState::Failed);
-        assert!(
-            list.promotions[0]
-                .error
-                .as_deref()
-                .unwrap()
-                .contains("lower than production")
-        );
-        assert_eq!(count(&pool, "SELECT COUNT(*) FROM releases").await, 1);
-
-        *store.promote_fails.lock().unwrap() = false;
-        let retried = request_promotion(deps, "p1", &role, &actor, request())
-            .await
-            .unwrap();
-        assert_eq!(retried.state, PromotionState::Completed);
-
-        // Internal has no staged rollout: a promotion back there is complete.
-        sqlx::query(
-            "INSERT INTO builds (id, project_id, pipeline_id, build_number, status, trigger_type, queued_at, created_at, updated_at) \
-             VALUES ('b2', 'p1', 'pl1', 8, 'succeeded', 'manual', 0, 0, 0)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        create_release(
-            deps,
-            NewRelease {
-                build_id: Some("b2".into()),
-                version_code: Some(121),
-                ..new_release("open", ReleasePolicy::default())
-            },
-            &ReleaseActor::System,
-            None,
-        )
-        .await
-        .unwrap();
-        let back = request_promotion(
-            deps,
-            "p1",
-            &role,
-            &actor,
-            CreatePromotionRequest {
-                build_id: "b2".into(),
-                environment_id: internal.id.clone(),
-                reason: None,
-            },
-        )
-        .await
-        .unwrap();
-        let release = load_release(&pool, back.release_id.as_deref().unwrap())
-            .await
-            .unwrap();
-        assert_eq!(
-            (release.state, release.rollout_fraction),
-            (ReleaseState::Complete, 1.0)
-        );
-        assert_eq!(store.promotions.lock().unwrap().last().unwrap().2, None);
-    }
-
-    #[tokio::test]
-    async fn a_build_without_a_live_play_release_cannot_be_promoted() {
-        let pool = setup().await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let (role, actor) = maintainer();
-        let production = create_environment(
-            &pool,
-            "p1",
-            &actor,
-            environment("production", "production", false),
-        )
-        .await
-        .unwrap();
-        let result = request_promotion(
-            deps,
-            "p1",
-            &role,
-            &actor,
-            CreatePromotionRequest {
-                build_id: "b1".into(),
-                environment_id: production.id,
-                reason: None,
-            },
-        )
-        .await;
-        assert_matches!(
-            result,
-            Err(EnvironmentError::Conflict {
-                code: "no_source_release",
-                ..
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn releases_of_projects_without_environments_are_unchanged() {
-        let pool = setup().await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let release = create_release(
-            deps,
-            new_release("production", ReleasePolicy::default()),
-            &ReleaseActor::System,
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(release.environment_id, None);
-        assert_eq!(release.promoted_from_release_id, None);
-        let json = serde_json::to_value(&release).unwrap();
-        assert!(json.get("environment_id").is_none());
-    }
-
-    #[tokio::test]
-    async fn staged_rollouts_are_refused_on_play_tracks_that_cannot_stage() {
-        let pool = setup().await;
-        let (_, actor) = maintainer();
-        let staged = || {
-            Some(ReleasePolicy {
-                steps: vec![0.1, 1.0],
-                ..ReleasePolicy::default()
-            })
-        };
-        for track in ["closed", "qa-team", "internal"] {
-            let request = CreateProjectEnvironmentRequest {
-                rollout_policy: staged(),
-                ..environment("qa", track, false)
-            };
-            let Err(EnvironmentError::Invalid(message)) =
-                create_environment(&pool, "p1", &actor, request).await
-            else {
-                panic!("a staged rollout on {track} was accepted");
-            };
-            assert!(message.contains("production and open testing"), "{message}");
-        }
-
-        // Left out, the policy on such a track is a full release.
-        let qa = create_environment(
-            &pool,
-            "p1",
-            &actor,
-            CreateProjectEnvironmentRequest {
-                rollout_policy: None,
-                ..environment("qa", "qa-team", false)
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(qa.rollout_policy.steps, vec![1.0]);
-
-        // Production and open testing keep their steps.
-        let beta = create_environment(&pool, "p1", &actor, environment("beta", "open", false))
-            .await
-            .unwrap();
-        assert_eq!(beta.rollout_policy.steps, vec![0.1, 0.5, 1.0]);
-
-        // Moving a staged environment to a closed track: an explicit staged
-        // policy is refused, a policy left out becomes a full release.
-        let refused = update_environment(
-            &pool,
-            "p1",
-            &beta.id,
-            &actor,
-            UpdateProjectEnvironmentRequest {
-                track: Some("closed".into()),
-                rollout_policy: staged(),
-                ..UpdateProjectEnvironmentRequest::default()
-            },
-        )
-        .await;
-        assert_matches!(refused, Err(EnvironmentError::Invalid(_)));
-        let moved = update_environment(
-            &pool,
-            "p1",
-            &beta.id,
-            &actor,
-            UpdateProjectEnvironmentRequest {
-                track: Some("closed".into()),
-                ..UpdateProjectEnvironmentRequest::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(moved.track, "closed");
-        assert_eq!(moved.rollout_policy.steps, vec![1.0]);
-    }
-
-    #[tokio::test]
-    async fn promotions_release_in_full_on_play_tracks_that_cannot_stage() {
-        let pool = setup().await;
-        let (_, actor) = maintainer();
-        let mut environment = create_environment(
-            &pool,
-            "p1",
-            &actor,
-            environment("prod", "production", false),
-        )
-        .await
-        .unwrap();
-        environment.rollout_policy.steps = vec![0.1, 1.0];
-        environment.track = "qa-team".into();
-        // Saved before the check: still a full release, not a Play refusal.
-        assert_eq!(
-            initial_rollout(&environment),
-            (ReleaseState::Complete, 1.0, None)
-        );
-        environment.track = "production".into();
-        assert_eq!(
-            initial_rollout(&environment),
-            (ReleaseState::Rolling, 0.1, Some(0.1))
-        );
-        // App Store phased releases are not Play tracks.
-        environment.store = ReleaseStore::AppStore;
-        environment.track = APP_STORE_TRACK.into();
-        assert_eq!(
-            initial_rollout(&environment),
-            (ReleaseState::Rolling, 0.1, Some(0.1))
-        );
-    }
-
-    #[tokio::test]
-    async fn environment_settings_are_validated() {
-        let pool = setup().await;
-        let (_, actor) = maintainer();
-        let mut bad_key = environment("Prod", "production", false);
-        bad_key.key = "Prod".into();
-        assert_matches!(
-            create_environment(&pool, "p1", &actor, bad_key).await,
-            Err(EnvironmentError::Invalid(_))
-        );
-        let mut gated = environment("production", "production", false);
-        gated.rollout_policy.as_mut().unwrap().approval = ReleaseApprovalGate::BeforeProduction;
-        assert_matches!(
-            create_environment(&pool, "p1", &actor, gated).await,
-            Err(EnvironmentError::Invalid(_))
-        );
-        create_environment(
-            &pool,
-            "p1",
-            &actor,
-            environment("production", "production", false),
-        )
-        .await
-        .unwrap();
-        assert_matches!(
-            create_environment(
-                &pool,
-                "p1",
-                &actor,
-                environment("prod", "production", false)
-            )
-            .await,
-            Err(EnvironmentError::Conflict {
-                code: "environment_exists",
-                ..
-            })
-        );
-        let beta = create_environment(&pool, "p1", &actor, environment("beta", "open", false))
-            .await
-            .unwrap();
-        let updated = update_environment(
-            &pool,
-            "p1",
-            &beta.id,
-            &actor,
-            UpdateProjectEnvironmentRequest {
-                approval_required: Some(true),
-                position: Some(0),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert!(updated.approval_required);
-        assert_eq!(updated.key, "beta");
-        delete_environment(&pool, "p1", &beta.id, &actor)
-            .await
-            .unwrap();
-        assert_matches!(
-            load_environment(&pool, "p1", &beta.id).await,
-            Err(EnvironmentError::NotFound(_))
-        );
-    }
-
-    async fn audit_details(
-        pool: &SqlitePool,
-        action: &str,
-        resource_id: &str,
-    ) -> serde_json::Value {
-        let details: String = sqlx::query_scalar(
-            "SELECT details FROM audit_logs WHERE action = ?1 AND resource_id = ?2 \
-             ORDER BY id DESC LIMIT 1",
-        )
-        .bind(action)
-        .bind(resource_id)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        serde_json::from_str(&details).unwrap()
-    }
-
-    async fn promotion_state(pool: &SqlitePool, id: &str) -> (String, Option<String>) {
-        sqlx::query_as("SELECT state, COALESCE(error, decision_reason) FROM environment_promotions WHERE id = ?1")
-            .bind(id)
-            .fetch_one(pool)
-            .await
-            .unwrap()
-    }
-
-    /// A pending promotion into `environment_id`, forced into `promoting`
-    /// as if the daemon stopped during the store call.
-    async fn stuck_promotion(deps: ReleaseDeps<'_>, environment_id: &str) -> String {
-        let (dev_role, dev) = developer();
-        let pending = request_promotion(
-            deps,
-            "p1",
-            &dev_role,
-            &dev,
-            CreatePromotionRequest {
-                build_id: "b1".into(),
-                environment_id: environment_id.into(),
-                reason: None,
-            },
-        )
-        .await
-        .unwrap();
-        sqlx::query("UPDATE environment_promotions SET state = 'promoting' WHERE id = ?1")
-            .bind(&pending.id)
-            .execute(deps.pool)
-            .await
-            .unwrap();
-        pending.id
-    }
-
-    #[tokio::test]
-    async fn the_daemon_start_fails_promotions_a_restart_interrupted() {
-        let pool = setup().await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let (_, lead) = maintainer();
-        let production = create_environment(
-            &pool,
-            "p1",
-            &lead,
-            environment("production", "production", true),
-        )
-        .await
-        .unwrap();
-        internal_upload(deps).await;
-        let stuck = stuck_promotion(deps, &production.id).await;
-
-        assert_eq!(fail_interrupted_promotions(&pool).await.unwrap(), 1);
-        let (state, error) = promotion_state(&pool, &stuck).await;
-        assert_eq!(state, "failed");
-        assert!(error.unwrap().contains("Interrupted by daemon restart"));
-        assert!(
-            audit_details(&pool, "promotion_failed", &stuck).await["error"]
-                .as_str()
-                .unwrap()
-                .contains("daemon restart")
-        );
-        assert_eq!(fail_interrupted_promotions(&pool).await.unwrap(), 0);
-        assert!(store.promotions.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn deleting_an_environment_settles_its_open_promotions() {
-        let pool = setup().await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let (_, lead) = maintainer();
-        let (dev_role, dev) = developer();
-        let beta = create_environment(&pool, "p1", &lead, environment("beta", "open", true))
-            .await
-            .unwrap();
-        let production = create_environment(
-            &pool,
-            "p1",
-            &lead,
-            environment("production", "production", true),
-        )
-        .await
-        .unwrap();
-        internal_upload(deps).await;
-
-        // A row left in `promoting` no longer blocks the delete.
-        let stuck = stuck_promotion(deps, &production.id).await;
-        delete_environment(&pool, "p1", &production.id, &lead)
-            .await
-            .unwrap();
-        assert_eq!(
-            audit_details(&pool, "promotion_failed", &stuck).await["environment"],
-            "production"
-        );
-        assert_eq!(
-            count(&pool, "SELECT COUNT(*) FROM environment_promotions").await,
-            0
-        );
-
-        // A pending promotion is rejected, with an audit entry, first.
-        let pending = request_promotion(
-            deps,
-            "p1",
-            &dev_role,
-            &dev,
-            CreatePromotionRequest {
-                build_id: "b1".into(),
-                environment_id: beta.id.clone(),
-                reason: None,
-            },
-        )
-        .await
-        .unwrap();
-        delete_environment(&pool, "p1", &beta.id, &lead)
-            .await
-            .unwrap();
-        let rejected = audit_details(&pool, "promotion_rejected", &pending.id).await;
-        assert_eq!(rejected["reason"], "environment deleted");
-        assert_eq!(rejected["environment"], "beta");
-        assert!(store.promotions.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_promotion_running_now_still_blocks_the_delete() {
-        let pool = setup().await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let (_, lead) = maintainer();
-        let production = create_environment(
-            &pool,
-            "p1",
-            &lead,
-            environment("production", "production", true),
-        )
-        .await
-        .unwrap();
-        internal_upload(deps).await;
-        let stuck = stuck_promotion(deps, &production.id).await;
-        let lock = promotion_lock("b1", &production.id);
-        let held = lock.lock().await;
-        assert_matches!(
-            delete_environment(&pool, "p1", &production.id, &lead).await,
-            Err(EnvironmentError::Conflict {
-                code: "promotion_in_progress",
-                ..
-            })
-        );
-        drop(held);
-        assert_eq!(promotion_state(&pool, &stuck).await.0, "promoting");
-    }
-
-    #[tokio::test]
-    async fn self_approval_is_recorded_in_the_audit_log() {
-        let pool = setup().await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let (lead_role, lead) = maintainer();
-        let production = create_environment(
-            &pool,
-            "p1",
-            &lead,
-            environment("production", "production", true),
-        )
-        .await
-        .unwrap();
-        internal_upload(deps).await;
-        let pending = request_promotion(
-            deps,
-            "p1",
-            &lead_role,
-            &lead,
-            CreatePromotionRequest {
-                build_id: "b1".into(),
-                environment_id: production.id.clone(),
-                reason: None,
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(pending.state, PromotionState::Pending);
-        decide_promotion(deps, "p1", &pending.id, &lead_role, &lead, true, None)
-            .await
-            .unwrap();
-        let details = audit_details(&pool, "promotion_approved", &pending.id).await;
-        assert_eq!(details["self_approval"], true);
-        assert_eq!(details["requested_by_id"], "u2");
-        assert_eq!(details["decided_by_id"], "u2");
-    }
-
-    #[tokio::test]
-    async fn an_environment_with_releases_keeps_its_track() {
-        let pool = setup().await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let (_, lead) = maintainer();
-        let internal = create_environment(
-            &pool,
-            "p1",
-            &lead,
-            environment("internal", "internal", false),
-        )
-        .await
-        .unwrap();
-        let unused = create_environment(&pool, "p1", &lead, environment("beta", "open", false))
-            .await
-            .unwrap();
-        internal_upload(deps).await;
-        let moved = |track: &str| UpdateProjectEnvironmentRequest {
-            track: Some(track.into()),
-            ..Default::default()
-        };
-
-        let refused = update_environment(&pool, "p1", &internal.id, &lead, moved("alpha")).await;
-        let Err(error) = refused else {
-            panic!("the track change was accepted");
-        };
-        let (status, Json(body)) = error.into_api();
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert!(body.error.contains("cannot change"), "{}", body.error);
-        // Other settings still change, and so does the track of an unused one.
-        update_environment(
-            &pool,
-            "p1",
-            &internal.id,
-            &lead,
-            UpdateProjectEnvironmentRequest {
-                name: Some("QA".into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        let retracked = update_environment(&pool, "p1", &unused.id, &lead, moved("closed"))
-            .await
-            .unwrap();
-        assert_eq!(retracked.track, "closed");
-    }
-
-    #[tokio::test]
-    async fn a_promotion_that_waited_for_a_deleted_environment_stops_before_the_store() {
-        let pool = setup().await;
-        let (_, lead) = maintainer();
-        let production = create_environment(
-            &pool,
-            "p1",
-            &lead,
-            environment("production", "production", false),
-        )
-        .await
-        .unwrap();
-        delete_environment(&pool, "p1", &production.id, &lead)
-            .await
-            .unwrap();
-        // A call that loaded the environment before the delete, then took the lock.
-        assert_matches!(
-            ensure_not_promoted(&pool, "b1", &production, None).await,
-            Err(EnvironmentError::NotFound(_))
-        );
-    }
-
-    // ── Approvers ───────────────────────────────────────────────
-
-    /// Project members: dev (u1, developer), lead (u2, maintainer), qa (u3,
-    /// developer), ops (u4, maintainer) and guest (u5, viewer).
-    async fn add_members(pool: &SqlitePool) {
-        for (id, email) in [
-            ("u3", "qa@example.com"),
-            ("u4", "ops@example.com"),
-            ("u5", "guest@example.com"),
-        ] {
-            sqlx::query(
-                "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
-                 VALUES (?1, ?2, ?1, 'developer', 0, 0)",
-            )
-            .bind(id)
-            .bind(email)
-            .execute(pool)
-            .await
-            .unwrap();
-        }
-        for (user_id, role) in [
-            ("u1", "developer"),
-            ("u2", "maintainer"),
-            ("u3", "developer"),
-            ("u4", "maintainer"),
-            ("u5", "viewer"),
-        ] {
-            sqlx::query(
-                "INSERT INTO project_members (id, project_id, user_id, role, created_by, created_at, updated_at) \
-                 VALUES (?1, 'p1', ?2, ?3, 'u1', 0, 0)",
-            )
-            .bind(format!("m-{user_id}"))
-            .bind(user_id)
-            .bind(role)
-            .execute(pool)
-            .await
-            .unwrap();
-        }
-    }
 
     fn member(
         role: ProjectRole,
@@ -3077,76 +1989,856 @@ mod tests {
         )
     }
 
-    fn approvers(role: Option<ApproverRole>, user_ids: &[&str]) -> EnvironmentApproversInput {
-        EnvironmentApproversInput {
-            role,
-            user_ids: user_ids.iter().map(|id| id.to_string()).collect(),
+    fn developer() -> (EffectiveProjectRole, ReleaseActor) {
+        member(ProjectRole::Developer, "u1", "dev@example.com")
+    }
+
+    fn maintainer() -> (EffectiveProjectRole, ReleaseActor) {
+        member(ProjectRole::Maintainer, "u2", "lead@example.com")
+    }
+
+    fn environment(
+        key: &str,
+        track: &str,
+        approval_required: bool,
+    ) -> CreateProjectEnvironmentRequest {
+        CreateProjectEnvironmentRequest {
+            key: key.into(),
+            name: format!("{}{}", key[..1].to_uppercase(), &key[1..]),
+            store: ReleaseStore::GooglePlay,
+            track: track.into(),
+            approval_required,
+            rollout_policy: Some(ReleasePolicy {
+                steps: if play_track_stages(track) {
+                    vec![0.1, 0.5, 1.0]
+                } else {
+                    vec![1.0]
+                },
+                interval_hours: 12.0,
+                ..Default::default()
+            }),
+            submit_for_review: false,
+            approvers: None,
         }
     }
 
-    /// A gated production environment with these approvers, a source release
-    /// for b1, and a pending promotion the developer asked for.
-    async fn pending_with(
-        deps: ReleaseDeps<'_>,
-        input: Option<EnvironmentApproversInput>,
-    ) -> (ProjectEnvironment, EnvironmentPromotion) {
-        let (_, lead) = maintainer();
-        let production = create_environment(
-            deps.pool,
-            "p1",
-            &lead,
-            CreateProjectEnvironmentRequest {
-                approvers: input,
-                ..environment("production", "production", true)
-            },
-        )
-        .await
-        .unwrap();
-        internal_upload(deps).await;
-        let (dev_role, dev) = developer();
-        let pending = request_promotion(
-            deps,
-            "p1",
-            &dev_role,
-            &dev,
-            CreatePromotionRequest {
-                build_id: "b1".into(),
-                environment_id: production.id.clone(),
-                reason: None,
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(pending.state, PromotionState::Pending);
-        (production, pending)
+    fn approvers(role: Option<ApproverRole>, user_ids: &[&str]) -> EnvironmentApproversInput {
+        EnvironmentApproversInput {
+            role,
+            user_ids: user_ids.iter().map(|id| (*id).to_string()).collect(),
+        }
     }
 
-    async fn can_decide(pool: &SqlitePool, role: &EffectiveProjectRole, user_id: &str) -> bool {
-        let list = list_environments(
-            pool,
-            "p1",
-            Viewer {
+    struct EnvCtx {
+        pool: SqlitePool,
+        scheduler: Arc<Scheduler>,
+        store: FakeStore,
+    }
+
+    impl EnvCtx {
+        async fn new() -> Self {
+            let pool = pool().await;
+            sqlx::query(
+                "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
+                 VALUES ('u2', 'lead@example.com', 'sub2', 'developer', 0, 0)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            Self {
+                pool,
+                scheduler: Scheduler::new(16),
+                store: FakeStore::default(),
+            }
+        }
+
+        async fn with_members() -> Self {
+            let ctx = Self::new().await;
+            for (id, email) in [
+                ("u3", "qa@example.com"),
+                ("u4", "ops@example.com"),
+                ("u5", "guest@example.com"),
+            ] {
+                sqlx::query(
+                    "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
+                     VALUES (?1, ?2, ?1, 'developer', 0, 0)",
+                )
+                .bind(id)
+                .bind(email)
+                .execute(&ctx.pool)
+                .await
+                .unwrap();
+            }
+            for (user_id, role) in [
+                ("u1", "developer"),
+                ("u2", "maintainer"),
+                ("u3", "developer"),
+                ("u4", "maintainer"),
+                ("u5", "viewer"),
+            ] {
+                sqlx::query(
+                    "INSERT INTO project_members (id, project_id, user_id, role, created_by, created_at, updated_at) \
+                     VALUES (?1, 'p1', ?2, ?3, 'u1', 0, 0)",
+                )
+                .bind(format!("m-{user_id}"))
+                .bind(user_id)
+                .bind(role)
+                .execute(&ctx.pool)
+                .await
+                .unwrap();
+            }
+            ctx
+        }
+
+        fn deps(&self) -> ReleaseDeps<'_> {
+            ReleaseDeps {
+                pool: &self.pool,
+                scheduler: &self.scheduler,
+                store: &self.store,
+            }
+        }
+
+        async fn exec(&self, sql: &str) {
+            sqlx::query(sqlx::AssertSqlSafe(sql.to_string()))
+                .execute(&self.pool)
+                .await
+                .unwrap();
+        }
+
+        async fn count(&self, sql: &str) -> i64 {
+            sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_string()))
+                .fetch_one(&self.pool)
+                .await
+                .unwrap()
+        }
+
+        async fn env(
+            &self,
+            actor: &ReleaseActor,
+            key: &str,
+            track: &str,
+            approval: bool,
+        ) -> ProjectEnvironment {
+            create_environment(&self.pool, "p1", actor, environment(key, track, approval))
+                .await
+                .unwrap()
+        }
+
+        async fn upload(&self) -> Release {
+            create_release(
+                self.deps(),
+                NewRelease {
+                    state: ReleaseState::Complete,
+                    rollout_fraction: 1.0,
+                    ..new_release("internal", Default::default())
+                },
+                &ReleaseActor::System,
+                Some("uploaded by the runner"),
+            )
+            .await
+            .unwrap()
+        }
+
+        async fn promote(
+            &self,
+            role: &EffectiveProjectRole,
+            actor: &ReleaseActor,
+            build_id: &str,
+            environment_id: &str,
+            reason: Option<&str>,
+        ) -> Result<EnvironmentPromotion, EnvironmentError> {
+            request_promotion(
+                self.deps(),
+                "p1",
                 role,
-                user_id: Some(user_id),
-            },
-        )
-        .await
-        .unwrap();
-        list.promotions[0].can_decide
+                actor,
+                CreatePromotionRequest {
+                    build_id: build_id.into(),
+                    environment_id: environment_id.into(),
+                    reason: reason.map(str::to_string),
+                },
+            )
+            .await
+        }
+
+        async fn decide(
+            &self,
+            role: &EffectiveProjectRole,
+            actor: &ReleaseActor,
+            promotion_id: &str,
+            approve: bool,
+            reason: Option<&str>,
+        ) -> Result<EnvironmentPromotion, EnvironmentError> {
+            decide_promotion(
+                self.deps(),
+                "p1",
+                promotion_id,
+                role,
+                actor,
+                approve,
+                reason,
+            )
+            .await
+        }
+
+        async fn list(
+            &self,
+            role: &EffectiveProjectRole,
+            user_id: Option<&str>,
+        ) -> ListProjectEnvironmentsResponse {
+            list_environments(&self.pool, "p1", Viewer { role, user_id })
+                .await
+                .unwrap()
+        }
+
+        async fn can_decide(&self, role: &EffectiveProjectRole, user_id: &str) -> bool {
+            self.list(role, Some(user_id)).await.promotions[0].can_decide
+        }
+
+        async fn pending_with(
+            &self,
+            input: Option<EnvironmentApproversInput>,
+        ) -> (ProjectEnvironment, EnvironmentPromotion) {
+            let (_, lead) = maintainer();
+            let production = create_environment(
+                &self.pool,
+                "p1",
+                &lead,
+                CreateProjectEnvironmentRequest {
+                    approvers: input,
+                    ..environment("production", "production", true)
+                },
+            )
+            .await
+            .unwrap();
+            self.upload().await;
+            let (dev_role, dev) = developer();
+            let pending = self
+                .promote(&dev_role, &dev, "b1", &production.id, None)
+                .await
+                .unwrap();
+            assert_eq!(pending.state, PromotionState::Pending);
+            (production, pending)
+        }
+
+        async fn stuck_promotion(&self, environment_id: &str) -> String {
+            let (dev_role, dev) = developer();
+            let pending = self
+                .promote(&dev_role, &dev, "b1", environment_id, None)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE environment_promotions SET state = 'promoting' WHERE id = ?1")
+                .bind(&pending.id)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+            pending.id
+        }
+
+        async fn audit_details(&self, action: &str, resource_id: &str) -> serde_json::Value {
+            let details: String = sqlx::query_scalar(
+                "SELECT details FROM audit_logs WHERE action = ?1 AND resource_id = ?2 \
+                 ORDER BY id DESC LIMIT 1",
+            )
+            .bind(action)
+            .bind(resource_id)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+            serde_json::from_str(&details).unwrap()
+        }
+
+        async fn promotion_state(&self, id: &str) -> (String, Option<String>) {
+            sqlx::query_as(
+                "SELECT state, COALESCE(error, decision_reason) FROM environment_promotions WHERE id = ?1",
+            )
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+        }
     }
 
     #[tokio::test]
-    async fn only_named_approvers_decide_and_other_maintainers_are_refused() {
-        let pool = setup().await;
-        add_members(&pool).await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
+    async fn promoting_to_production_creates_the_release_with_its_policy_without_a_build() {
+        let ctx = EnvCtx::new().await;
+        let (role, actor) = maintainer();
+        let internal = ctx.env(&actor, "internal", "internal", false).await;
+        let production = ctx.env(&actor, "production", "production", false).await;
+        assert_eq!((internal.position, production.position), (0, 1));
+
+        let source = ctx.upload().await;
+        assert_eq!(source.environment_id.as_deref(), Some(internal.id.as_str()));
+        let builds_before = ctx.count("SELECT COUNT(*) FROM builds").await;
+
+        let promotion = ctx
+            .promote(&role, &actor, "b1", &production.id, Some("QA signed off"))
+            .await
+            .unwrap();
+        assert_eq!(promotion.state, PromotionState::Completed);
+        assert_eq!(
+            promotion.source_environment_name.as_deref(),
+            Some("Internal")
+        );
+        assert_eq!(
+            *ctx.store.promotions.lock().unwrap(),
+            vec![(source.id.clone(), "production".into(), Some(0.1))]
+        );
+
+        let release = load_release(&ctx.pool, promotion.release_id.as_deref().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(release.build_id.as_deref(), Some("b1"));
+        assert_eq!(release.track, "production");
+        assert_eq!(release.version_code, Some(120));
+        assert_eq!(
+            release.environment_id.as_deref(),
+            Some(production.id.as_str())
+        );
+        assert_eq!(release.environment_name.as_deref(), Some("Production"));
+        assert_eq!(
+            release.promoted_from_release_id.as_deref(),
+            Some(source.id.as_str())
+        );
+        assert_eq!(
+            (release.state, release.rollout_fraction),
+            (ReleaseState::Rolling, 0.1)
+        );
+        assert_eq!(release.policy, production.rollout_policy);
+        assert_eq!(
+            ctx.count("SELECT COUNT(*) FROM builds").await,
+            builds_before
+        );
+
+        let due = release.next_step_at.unwrap();
+        assert_eq!(due - release.created_at, 12 * 3600);
+        run_rollout_tick(ctx.deps(), due, 100).await.unwrap();
+        assert_eq!(
+            load_release(&ctx.pool, &release.id)
+                .await
+                .unwrap()
+                .rollout_fraction,
+            0.5
+        );
+
+        for action in ["promotion_requested", "promotion_completed"] {
+            let audits = ctx
+                .count(&format!(
+                    "SELECT COUNT(*) FROM audit_logs WHERE action = '{action}' AND actor_id = 'u2' \
+                     AND resource_type = 'environment_promotion'"
+                ))
+                .await;
+            assert_eq!(audits, 1, "{action}");
+        }
+
+        assert_matches!(
+            ctx.promote(&role, &actor, "b1", &production.id, None).await,
+            Err(EnvironmentError::Conflict {
+                code: "already_in_environment",
+                ..
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn an_approval_holds_the_store_change_until_a_maintainer_approves() {
+        let ctx = EnvCtx::new().await;
+        let (lead_role, lead) = maintainer();
+        let (dev_role, dev) = developer();
+        let production = ctx.env(&lead, "production", "production", true).await;
+        ctx.upload().await;
+
+        let pending = ctx
+            .promote(&dev_role, &dev, "b1", &production.id, None)
+            .await
+            .unwrap();
+        assert_eq!(pending.state, PromotionState::Pending);
+        assert!(!pending.can_decide);
+        assert!(ctx.store.promotions.lock().unwrap().is_empty());
+        assert_matches!(
+            ctx.promote(&dev_role, &dev, "b1", &production.id, None)
+                .await,
+            Err(EnvironmentError::Conflict {
+                code: "promotion_pending",
+                ..
+            })
+        );
+        assert_matches!(
+            ctx.decide(&dev_role, &dev, &pending.id, true, None).await,
+            Err(EnvironmentError::Forbidden(_))
+        );
+
+        let approved = ctx
+            .decide(&lead_role, &lead, &pending.id, true, Some("Go"))
+            .await
+            .unwrap();
+        assert_eq!(approved.state, PromotionState::Completed);
+        assert_eq!(
+            approved.decided_by_email.as_deref(),
+            Some("lead@example.com")
+        );
+        assert_eq!(ctx.store.promotions.lock().unwrap().len(), 1);
+        let release = load_release(&ctx.pool, approved.release_id.as_deref().unwrap())
+            .await
+            .unwrap();
+        assert!(!release.awaiting_approval);
+        assert_matches!(
+            ctx.decide(&lead_role, &lead, &pending.id, true, None).await,
+            Err(EnvironmentError::Conflict {
+                code: "promotion_not_pending",
+                ..
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rejected_promotion_never_reaches_the_store() {
+        let ctx = EnvCtx::new().await;
+        let (lead_role, lead) = maintainer();
+        let (dev_role, dev) = developer();
+        let beta = ctx.env(&lead, "beta", "open", true).await;
+        ctx.upload().await;
+        let pending = ctx
+            .promote(&dev_role, &dev, "b1", &beta.id, None)
+            .await
+            .unwrap();
+        let rejected = ctx
+            .decide(
+                &lead_role,
+                &lead,
+                &pending.id,
+                false,
+                Some("crash in onboarding"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rejected.state, PromotionState::Rejected);
+        assert_eq!(
+            rejected.decision_reason.as_deref(),
+            Some("crash in onboarding")
+        );
+        assert!(ctx.store.promotions.lock().unwrap().is_empty());
+        assert_eq!(ctx.count("SELECT COUNT(*) FROM releases").await, 1);
+    }
+
+    #[tokio::test]
+    async fn developers_cannot_promote_straight_into_an_environment() {
+        let ctx = EnvCtx::new().await;
+        let (_, lead) = maintainer();
+        let (dev_role, dev) = developer();
+        let production = ctx.env(&lead, "production", "production", false).await;
+        ctx.upload().await;
+        assert_matches!(
+            ctx.promote(&dev_role, &dev, "b1", &production.id, None)
+                .await,
+            Err(EnvironmentError::Forbidden(_))
+        );
+        let viewer = EffectiveProjectRole::Member(ProjectRole::Viewer);
+        let list = ctx.list(&viewer, None).await;
+        assert_eq!(list.environments.len(), 1);
+        assert!(list.promotions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_store_rejection_fails_the_promotion_and_allows_a_retry() {
+        let ctx = EnvCtx::new().await;
+        let (role, actor) = maintainer();
+        let internal = ctx.env(&actor, "internal", "internal", false).await;
+        let production = ctx.env(&actor, "production", "production", false).await;
+        ctx.upload().await;
+
+        *ctx.store.promote_fails.lock().unwrap() = true;
+        assert_matches!(
+            ctx.promote(&role, &actor, "b1", &production.id, None).await,
+            Err(EnvironmentError::Store(_))
+        );
+        let list = ctx.list(&role, None).await;
+        assert_eq!(list.promotions.len(), 1);
+        assert_eq!(list.promotions[0].state, PromotionState::Failed);
+        assert!(
+            list.promotions[0]
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("lower than production")
+        );
+        assert_eq!(ctx.count("SELECT COUNT(*) FROM releases").await, 1);
+
+        *ctx.store.promote_fails.lock().unwrap() = false;
+        let retried = ctx
+            .promote(&role, &actor, "b1", &production.id, None)
+            .await
+            .unwrap();
+        assert_eq!(retried.state, PromotionState::Completed);
+
+        ctx.exec(
+            "INSERT INTO builds (id, project_id, pipeline_id, build_number, status, trigger_type, queued_at, created_at, updated_at) \
+             VALUES ('b2', 'p1', 'pl1', 8, 'succeeded', 'manual', 0, 0, 0)",
+        )
+        .await;
+        create_release(
+            ctx.deps(),
+            NewRelease {
+                build_id: Some("b2".into()),
+                version_code: Some(121),
+                ..new_release("open", Default::default())
+            },
+            &ReleaseActor::System,
+            None,
+        )
+        .await
+        .unwrap();
+        let back = ctx
+            .promote(&role, &actor, "b2", &internal.id, None)
+            .await
+            .unwrap();
+        let release = load_release(&ctx.pool, back.release_id.as_deref().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            (release.state, release.rollout_fraction),
+            (ReleaseState::Complete, 1.0)
+        );
+        assert_eq!(ctx.store.promotions.lock().unwrap().last().unwrap().2, None);
+    }
+
+    #[tokio::test]
+    async fn a_build_without_a_live_play_release_cannot_be_promoted() {
+        let ctx = EnvCtx::new().await;
+        let (role, actor) = maintainer();
+        let production = ctx.env(&actor, "production", "production", false).await;
+        assert_matches!(
+            ctx.promote(&role, &actor, "b1", &production.id, None).await,
+            Err(EnvironmentError::Conflict {
+                code: "no_source_release",
+                ..
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn releases_of_projects_without_environments_are_unchanged() {
+        let ctx = EnvCtx::new().await;
+        let release = create_release(
+            ctx.deps(),
+            new_release("production", Default::default()),
+            &ReleaseActor::System,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(release.environment_id, None);
+        assert_eq!(release.promoted_from_release_id, None);
+        assert!(
+            serde_json::to_value(&release)
+                .unwrap()
+                .get("environment_id")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn staged_rollouts_are_refused_on_play_tracks_that_cannot_stage() {
+        let ctx = EnvCtx::new().await;
+        let (_, actor) = maintainer();
+        let staged = || {
+            Some(ReleasePolicy {
+                steps: vec![0.1, 1.0],
+                ..Default::default()
+            })
         };
-        let (production, pending) = pending_with(deps, Some(approvers(None, &["u3"]))).await;
+        for track in ["closed", "qa-team", "internal"] {
+            let request = CreateProjectEnvironmentRequest {
+                rollout_policy: staged(),
+                ..environment("qa", track, false)
+            };
+            let Err(EnvironmentError::Invalid(message)) =
+                create_environment(&ctx.pool, "p1", &actor, request).await
+            else {
+                panic!("a staged rollout on {track} was accepted");
+            };
+            assert!(message.contains("production and open testing"), "{message}");
+        }
+
+        let qa = create_environment(
+            &ctx.pool,
+            "p1",
+            &actor,
+            CreateProjectEnvironmentRequest {
+                rollout_policy: None,
+                ..environment("qa", "qa-team", false)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(qa.rollout_policy.steps, vec![1.0]);
+
+        let beta = ctx.env(&actor, "beta", "open", false).await;
+        assert_eq!(beta.rollout_policy.steps, vec![0.1, 0.5, 1.0]);
+
+        assert_matches!(
+            update_environment(
+                &ctx.pool,
+                "p1",
+                &beta.id,
+                &actor,
+                UpdateProjectEnvironmentRequest {
+                    track: Some("closed".into()),
+                    rollout_policy: staged(),
+                    ..Default::default()
+                },
+            )
+            .await,
+            Err(EnvironmentError::Invalid(_))
+        );
+        let moved = update_environment(
+            &ctx.pool,
+            "p1",
+            &beta.id,
+            &actor,
+            UpdateProjectEnvironmentRequest {
+                track: Some("closed".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (moved.track.as_str(), moved.rollout_policy.steps),
+            ("closed", vec![1.0])
+        );
+    }
+
+    #[tokio::test]
+    async fn promotions_release_in_full_on_play_tracks_that_cannot_stage() {
+        let ctx = EnvCtx::new().await;
+        let (_, actor) = maintainer();
+        let mut env = ctx.env(&actor, "prod", "production", false).await;
+        env.rollout_policy.steps = vec![0.1, 1.0];
+        env.track = "qa-team".into();
+        assert_eq!(initial_rollout(&env), (ReleaseState::Complete, 1.0, None));
+        env.track = "production".into();
+        assert_eq!(
+            initial_rollout(&env),
+            (ReleaseState::Rolling, 0.1, Some(0.1))
+        );
+        env.store = ReleaseStore::AppStore;
+        env.track = APP_STORE_TRACK.into();
+        assert_eq!(
+            initial_rollout(&env),
+            (ReleaseState::Rolling, 0.1, Some(0.1))
+        );
+    }
+
+    #[tokio::test]
+    async fn environment_settings_are_validated() {
+        let ctx = EnvCtx::new().await;
+        let (_, actor) = maintainer();
+        let mut bad_key = environment("Prod", "production", false);
+        bad_key.key = "Prod".into();
+        assert_matches!(
+            create_environment(&ctx.pool, "p1", &actor, bad_key).await,
+            Err(EnvironmentError::Invalid(_))
+        );
+        let mut gated = environment("production", "production", false);
+        gated.rollout_policy.as_mut().unwrap().approval = ReleaseApprovalGate::BeforeProduction;
+        assert_matches!(
+            create_environment(&ctx.pool, "p1", &actor, gated).await,
+            Err(EnvironmentError::Invalid(_))
+        );
+        ctx.env(&actor, "production", "production", false).await;
+        assert_matches!(
+            create_environment(
+                &ctx.pool,
+                "p1",
+                &actor,
+                environment("prod", "production", false)
+            )
+            .await,
+            Err(EnvironmentError::Conflict {
+                code: "environment_exists",
+                ..
+            })
+        );
+        let beta = ctx.env(&actor, "beta", "open", false).await;
+        let updated = update_environment(
+            &ctx.pool,
+            "p1",
+            &beta.id,
+            &actor,
+            UpdateProjectEnvironmentRequest {
+                approval_required: Some(true),
+                position: Some(0),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(updated.approval_required);
+        assert_eq!(updated.key, "beta");
+        delete_environment(&ctx.pool, "p1", &beta.id, &actor)
+            .await
+            .unwrap();
+        assert_matches!(
+            load_environment(&ctx.pool, "p1", &beta.id).await,
+            Err(EnvironmentError::NotFound(_))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_daemon_start_fails_promotions_a_restart_interrupted() {
+        let ctx = EnvCtx::new().await;
+        let (_, lead) = maintainer();
+        let production = ctx.env(&lead, "production", "production", true).await;
+        ctx.upload().await;
+        let stuck = ctx.stuck_promotion(&production.id).await;
+
+        assert_eq!(fail_interrupted_promotions(&ctx.pool).await.unwrap(), 1);
+        let (state, error) = ctx.promotion_state(&stuck).await;
+        assert_eq!(state, "failed");
+        assert!(error.unwrap().contains("Interrupted by daemon restart"));
+        assert!(
+            ctx.audit_details("promotion_failed", &stuck).await["error"]
+                .as_str()
+                .unwrap()
+                .contains("daemon restart")
+        );
+        assert_eq!(fail_interrupted_promotions(&ctx.pool).await.unwrap(), 0);
+        assert!(ctx.store.promotions.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn deleting_an_environment_settles_its_open_promotions() {
+        let ctx = EnvCtx::new().await;
+        let (_, lead) = maintainer();
+        let (dev_role, dev) = developer();
+        let beta = ctx.env(&lead, "beta", "open", true).await;
+        let production = ctx.env(&lead, "production", "production", true).await;
+        ctx.upload().await;
+
+        let stuck = ctx.stuck_promotion(&production.id).await;
+        delete_environment(&ctx.pool, "p1", &production.id, &lead)
+            .await
+            .unwrap();
+        assert_eq!(
+            ctx.audit_details("promotion_failed", &stuck).await["environment"],
+            "production"
+        );
+        assert_eq!(
+            ctx.count("SELECT COUNT(*) FROM environment_promotions")
+                .await,
+            0
+        );
+
+        let pending = ctx
+            .promote(&dev_role, &dev, "b1", &beta.id, None)
+            .await
+            .unwrap();
+        delete_environment(&ctx.pool, "p1", &beta.id, &lead)
+            .await
+            .unwrap();
+        let rejected = ctx.audit_details("promotion_rejected", &pending.id).await;
+        assert_eq!(rejected["reason"], "environment deleted");
+        assert_eq!(rejected["environment"], "beta");
+        assert!(ctx.store.promotions.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_promotion_running_now_still_blocks_the_delete() {
+        let ctx = EnvCtx::new().await;
+        let (_, lead) = maintainer();
+        let production = ctx.env(&lead, "production", "production", true).await;
+        ctx.upload().await;
+        let stuck = ctx.stuck_promotion(&production.id).await;
+        let lock = promotion_lock("b1", &production.id);
+        let held = lock.lock().await;
+        assert_matches!(
+            delete_environment(&ctx.pool, "p1", &production.id, &lead).await,
+            Err(EnvironmentError::Conflict {
+                code: "promotion_in_progress",
+                ..
+            })
+        );
+        drop(held);
+        assert_eq!(ctx.promotion_state(&stuck).await.0, "promoting");
+    }
+
+    #[tokio::test]
+    async fn self_approval_is_recorded_in_the_audit_log() {
+        let ctx = EnvCtx::new().await;
+        let (lead_role, lead) = maintainer();
+        let production = ctx.env(&lead, "production", "production", true).await;
+        ctx.upload().await;
+        let pending = ctx
+            .promote(&lead_role, &lead, "b1", &production.id, None)
+            .await
+            .unwrap();
+        assert_eq!(pending.state, PromotionState::Pending);
+        ctx.decide(&lead_role, &lead, &pending.id, true, None)
+            .await
+            .unwrap();
+        let details = ctx.audit_details("promotion_approved", &pending.id).await;
+        assert_eq!(details["self_approval"], true);
+        assert_eq!(details["requested_by_id"], "u2");
+        assert_eq!(details["decided_by_id"], "u2");
+    }
+
+    #[tokio::test]
+    async fn an_environment_with_releases_keeps_its_track() {
+        let ctx = EnvCtx::new().await;
+        let (_, lead) = maintainer();
+        let internal = ctx.env(&lead, "internal", "internal", false).await;
+        let unused = ctx.env(&lead, "beta", "open", false).await;
+        ctx.upload().await;
+        let moved = |track: &str| UpdateProjectEnvironmentRequest {
+            track: Some(track.into()),
+            ..Default::default()
+        };
+
+        let error = update_environment(&ctx.pool, "p1", &internal.id, &lead, moved("alpha"))
+            .await
+            .unwrap_err();
+        let (status, Json(body)) = error.into_api();
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.error.contains("cannot change"), "{}", body.error);
+        update_environment(
+            &ctx.pool,
+            "p1",
+            &internal.id,
+            &lead,
+            UpdateProjectEnvironmentRequest {
+                name: Some("QA".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let retracked = update_environment(&ctx.pool, "p1", &unused.id, &lead, moved("closed"))
+            .await
+            .unwrap();
+        assert_eq!(retracked.track, "closed");
+    }
+
+    #[tokio::test]
+    async fn a_promotion_that_waited_for_a_deleted_environment_stops_before_the_store() {
+        let ctx = EnvCtx::new().await;
+        let (_, lead) = maintainer();
+        let production = ctx.env(&lead, "production", "production", false).await;
+        delete_environment(&ctx.pool, "p1", &production.id, &lead)
+            .await
+            .unwrap();
+        assert_matches!(
+            ensure_not_promoted(&ctx.pool, "b1", &production, None).await,
+            Err(EnvironmentError::NotFound(_))
+        );
+    }
+
+    // ── Approvers ───────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn only_named_approvers_decide_and_other_maintainers_are_refused() {
+        let ctx = EnvCtx::with_members().await;
+        let (production, pending) = ctx.pending_with(Some(approvers(None, &["u3"]))).await;
         assert_eq!(
             production.approvers.users,
             vec![EnvironmentApprover {
@@ -3158,40 +2850,37 @@ mod tests {
 
         let (lead_role, lead) = maintainer();
         let (qa_role, qa) = member(ProjectRole::Developer, "u3", "qa@example.com");
-        assert!(!can_decide(&pool, &lead_role, "u2").await);
-        assert!(can_decide(&pool, &qa_role, "u3").await);
-        assert!(can_decide(&pool, &EffectiveProjectRole::InstanceAdmin, "admin").await);
+        assert!(!ctx.can_decide(&lead_role, "u2").await);
+        assert!(ctx.can_decide(&qa_role, "u3").await);
+        assert!(
+            ctx.can_decide(&EffectiveProjectRole::InstanceAdmin, "admin")
+                .await
+        );
 
-        // A maintainer who is not an approver gets a 403 naming the approvers,
-        // for approving and for rejecting, and the promotion keeps waiting.
         for approve in [true, false] {
-            let refused =
-                decide_promotion(deps, "p1", &pending.id, &lead_role, &lead, approve, None).await;
-            let Err(error) = refused else {
-                panic!("a maintainer who is not an approver decided");
-            };
+            let error = ctx
+                .decide(&lead_role, &lead, &pending.id, approve, None)
+                .await
+                .unwrap_err();
             let (status, Json(body)) = error.into_api();
             assert_eq!(status, StatusCode::FORBIDDEN);
             assert!(body.error.contains("qa@example.com"), "{}", body.error);
             assert!(body.error.contains("Production"), "{}", body.error);
         }
-        assert!(store.promotions.lock().unwrap().is_empty());
+        assert!(ctx.store.promotions.lock().unwrap().is_empty());
         assert_eq!(
-            count(
-                &pool,
-                "SELECT COUNT(*) FROM audit_logs WHERE action = 'promotion_approved'"
-            )
-            .await,
+            ctx.count("SELECT COUNT(*) FROM audit_logs WHERE action = 'promotion_approved'")
+                .await,
             0
         );
 
-        // The named approver, a developer, approves.
-        let approved = decide_promotion(deps, "p1", &pending.id, &qa_role, &qa, true, None)
+        let approved = ctx
+            .decide(&qa_role, &qa, &pending.id, true, None)
             .await
             .unwrap();
         assert_eq!(approved.state, PromotionState::Completed);
         assert_eq!(approved.decided_by_email.as_deref(), Some("qa@example.com"));
-        let details = audit_details(&pool, "promotion_approved", &pending.id).await;
+        let details = ctx.audit_details("promotion_approved", &pending.id).await;
         assert_eq!(details["decided_as"], "named_approver");
         assert_eq!(details["decided_by_id"], "u3");
         assert_eq!(details["self_approval"], false);
@@ -3200,32 +2889,26 @@ mod tests {
 
     #[tokio::test]
     async fn an_approver_role_lets_developers_decide_but_not_viewers() {
-        let pool = setup().await;
-        add_members(&pool).await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let (_, pending) =
-            pending_with(deps, Some(approvers(Some(ApproverRole::Developer), &[]))).await;
+        let ctx = EnvCtx::with_members().await;
+        let (_, pending) = ctx
+            .pending_with(Some(approvers(Some(ApproverRole::Developer), &[])))
+            .await;
 
         let (guest_role, guest) = member(ProjectRole::Viewer, "u5", "guest@example.com");
-        let refused =
-            decide_promotion(deps, "p1", &pending.id, &guest_role, &guest, false, None).await;
-        assert_matches!(refused, Err(EnvironmentError::Forbidden(_)));
+        assert_matches!(
+            ctx.decide(&guest_role, &guest, &pending.id, false, None)
+                .await,
+            Err(EnvironmentError::Forbidden(_))
+        );
 
-        // The developer who asked may approve it, as maintainers may today,
-        // and the audit entry says it was their own request.
         let (dev_role, dev) = developer();
-        assert!(can_decide(&pool, &dev_role, "u1").await);
-        let approved = decide_promotion(deps, "p1", &pending.id, &dev_role, &dev, true, None)
+        assert!(ctx.can_decide(&dev_role, "u1").await);
+        let approved = ctx
+            .decide(&dev_role, &dev, &pending.id, true, None)
             .await
             .unwrap();
         assert_eq!(approved.state, PromotionState::Completed);
-        let details = audit_details(&pool, "promotion_approved", &pending.id).await;
+        let details = ctx.audit_details("promotion_approved", &pending.id).await;
         assert_eq!(details["decided_as"], "approver_role");
         assert_eq!(details["self_approval"], true);
         assert_eq!(details["approvers"]["role"], "developer");
@@ -3233,50 +2916,40 @@ mod tests {
 
     #[tokio::test]
     async fn without_approvers_any_maintainer_decides_as_before() {
-        let pool = setup().await;
-        add_members(&pool).await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let (production, pending) = pending_with(deps, None).await;
+        let ctx = EnvCtx::with_members().await;
+        let (production, pending) = ctx.pending_with(None).await;
         assert_eq!(production.approvers, EnvironmentApprovers::default());
 
         let (dev_role, dev) = developer();
-        assert!(!can_decide(&pool, &dev_role, "u1").await);
-        let refused = decide_promotion(deps, "p1", &pending.id, &dev_role, &dev, true, None).await;
-        let Err(error) = refused else {
-            panic!("a developer approved without being an approver");
-        };
+        assert!(!ctx.can_decide(&dev_role, "u1").await);
+        let error = ctx
+            .decide(&dev_role, &dev, &pending.id, true, None)
+            .await
+            .unwrap_err();
         let (status, Json(body)) = error.into_api();
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert!(body.error.starts_with("Only maintainers"), "{}", body.error);
 
         let (ops_role, ops) = member(ProjectRole::Maintainer, "u4", "ops@example.com");
-        assert!(can_decide(&pool, &ops_role, "u4").await);
-        let approved = decide_promotion(deps, "p1", &pending.id, &ops_role, &ops, true, None)
+        assert!(ctx.can_decide(&ops_role, "u4").await);
+        let approved = ctx
+            .decide(&ops_role, &ops, &pending.id, true, None)
             .await
             .unwrap();
         assert_eq!(approved.state, PromotionState::Completed);
-        let details = audit_details(&pool, "promotion_approved", &pending.id).await;
+        let details = ctx.audit_details("promotion_approved", &pending.id).await;
         assert_eq!(details["decided_as"], "maintainer");
         assert_eq!(details["approvers"]["role"], serde_json::Value::Null);
     }
 
     #[tokio::test]
     async fn approvers_must_be_developers_or_maintainers_of_the_project() {
-        let pool = setup().await;
-        add_members(&pool).await;
-        sqlx::query(
+        let ctx = EnvCtx::with_members().await;
+        ctx.exec(
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
              VALUES ('u9', 'outsider@example.com', 'sub9', 'developer', 0, 0)",
         )
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
         let (_, lead) = maintainer();
         let create = |input: EnvironmentApproversInput| CreateProjectEnvironmentRequest {
             approvers: Some(input),
@@ -3291,26 +2964,25 @@ mod tests {
             (
                 EnvironmentApproversInput {
                     role: None,
-                    user_ids: too_many.clone(),
+                    user_ids: too_many,
                 },
                 "at most",
             ),
         ] {
-            let Err(error) = create_environment(&pool, "p1", &lead, create(input)).await else {
-                panic!("invalid approvers were accepted");
-            };
+            let error = create_environment(&ctx.pool, "p1", &lead, create(input))
+                .await
+                .unwrap_err();
             let (status, Json(body)) = error.into_api();
             assert_eq!(status, StatusCode::BAD_REQUEST);
             assert!(body.error.contains(expected), "{}", body.error);
         }
         assert_eq!(
-            count(&pool, "SELECT COUNT(*) FROM project_environments").await,
+            ctx.count("SELECT COUNT(*) FROM project_environments").await,
             0
         );
 
-        // Duplicates collapse; an update replaces the set and is audited.
         let production = create_environment(
-            &pool,
+            &ctx.pool,
             "p1",
             &lead,
             create(approvers(None, &["u3", "u3", "u4"])),
@@ -3318,28 +2990,21 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(production.approvers.users.len(), 2);
-        let refused = update_environment(
-            &pool,
-            "p1",
-            &production.id,
-            &lead,
-            UpdateProjectEnvironmentRequest {
+        let update = |req: UpdateProjectEnvironmentRequest| {
+            update_environment(&ctx.pool, "p1", &production.id, &lead, req)
+        };
+        assert_matches!(
+            update(UpdateProjectEnvironmentRequest {
                 approvers: Some(approvers(None, &["u9"])),
                 ..Default::default()
-            },
-        )
-        .await;
-        assert_matches!(refused, Err(EnvironmentError::Invalid(_)));
-        let updated = update_environment(
-            &pool,
-            "p1",
-            &production.id,
-            &lead,
-            UpdateProjectEnvironmentRequest {
-                approvers: Some(approvers(Some(ApproverRole::Maintainer), &["u1"])),
-                ..Default::default()
-            },
-        )
+            })
+            .await,
+            Err(EnvironmentError::Invalid(_))
+        );
+        let updated = update(UpdateProjectEnvironmentRequest {
+            approvers: Some(approvers(Some(ApproverRole::Maintainer), &["u1"])),
+            ..Default::default()
+        })
         .await
         .unwrap();
         assert_eq!(updated.approvers.role, Some(ApproverRole::Maintainer));
@@ -3348,11 +3013,13 @@ mod tests {
                 .approvers
                 .users
                 .iter()
-                .map(|user| user.email.as_str())
+                .map(|u| u.email.as_str())
                 .collect::<Vec<_>>(),
             vec!["dev@example.com"]
         );
-        let details = audit_details(&pool, "environment_updated", &production.id).await;
+        let details = ctx
+            .audit_details("environment_updated", &production.id)
+            .await;
         assert_eq!(
             details["before"]["approvers"]["emails"],
             serde_json::json!(["ops@example.com", "qa@example.com"])
@@ -3362,63 +3029,41 @@ mod tests {
             details["after"]["approvers"]["user_ids"],
             serde_json::json!(["u1"])
         );
-        let created = audit_details(&pool, "environment_created", &production.id).await;
+        let created = ctx
+            .audit_details("environment_created", &production.id)
+            .await;
         assert_eq!(
             created["approvers"]["user_ids"],
             serde_json::json!(["u4", "u3"])
         );
 
-        // Other changes keep the approvers; an empty object resets them.
-        let renamed = update_environment(
-            &pool,
-            "p1",
-            &production.id,
-            &lead,
-            UpdateProjectEnvironmentRequest {
-                name: Some("Prod".into()),
-                ..Default::default()
-            },
-        )
+        let renamed = update(UpdateProjectEnvironmentRequest {
+            name: Some("Prod".into()),
+            ..Default::default()
+        })
         .await
         .unwrap();
         assert_eq!(renamed.approvers, updated.approvers);
-        let reset = update_environment(
-            &pool,
-            "p1",
-            &production.id,
-            &lead,
-            UpdateProjectEnvironmentRequest {
-                approvers: Some(EnvironmentApproversInput::default()),
+        for reset_input in [
+            EnvironmentApproversInput::default(),
+            approvers(Some(ApproverRole::Maintainer), &[]),
+        ] {
+            let reset = update(UpdateProjectEnvironmentRequest {
+                approvers: Some(reset_input),
                 ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(reset.approvers, EnvironmentApprovers::default());
-
-        // Maintainers with nobody named is the default, stored as such.
-        let maintainers = update_environment(
-            &pool,
-            "p1",
-            &production.id,
-            &lead,
-            UpdateProjectEnvironmentRequest {
-                approvers: Some(approvers(Some(ApproverRole::Maintainer), &[])),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(maintainers.approvers, EnvironmentApprovers::default());
+            })
+            .await
+            .unwrap();
+            assert_eq!(reset.approvers, EnvironmentApprovers::default());
+        }
     }
 
     #[tokio::test]
     async fn a_named_approver_who_leaves_the_project_stops_counting() {
-        let pool = setup().await;
-        add_members(&pool).await;
+        let ctx = EnvCtx::with_members().await;
         let (_, lead) = maintainer();
         let production = create_environment(
-            &pool,
+            &ctx.pool,
             "p1",
             &lead,
             CreateProjectEnvironmentRequest {
@@ -3428,17 +3073,17 @@ mod tests {
         )
         .await
         .unwrap();
-        sqlx::query("DELETE FROM project_members WHERE user_id = 'u3'")
-            .execute(&pool)
+        ctx.exec("DELETE FROM project_members WHERE user_id = 'u3'")
+            .await;
+        let reloaded = load_environment(&ctx.pool, "p1", &production.id)
             .await
             .unwrap();
-        let reloaded = load_environment(&pool, "p1", &production.id).await.unwrap();
         assert_eq!(
             reloaded
                 .approvers
                 .users
                 .iter()
-                .map(|user| user.user_id.as_str())
+                .map(|u| u.user_id.as_str())
                 .collect::<Vec<_>>(),
             vec!["u4"]
         );
@@ -3446,46 +3091,42 @@ mod tests {
 
     #[tokio::test]
     async fn a_named_approver_demoted_to_viewer_stops_counting() {
-        let pool = setup().await;
-        add_members(&pool).await;
-        let scheduler = Scheduler::new(16);
-        let store = FakeStore::default();
-        let deps = ReleaseDeps {
-            pool: &pool,
-            scheduler: &scheduler,
-            store: &store,
-        };
-        let (production, pending) = pending_with(deps, Some(approvers(None, &["u3"]))).await;
+        let ctx = EnvCtx::with_members().await;
+        let (production, pending) = ctx.pending_with(Some(approvers(None, &["u3"]))).await;
         assert_eq!(production.approvers.users.len(), 1);
 
-        // Even before the member update cleans up, a viewer is not listed,
-        // so the environment falls back to maintainers instead of wedging.
-        sqlx::query("UPDATE project_members SET role = 'viewer' WHERE user_id = 'u3'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let reloaded = load_environment(&pool, "p1", &production.id).await.unwrap();
-        assert_eq!(reloaded.approvers, EnvironmentApprovers::default());
+        ctx.exec("UPDATE project_members SET role = 'viewer' WHERE user_id = 'u3'")
+            .await;
+        assert_eq!(
+            load_environment(&ctx.pool, "p1", &production.id)
+                .await
+                .unwrap()
+                .approvers,
+            EnvironmentApprovers::default()
+        );
         let (ops_role, ops) = member(ProjectRole::Maintainer, "u4", "ops@example.com");
-        assert!(can_decide(&pool, &ops_role, "u4").await);
+        assert!(ctx.can_decide(&ops_role, "u4").await);
 
-        // The member update removes the row, so promoting them back does not
-        // quietly restore it.
-        let mut conn = pool.acquire().await.unwrap();
+        let mut conn = ctx.pool.acquire().await.unwrap();
         forget_approver(&mut conn, "p1", "u3").await.unwrap();
         drop(conn);
         assert_eq!(
-            count(&pool, "SELECT COUNT(*) FROM environment_approvers").await,
+            ctx.count("SELECT COUNT(*) FROM environment_approvers")
+                .await,
             0
         );
-        sqlx::query("UPDATE project_members SET role = 'developer' WHERE user_id = 'u3'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let reloaded = load_environment(&pool, "p1", &production.id).await.unwrap();
-        assert_eq!(reloaded.approvers, EnvironmentApprovers::default());
+        ctx.exec("UPDATE project_members SET role = 'developer' WHERE user_id = 'u3'")
+            .await;
+        assert_eq!(
+            load_environment(&ctx.pool, "p1", &production.id)
+                .await
+                .unwrap()
+                .approvers,
+            EnvironmentApprovers::default()
+        );
 
-        let approved = decide_promotion(deps, "p1", &pending.id, &ops_role, &ops, true, None)
+        let approved = ctx
+            .decide(&ops_role, &ops, &pending.id, true, None)
             .await
             .unwrap();
         assert_eq!(approved.state, PromotionState::Completed);
@@ -3493,9 +3134,7 @@ mod tests {
 
     #[test]
     fn api_tokens_cannot_decide_promotions() {
-        let Err(error) = refuse_api_token(&AuthSource::ApiToken) else {
-            panic!("an API token was allowed to decide");
-        };
+        let error = refuse_api_token(&AuthSource::ApiToken).unwrap_err();
         let (status, Json(body)) = error.into_api();
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert!(body.error.contains("API tokens"), "{}", body.error);
@@ -3514,22 +3153,25 @@ mod tests {
         let developer = EffectiveProjectRole::Member(ProjectRole::Developer);
         let maintainer = EffectiveProjectRole::Member(ProjectRole::Maintainer);
         let viewer = EffectiveProjectRole::Member(ProjectRole::Viewer);
-        assert_eq!(approval_basis(&maintainer, Some("u2"), &named), None);
-        assert_eq!(
-            approval_basis(&developer, Some("u3"), &named),
-            Some(ApprovalBasis::NamedApprover)
-        );
-        // A named user whose role dropped to viewer (or an API token capped
-        // to viewer) cannot decide.
-        assert_eq!(approval_basis(&viewer, Some("u3"), &named), None);
-        assert_eq!(
-            approval_basis(&EffectiveProjectRole::InstanceAdmin, None, &named),
-            Some(ApprovalBasis::InstanceAdmin)
-        );
-        assert_eq!(
-            approval_basis(&EffectiveProjectRole::None, Some("u3"), &named),
-            None
-        );
+        for (role, user_id, approvers, expected) in [
+            (&maintainer, Some("u2"), &named, None),
+            (
+                &developer,
+                Some("u3"),
+                &named,
+                Some(ApprovalBasis::NamedApprover),
+            ),
+            (&viewer, Some("u3"), &named, None),
+            (
+                &EffectiveProjectRole::InstanceAdmin,
+                None,
+                &named,
+                Some(ApprovalBasis::InstanceAdmin),
+            ),
+            (&EffectiveProjectRole::None, Some("u3"), &named, None),
+        ] {
+            assert_eq!(approval_basis(role, user_id, approvers), expected);
+        }
         let maintainers = EnvironmentApprovers {
             role: Some(ApproverRole::Maintainer),
             users: Vec::new(),

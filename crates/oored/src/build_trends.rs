@@ -1,19 +1,19 @@
 //! Trends across builds for Insights: tests that fail and then pass on the
 //! same commit, and steps that got slower.
 
+use crate::util::bad_request;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
 use oore_contract::{BuildTrendsResponse, FlakyTest, SlowerStep, StepResult};
 use serde::Deserialize;
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 
 use crate::AppState;
 use crate::extractors::AuthUser;
-use crate::util::{api_err, map_store_error, now_unix};
+use crate::util::{map_store_error, now_unix};
 
 use crate::util::ApiResult;
 
@@ -58,11 +58,7 @@ pub async fn get_build_trends(
 ) -> ApiResult<BuildTrendsResponse> {
     let days = params.days.unwrap_or(30);
     if !WINDOWS.contains(&days) {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "days must be 7, 14, 30 or 90",
-        ));
+        return Err(bad_request("invalid_input", "days must be 7, 14, 30 or 90"));
     }
     let privileged = auth.0.role == "owner" || auth.0.role == "admin";
     let member = (!privileged).then_some(auth.0.user_id.as_str());

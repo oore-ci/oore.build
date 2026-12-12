@@ -5,7 +5,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, ApprovalPolicy, Build, BuildApproval, BuildApprovalRequest, BuildApprovalResponse,
+    ApprovalPolicy, Build, BuildApproval, BuildApprovalRequest, BuildApprovalResponse,
     BuildApprovalState, BuildChangelogPreviewResponse, BuildContext, BuildDetailResponse,
     BuildEvent, BuildPlatform, BuildReference, BuildReleaseOutcome, BuildStatus,
     CancelBuildResponse, ConcurrencyPolicy, CreateBuildRequest, CreateBuildResponse,
@@ -24,20 +24,23 @@ use crate::project_rbac::{
     EffectiveProjectRole, ProjectPermission, check_project_permission, require_project_permission,
     resolve_effective_project_role,
 };
-use crate::util::{api_err, map_store_error, now_unix};
+use crate::util::{
+    ApiFailure, ApiResult, SqliteRowExt, api_err, bad_gateway, bad_request, conflict, forbidden,
+    internal_err, is_unique_violation, map_store_error, not_found, now_unix, trim_opt,
+};
 
-use crate::util::ApiResult;
 const REDACTED_ENV_VALUE: &str = "[REDACTED]";
 
 // ── Row conversion helpers ──────────────────────────────────────
 
 pub(crate) fn row_to_build(row: &sqlx::sqlite::SqliteRow) -> Build {
-    let config_snapshot_str: String = row.get("config_snapshot");
     let config_snapshot: serde_json::Value =
-        serde_json::from_str(&config_snapshot_str).unwrap_or(serde_json::json!({}));
+        serde_json::from_str(&row.get::<String, _>("config_snapshot"))
+            .unwrap_or_else(|_| serde_json::json!({}));
 
-    let step_results_str: Option<String> = row.get("step_results");
-    let step_results = step_results_str.and_then(|s| serde_json::from_str(&s).ok());
+    let step_results = row
+        .get::<Option<String>, _>("step_results")
+        .and_then(|s| serde_json::from_str(&s).ok());
     let context = BuildContext {
         project_name: row.try_get("project_name").ok(),
         repository_id: row.try_get("repository_id").ok(),
@@ -48,38 +51,33 @@ pub(crate) fn row_to_build(row: &sqlx::sqlite::SqliteRow) -> Build {
         pipeline_name: row.try_get("pipeline_name").ok(),
         runner_name: row.try_get("runner_name").ok(),
     };
-    let context = (context.project_name.is_some()
-        || context.repository_id.is_some()
-        || context.project_avatar_url.is_some()
-        || context.repository_full_name.is_some()
-        || context.repository_provider.is_some()
-        || context.repository_host_url.is_some()
-        || context.pipeline_name.is_some()
-        || context.runner_name.is_some())
+    let context = [
+        &context.project_name,
+        &context.repository_id,
+        &context.project_avatar_url,
+        &context.repository_full_name,
+        &context.repository_provider,
+        &context.repository_host_url,
+        &context.pipeline_name,
+        &context.runner_name,
+    ]
+    .iter()
+    .any(|field| field.is_some())
     .then_some(context);
 
     let approval = row
-        .try_get::<Option<String>, _>("approval_state")
-        .ok()
-        .flatten()
-        .and_then(|state| state.parse::<BuildApprovalState>().ok())
+        .opt_parsed::<BuildApprovalState>("approval_state")
         .map(|state| BuildApproval {
             state,
-            requested_at: row
-                .try_get::<Option<i64>, _>("approval_requested_at")
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            decided_by: row.try_get("approval_decided_by").ok().flatten(),
-            decided_at: row.try_get("approval_decided_at").ok().flatten(),
-            reason: row.try_get("approval_reason").ok().flatten(),
+            requested_at: row.opt::<i64>("approval_requested_at").unwrap_or_default(),
+            decided_by: row.opt("approval_decided_by"),
+            decided_at: row.opt("approval_decided_at"),
+            reason: row.opt("approval_reason"),
             can_decide: None,
         });
 
     let release_outcome = row
-        .try_get::<Option<String>, _>("release_states")
-        .ok()
-        .flatten()
+        .opt::<String>("release_states")
         .and_then(|states| BuildReleaseOutcome::from_state_list(&states));
 
     Build {
@@ -89,35 +87,25 @@ pub(crate) fn row_to_build(row: &sqlx::sqlite::SqliteRow) -> Build {
         pipeline_id: row.get("pipeline_id"),
         build_number: row.get("build_number"),
         status: row.get("status"),
-        runner_policy_block_reason: row
-            .try_get::<Option<String>, _>("runner_policy_block_reason")
-            .ok()
-            .flatten()
-            .and_then(|reason| reason.parse::<RunnerPolicyBlockReason>().ok()),
+        runner_policy_block_reason: row.opt_parsed("runner_policy_block_reason"),
         trigger_type: row.get("trigger_type"),
         trigger_actor: row.get("trigger_actor"),
-        trigger_token_id: row.try_get("trigger_token_id").ok().flatten(),
-        trigger_token_name: row.try_get("trigger_token_name").ok().flatten(),
+        trigger_token_id: row.opt("trigger_token_id"),
+        trigger_token_name: row.opt("trigger_token_name"),
         trigger_event: row.get("trigger_event"),
         trigger_ref: row.get("trigger_ref"),
         commit_sha: row.get("commit_sha"),
         branch: row.get("branch"),
-        commit_title: row.try_get("commit_title").ok().flatten(),
-        commit_author: row.try_get("commit_author").ok().flatten(),
-        version_name: row.try_get("version_name").ok().flatten(),
-        version_code: row.try_get("version_code").ok().flatten(),
+        commit_title: row.opt("commit_title"),
+        commit_author: row.opt("commit_author"),
+        version_name: row.opt("version_name"),
+        version_code: row.opt("version_code"),
         superseded_by: row
-            .try_get::<Option<String>, _>("superseded_by_build_id")
-            .ok()
-            .flatten()
-            .zip(
-                row.try_get::<Option<i64>, _>("superseded_by_build_number")
-                    .ok()
-                    .flatten(),
-            )
+            .opt::<String>("superseded_by_build_id")
+            .zip(row.opt::<i64>("superseded_by_build_number"))
             .map(|(id, build_number)| BuildReference { id, build_number }),
         changelog: row.get("changelog"),
-        store_notes: row.try_get("store_notes").ok().flatten(),
+        store_notes: row.opt("store_notes"),
         source_build_id: row.get("source_build_id"),
         retry_steps: crate::step_retry::retry_steps_from_snapshot(&config_snapshot),
         approval,
@@ -155,7 +143,7 @@ fn row_to_redacted_build(row: &sqlx::sqlite::SqliteRow) -> Build {
 async fn runner_policy_block_reason_for_project(
     pool: &sqlx::SqlitePool,
     project_id: &str,
-) -> Result<Option<RunnerPolicyBlockReason>, (StatusCode, Json<ApiError>)> {
+) -> Result<Option<RunnerPolicyBlockReason>, ApiFailure> {
     let reason: Option<String> = sqlx::query_scalar(
         "SELECT CASE \
            WHEN COALESCE(pref.direct_macos_runner_paused, 0) = 1 THEN 'instance_paused' \
@@ -170,9 +158,7 @@ async fn runner_policy_block_reason_for_project(
     .bind(project_id)
     .fetch_one(pool)
     .await
-    .map_err(crate::util::map_store_error(
-        "Failed to derive runner policy status",
-    ))?;
+    .map_err(map_store_error("Failed to derive runner policy status"))?;
 
     Ok(reason.and_then(|value| value.parse().ok()))
 }
@@ -189,10 +175,38 @@ fn row_to_build_event(row: &sqlx::sqlite::SqliteRow) -> BuildEvent {
     }
 }
 
+async fn record_build_event<'e, E>(
+    executor: E,
+    build_id: &str,
+    from_status: Option<&str>,
+    to_status: &str,
+    actor: Option<&str>,
+    reason: Option<&str>,
+    created_at: i64,
+) -> Result<(), sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    sqlx::query(
+        "INSERT INTO build_events (id, build_id, from_status, to_status, actor, reason, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(build_id)
+    .bind(from_status)
+    .bind(to_status)
+    .bind(actor)
+    .bind(reason)
+    .bind(created_at)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
 pub(crate) async fn fetch_build_events(
     pool: &sqlx::SqlitePool,
     build_id: &str,
-) -> Result<Vec<BuildEvent>, (StatusCode, Json<ApiError>)> {
+) -> Result<Vec<BuildEvent>, ApiFailure> {
     let event_rows =
         sqlx::query("SELECT * FROM build_events WHERE build_id = ?1 ORDER BY created_at ASC")
             .bind(build_id)
@@ -215,7 +229,7 @@ pub async fn transition_build(
     target_status: BuildStatus,
     actor: Option<&str>,
     reason: Option<&str>,
-) -> Result<Build, (StatusCode, Json<ApiError>)> {
+) -> Result<Build, ApiFailure> {
     transition_build_with_results(pool, build_id, target_status, actor, reason, None).await
 }
 
@@ -238,11 +252,11 @@ pub(crate) async fn transition_build_with_results(
     actor: Option<&str>,
     reason: Option<&str>,
     results: Option<RunnerResults<'_>>,
-) -> Result<Build, (StatusCode, Json<ApiError>)> {
+) -> Result<Build, ApiFailure> {
     let store_error = |message: &'static str| {
         move |e: sqlx::Error| {
             error!(error = %e, build_id = %build_id, "{message}");
-            api_err(StatusCode::INTERNAL_SERVER_ERROR, "store_error", message)
+            internal_err("store_error", message)
         }
     };
 
@@ -252,12 +266,11 @@ pub(crate) async fn transition_build_with_results(
         .fetch_optional(pool)
         .await
         .map_err(store_error("Failed to fetch build"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
+        .ok_or_else(|| not_found("not_found", "Build not found"))?;
 
     let current_status_str: String = row.get("status");
     let current_status = current_status_str.parse::<BuildStatus>().map_err(|_| {
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        internal_err(
             "invalid_status",
             format!("Build has invalid status: {current_status_str}"),
         )
@@ -265,8 +278,7 @@ pub(crate) async fn transition_build_with_results(
 
     // Validate transition
     if !current_status.can_transition_to(target_status) {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "invalid_transition",
             format!(
                 "Cannot transition from {} to {}",
@@ -318,8 +330,7 @@ pub(crate) async fn transition_build_with_results(
         .map_err(store_error("Failed to update build"))?;
 
     if result.rows_affected() == 0 {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "concurrent_modification",
             "Build status was modified concurrently",
         ));
@@ -349,20 +360,15 @@ pub(crate) async fn transition_build_with_results(
         }
     }
 
-    // Insert build event
-    let event_id = Uuid::new_v4().to_string();
-    sqlx::query(
-        "INSERT INTO build_events (id, build_id, from_status, to_status, actor, reason, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    record_build_event(
+        &mut *tx,
+        build_id,
+        Some(&current_status_str),
+        &target_str,
+        actor,
+        reason,
+        now,
     )
-    .bind(&event_id)
-    .bind(build_id)
-    .bind(&current_status_str)
-    .bind(&target_str)
-    .bind(actor)
-    .bind(reason)
-    .bind(now)
-    .execute(&mut *tx)
     .await
     .map_err(store_error("Failed to record build event"))?;
 
@@ -378,6 +384,34 @@ pub(crate) async fn transition_build_with_results(
         .map_err(store_error("Failed to update build"))?;
 
     Ok(row_to_build(&updated_row))
+}
+
+/// Parsed configuration fields shared across manual, webhook, and scheduled build creation.
+struct PipelineBuildConfig {
+    config_path: String,
+    execution_config: PipelineExecutionConfig,
+    concurrency: ConcurrencyPolicy,
+    timeout_minutes: u32,
+    approval_policy: ApprovalPolicy,
+    workflow: Option<String>,
+}
+
+impl PipelineBuildConfig {
+    fn from_row(row: &sqlx::sqlite::SqliteRow) -> Self {
+        let execution_config_json: String = row
+            .try_get("execution_config")
+            .unwrap_or_else(|_| "{}".to_string());
+        let concurrency_json: String = row.get("concurrency");
+        let (timeout_minutes, approval_policy) = pipeline_gates(row);
+        Self {
+            config_path: row.get("config_path"),
+            execution_config: parse_execution_config(&execution_config_json),
+            concurrency: serde_json::from_str(&concurrency_json).unwrap_or_default(),
+            timeout_minutes,
+            approval_policy,
+            workflow: row.opt("workflow"),
+        }
+    }
 }
 
 /// Create a config snapshot capturing pipeline config at build creation time.
@@ -441,31 +475,28 @@ fn snapshot_workflow(snapshot: &serde_json::Value) -> Option<String> {
 fn validate_selected_platforms(
     requested: Option<Vec<BuildPlatform>>,
     configured: &[BuildPlatform],
-) -> Result<Option<Vec<BuildPlatform>>, (StatusCode, Json<ApiError>)> {
+) -> Result<Option<Vec<BuildPlatform>>, ApiFailure> {
     let Some(requested) = requested else {
         return Ok(None);
     };
     if requested.is_empty() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "Select at least one platform for this build.",
         ));
     }
 
-    let mut selected = Vec::with_capacity(requested.len());
-    for platform in configured {
-        if requested.contains(platform) {
-            selected.push(platform.clone());
-        }
-    }
+    let selected: Vec<BuildPlatform> = configured
+        .iter()
+        .filter(|platform| requested.contains(platform))
+        .cloned()
+        .collect();
     let has_duplicate = requested
         .iter()
         .enumerate()
         .any(|(index, platform)| requested[..index].contains(platform));
     if has_duplicate || selected.len() != requested.len() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
+        return Err(bad_request(
             "invalid_input",
             "Selected platforms must be unique and configured on this pipeline.",
         ));
@@ -475,7 +506,7 @@ fn validate_selected_platforms(
 }
 
 fn parse_execution_config(raw: &str) -> PipelineExecutionConfig {
-    serde_json::from_str(raw).unwrap_or_else(|_| PipelineExecutionConfig::default())
+    serde_json::from_str(raw).unwrap_or_default()
 }
 
 /// Timeout and approval policy from a `pipelines` row.
@@ -494,23 +525,84 @@ fn pipeline_gates(row: &sqlx::sqlite::SqliteRow) -> (u32, ApprovalPolicy) {
     (timeout_minutes, approval)
 }
 
-fn pending_approval(approval_required: bool, now: i64) -> Option<BuildApproval> {
-    approval_required.then_some(BuildApproval {
-        state: BuildApprovalState::Pending,
-        requested_at: now,
-        decided_by: None,
-        decided_at: None,
-        reason: None,
-        can_decide: None,
-    })
-}
-
 fn initial_event_reason(reason: &str, approval_required: bool) -> String {
     if approval_required {
         format!("{reason}; waiting for approval")
     } else {
         reason.to_string()
     }
+}
+
+/// Resolve workflow signing/publish binding for an unattended (webhook or scheduled)
+/// build, recording any unsatisfiable library reference into the snapshot so the build
+/// still queues and fails with that explanation at signing time.
+#[allow(clippy::too_many_arguments)]
+async fn snapshot_for_unattended_build(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    pipeline_id: &str,
+    pipeline: &PipelineBuildConfig,
+    file: Option<&RepositoryConfig>,
+    workflow: Option<&str>,
+    trigger_type: &str,
+    approval_event: &str,
+    commit_sha: Option<&str>,
+    branch: Option<&str>,
+    source: (&str, &str),
+) -> (serde_json::Value, bool) {
+    let (binding, binding_error) =
+        match workflow_binding(pool, project_id, pipeline_id, file, workflow, None).await {
+            Ok(binding) => (binding, None),
+            Err(message) => (Default::default(), Some(message)),
+        };
+    let approval_required = binding
+        .approval_required
+        .unwrap_or_else(|| pipeline.approval_policy.applies_to(approval_event));
+    let mut config_snapshot = create_config_snapshot(
+        &pipeline.config_path,
+        &pipeline.execution_config,
+        pipeline.timeout_minutes,
+        trigger_type,
+        commit_sha,
+        branch,
+        source,
+    );
+    set_snapshot_workflow_name(&mut config_snapshot, workflow);
+    binding.write_to(&mut config_snapshot);
+    if let Some(message) = &binding_error {
+        config_snapshot["signing_error"] = serde_json::json!(message);
+    }
+    (config_snapshot, approval_required)
+}
+
+/// Record the initial queued event and announce pending approval if needed.
+#[allow(clippy::too_many_arguments)]
+async fn record_initial_event_and_notify(
+    pool: &sqlx::SqlitePool,
+    encryption_key: &[u8],
+    build_id: &str,
+    actor: Option<&str>,
+    actor_user_id: Option<&str>,
+    reason: &str,
+    approval_required: bool,
+    now: i64,
+) -> Result<(), ApiFailure> {
+    let event_reason = initial_event_reason(reason, approval_required);
+    record_build_event(
+        pool,
+        build_id,
+        None,
+        "queued",
+        actor,
+        Some(&event_reason),
+        now,
+    )
+    .await
+    .map_err(map_store_error("Failed to record build event"))?;
+    if approval_required {
+        announce_pending_approval(pool, encryption_key, build_id, actor_user_id).await;
+    }
+    Ok(())
 }
 
 /// Audit and notify that a new build is waiting for approval.
@@ -550,7 +642,7 @@ async fn announce_pending_approval(
 async fn resolve_repository_clone_url(
     pool: &sqlx::SqlitePool,
     repository_id: &str,
-) -> Result<Option<String>, (StatusCode, Json<ApiError>)> {
+) -> Result<Option<String>, ApiFailure> {
     let repo_url: Option<String> = sqlx::query_scalar(
         "SELECT CASE \
             WHEN i.provider = 'local_git' THEN r.html_url \
@@ -564,23 +656,29 @@ async fn resolve_repository_clone_url(
     .bind(repository_id)
     .fetch_optional(pool)
     .await
-    .map_err(crate::util::map_store_error(
-        "Failed to resolve project source",
-    ))?;
-    Ok(repo_url
-        .map(|raw| raw.trim().to_string())
-        .filter(|raw| !raw.is_empty()))
+    .map_err(map_store_error("Failed to resolve project source"))?;
+    Ok(trim_opt(repo_url))
 }
 
-async fn fetch_build_number(
-    pool: &sqlx::SqlitePool,
-    build_id: &str,
-) -> Result<i64, (StatusCode, Json<ApiError>)> {
-    sqlx::query_scalar("SELECT build_number FROM builds WHERE id = ?1")
+async fn load_build_row(pool: &sqlx::SqlitePool, build_id: &str) -> Result<Build, ApiFailure> {
+    let row = sqlx::query("SELECT * FROM builds WHERE id = ?1")
         .bind(build_id)
         .fetch_one(pool)
         .await
-        .map_err(crate::util::map_store_error("Failed to fetch build number"))
+        .map_err(map_store_error("Failed to reload build"))?;
+    Ok(row_to_build(&row))
+}
+
+async fn fetch_build_project_id(
+    pool: &sqlx::SqlitePool,
+    build_id: &str,
+) -> Result<String, ApiFailure> {
+    sqlx::query_scalar("SELECT project_id FROM builds WHERE id = ?1")
+        .bind(build_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(map_store_error("Failed to fetch build"))?
+        .ok_or_else(|| not_found("not_found", "Build not found"))
 }
 
 // ── Build insert with retry ──────────────────────────────────────
@@ -598,23 +696,19 @@ const BUILD_INSERT_MAX_RETRIES: u32 = 10;
 async fn insert_build_with_retry(
     pool: &sqlx::SqlitePool,
     binds: &BuildInsertBinds<'_>,
-) -> Result<bool, (StatusCode, Json<ApiError>)> {
+) -> Result<bool, ApiFailure> {
     for attempt in 1..=BUILD_INSERT_MAX_RETRIES {
-        match execute_build_insert(pool, "", binds).await {
+        match execute_build_insert(pool, binds).await {
             Ok(inserted) => return Ok(inserted),
             Err(e) => {
-                let is_retryable = is_sqlite_busy(&e) || is_sqlite_unique_violation(&e);
+                let is_retryable = is_sqlite_busy(&e) || is_unique_violation(&e);
                 if is_retryable && attempt < BUILD_INSERT_MAX_RETRIES {
                     warn!(attempt = attempt, error = %e, "retryable SQLite error on build insert, retrying");
                     tokio::time::sleep(std::time::Duration::from_millis(10 * attempt as u64)).await;
                     continue;
                 }
                 error!(error = %e, "failed to create build after {} attempts", attempt);
-                return Err(api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to create build",
-                ));
+                return Err(internal_err("store_error", "Failed to create build"));
             }
         }
     }
@@ -623,22 +717,7 @@ async fn insert_build_with_retry(
 
 /// Check if an sqlx error is SQLITE_BUSY (error code 5).
 fn is_sqlite_busy(e: &sqlx::Error) -> bool {
-    if let sqlx::Error::Database(db_err) = e
-        && let Some(code) = db_err.code()
-    {
-        return code.as_ref() == "5";
-    }
-    false
-}
-
-/// Check if an sqlx error is SQLITE_CONSTRAINT_UNIQUE (error code 2067).
-fn is_sqlite_unique_violation(e: &sqlx::Error) -> bool {
-    if let sqlx::Error::Database(db_err) = e
-        && let Some(code) = db_err.code()
-    {
-        return code.as_ref() == "2067";
-    }
-    false
+    matches!(e, sqlx::Error::Database(db) if db.code().as_deref() == Some("5"))
 }
 
 /// Bind values for build INSERT statements.
@@ -664,7 +743,6 @@ struct BuildInsertBinds<'a> {
 
 async fn execute_build_insert(
     pool: &sqlx::SqlitePool,
-    _query: &str,
     b: &BuildInsertBinds<'_>,
 ) -> Result<bool, sqlx::Error> {
     let token_grant = crate::session::current_grant();
@@ -737,39 +815,37 @@ async fn execute_build_insert(
     if b.cancel_previous
         && let Some(branch) = b.branch.filter(|value| !value.is_empty())
     {
-        let canceled = sqlx::query(
+        const SUPERSEDED_WHERE: &str = "\
+             WHERE pipeline_id = ?2 AND branch = ?3 AND id != ?4 \
+               AND build_number < (SELECT build_number FROM builds WHERE id = ?4) \
+               AND json_extract(config_snapshot, '$.repository_id') = \
+                   json_extract(?5, '$.repository_id') \
+               AND status NOT IN ('succeeded', 'failed', 'canceled', 'timed_out', 'expired')";
+
+        let canceled = sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO build_events \
              (id, build_id, from_status, to_status, actor, reason, created_at) \
-             SELECT lower(hex(randomblob(16))), id, status, 'canceled', ?1, \
-                    'superseded by new build', ?2 \
-             FROM builds \
-             WHERE pipeline_id = ?3 AND branch = ?4 AND id != ?5 \
-               AND build_number < (SELECT build_number FROM builds WHERE id = ?5) \
-               AND json_extract(config_snapshot, '$.repository_id') = \
-                   json_extract(?6, '$.repository_id') \
-               AND status NOT IN ('succeeded', 'failed', 'canceled', 'timed_out', 'expired')",
-        )
-        .bind(b.actor)
+             SELECT lower(hex(randomblob(16))), id, status, 'canceled', ?6, \
+                    'superseded by new build', ?1 \
+             FROM builds {SUPERSEDED_WHERE}"
+        )))
         .bind(b.now)
         .bind(b.pipeline_id)
         .bind(branch)
         .bind(b.build_id)
         .bind(b.config_snapshot)
+        .bind(b.actor)
         .execute(&mut *tx)
         .await?
         .rows_affected();
 
-        sqlx::query(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE builds \
              SET status = 'canceled', runner_id = NULL, signing_token_hash = NULL, \
                  finished_at = ?1, updated_at = ?1, superseded_by_build_id = ?4, \
                  superseded_by_build_number = (SELECT build_number FROM builds WHERE id = ?4) \
-             WHERE pipeline_id = ?2 AND branch = ?3 AND id != ?4 \
-               AND build_number < (SELECT build_number FROM builds WHERE id = ?4) \
-               AND json_extract(config_snapshot, '$.repository_id') = \
-                   json_extract(?5, '$.repository_id') \
-               AND status NOT IN ('succeeded', 'failed', 'canceled', 'timed_out', 'expired')",
-        )
+             {SUPERSEDED_WHERE}"
+        )))
         .bind(b.now)
         .bind(b.pipeline_id)
         .bind(branch)
@@ -789,7 +865,7 @@ async fn execute_build_insert(
 
 // ── Query parameters ────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct ListBuildsQuery {
     pub project_id: Option<String>,
     pub pipeline_id: Option<String>,
@@ -832,9 +908,10 @@ fn escape_like(value: &str) -> String {
 /// Names come from subqueries so the count query needs no joins.
 fn build_search_condition(query: &str, bind_values: &mut Vec<String>) -> String {
     let needle = query.trim();
-    bind_values.push(format!("%{}%", escape_like(&needle.to_lowercase())));
+    let escaped = escape_like(&needle.to_lowercase());
+    bind_values.push(format!("%{escaped}%"));
     let contains = bind_values.len();
-    bind_values.push(format!("{}%", escape_like(&needle.to_lowercase())));
+    bind_values.push(format!("{escaped}%"));
     let prefix = bind_values.len();
     let mut clauses = vec![
         format!("lower(COALESCE(builds.branch, '')) LIKE ?{contains} ESCAPE '\\'"),
@@ -879,10 +956,8 @@ fn trigger_event_aliases(event: &str) -> &'static [&'static str] {
 }
 const MAX_ACTOR_FILTER_CHARS: usize = 320;
 
-type ApiErr = (StatusCode, Json<ApiError>);
-
-fn invalid_input(message: &str) -> ApiErr {
-    api_err(StatusCode::BAD_REQUEST, "invalid_input", message)
+fn invalid_input(message: &str) -> ApiFailure {
+    bad_request("invalid_input", message)
 }
 
 /// Restricts builds to projects `viewer` belongs to. `None` sees every build
@@ -894,6 +969,18 @@ fn push_viewer_scope(viewer: Option<&str>, conditions: &mut Vec<String>, binds: 
             "EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = builds.project_id AND pm.user_id = ?{})",
             binds.len()
         ));
+    }
+}
+
+fn push_eq_filter(
+    expr: &str,
+    value: Option<&str>,
+    conditions: &mut Vec<String>,
+    binds: &mut Vec<String>,
+) {
+    if let Some(val) = value {
+        binds.push(val.to_string());
+        conditions.push(format!("{expr} = ?{}", binds.len()));
     }
 }
 
@@ -944,7 +1031,7 @@ fn push_mine_scope(
 fn build_list_conditions(
     params: &ListBuildsQuery,
     viewer: Option<&str>,
-) -> Result<(Vec<String>, Vec<String>), ApiErr> {
+) -> Result<(Vec<String>, Vec<String>), ApiFailure> {
     let mut conditions = Vec::new();
     let mut bind_values: Vec<String> = Vec::new();
 
@@ -953,14 +1040,18 @@ fn build_list_conditions(
     if let Some(limit) = crate::session::current_project_limit_sql("builds.project_id") {
         conditions.push(limit);
     }
-    if let Some(ref project_id) = params.project_id {
-        bind_values.push(project_id.clone());
-        conditions.push(format!("builds.project_id = ?{}", bind_values.len()));
-    }
-    if let Some(ref pipeline_id) = params.pipeline_id {
-        bind_values.push(pipeline_id.clone());
-        conditions.push(format!("builds.pipeline_id = ?{}", bind_values.len()));
-    }
+    push_eq_filter(
+        "builds.project_id",
+        params.project_id.as_deref(),
+        &mut conditions,
+        &mut bind_values,
+    );
+    push_eq_filter(
+        "builds.pipeline_id",
+        params.pipeline_id.as_deref(),
+        &mut conditions,
+        &mut bind_values,
+    );
     if let Some(ref status) = params.status {
         let values = split_filter_values(status);
         if values.len() > 9 {
@@ -968,19 +1059,21 @@ fn build_list_conditions(
                 "status accepts at most 9 comma-separated values",
             ));
         }
-        if values.is_empty() {
-            conditions.push("1 = 0".to_string());
+        conditions.push(if values.is_empty() {
+            "1 = 0".to_string()
         } else {
-            conditions.push(format!(
+            format!(
                 "builds.status IN ({})",
                 placeholders(&values, &mut bind_values)
-            ));
-        }
+            )
+        });
     }
-    if let Some(ref branch) = params.branch {
-        bind_values.push(branch.clone());
-        conditions.push(format!("builds.branch = ?{}", bind_values.len()));
-    }
+    push_eq_filter(
+        "builds.branch",
+        params.branch.as_deref(),
+        &mut conditions,
+        &mut bind_values,
+    );
     if let Some(ref commit_sha) = params.commit_sha {
         let sha = commit_sha.trim().to_ascii_lowercase();
         if sha.len() < 7 || sha.len() > 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -994,13 +1087,12 @@ fn build_list_conditions(
             bind_values.len()
         ));
     }
-    if let Some(ref workflow) = params.workflow {
-        bind_values.push(workflow.clone());
-        conditions.push(format!(
-            "json_extract(builds.config_snapshot, '$.workflow') = ?{}",
-            bind_values.len()
-        ));
-    }
+    push_eq_filter(
+        "json_extract(builds.config_snapshot, '$.workflow')",
+        params.workflow.as_deref(),
+        &mut conditions,
+        &mut bind_values,
+    );
     if let Some(ref trigger) = params.trigger {
         let values = split_filter_values(trigger);
         if let Some(unknown) = values.iter().find(|value| {
@@ -1036,12 +1128,16 @@ fn build_list_conditions(
             format!("({})", clauses.join(" OR "))
         });
     }
-    if let Some(actor) = crate::util::trim_opt(params.actor.clone()) {
+    if let Some(actor) = trim_opt(params.actor.clone()) {
         if actor.chars().count() > MAX_ACTOR_FILTER_CHARS {
             return Err(invalid_input("actor must be at most 320 characters"));
         }
-        bind_values.push(actor);
-        conditions.push(format!("builds.trigger_actor = ?{}", bind_values.len()));
+        push_eq_filter(
+            "builds.trigger_actor",
+            Some(&actor),
+            &mut conditions,
+            &mut bind_values,
+        );
     }
     for (value, name) in [
         (params.created_after, "created_after"),
@@ -1058,21 +1154,16 @@ fn build_list_conditions(
             "created_after must be earlier than created_before",
         ));
     }
-    if let Some(after) = params.created_after {
-        bind_values.push(after.to_string());
-        conditions.push(format!(
-            "builds.created_at >= CAST(?{} AS INTEGER)",
-            bind_values.len()
-        ));
+    for (value, op) in [(params.created_after, ">="), (params.created_before, "<")] {
+        if let Some(ts) = value {
+            bind_values.push(ts.to_string());
+            conditions.push(format!(
+                "builds.created_at {op} CAST(?{} AS INTEGER)",
+                bind_values.len()
+            ));
+        }
     }
-    if let Some(before) = params.created_before {
-        bind_values.push(before.to_string());
-        conditions.push(format!(
-            "builds.created_at < CAST(?{} AS INTEGER)",
-            bind_values.len()
-        ));
-    }
-    if let Some(q) = crate::util::trim_opt(params.q.clone()) {
+    if let Some(q) = trim_opt(params.q.clone()) {
         if q.chars().count() > 200 {
             return Err(invalid_input("q must be at most 200 characters"));
         }
@@ -1127,10 +1218,7 @@ fn build_list_query(where_clause: &str, order_by: &str, bind_count: usize) -> St
     )
 }
 
-fn build_order_clause(
-    sort: Option<&str>,
-    direction: Option<&str>,
-) -> Result<String, (StatusCode, Json<ApiError>)> {
+fn build_order_clause(sort: Option<&str>, direction: Option<&str>) -> Result<String, ApiFailure> {
     let column = match sort.unwrap_or("created_at") {
         "created_at" => "builds.created_at",
         "status" => "builds.status COLLATE NOCASE",
@@ -1138,8 +1226,7 @@ fn build_order_clause(
         "pipeline_name" => "pipelines.name COLLATE NOCASE",
         "branch" => "builds.branch COLLATE NOCASE",
         _ => {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_input",
                 "sort must be created_at, status, project_name, pipeline_name, or branch",
             ));
@@ -1149,8 +1236,7 @@ fn build_order_clause(
         "asc" => "ASC",
         "desc" => "DESC",
         _ => {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "invalid_input",
                 "direction must be asc or desc",
             ));
@@ -1218,7 +1304,7 @@ async fn save_store_notes(
     pool: &sqlx::SqlitePool,
     build_id: &str,
     notes: &str,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+) -> Result<(), ApiFailure> {
     sqlx::query("UPDATE builds SET store_notes = ?1 WHERE id = ?2")
         .bind(notes)
         .bind(build_id)
@@ -1249,11 +1335,10 @@ pub async fn preview_build_changelog(
         .fetch_optional(&pool)
         .await
         .map_err(map_store_error("Failed to fetch project"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Project not found"))?;
+        .ok_or_else(|| not_found("not_found", "Project not found"))?;
     let repository_id: Option<String> = project.get("repository_id");
     let repository_id = repository_id.ok_or_else(|| {
-        api_err(
-            StatusCode::CONFLICT,
+        conflict(
             "source_not_configured",
             "Project is not linked to a source repository",
         )
@@ -1266,11 +1351,7 @@ pub async fn preview_build_changelog(
             .await
             .unwrap_or(false);
     if !pipeline_exists {
-        return Err(api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Pipeline not found in this project",
-        ));
+        return Err(not_found("not_found", "Pipeline not found in this project"));
     }
 
     let commit_sha = crate::util::trim_opt(params.commit_sha);
@@ -1286,13 +1367,9 @@ pub async fn preview_build_changelog(
                 &pool,
                 &state.encryption_key,
                 &repository_id,
-                branch.as_deref().ok_or_else(|| {
-                    api_err(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_input",
-                        "Provide branch or commit_sha",
-                    )
-                })?,
+                branch
+                    .as_deref()
+                    .ok_or_else(|| bad_request("invalid_input", "Provide branch or commit_sha"))?,
             )
             .await?;
             (head.sha, head.title)
@@ -1337,14 +1414,10 @@ async fn require_google_play_secret(
     pool: &sqlx::SqlitePool,
     project_id: &str,
     pipeline_id: &str,
-) -> Result<(), (StatusCode, Json<ApiError>)> {
+) -> Result<(), ApiFailure> {
     let store_error = |e: anyhow::Error| {
         error!(error = %e, "failed to check Google Play publishing");
-        api_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "store_error",
-            "Failed to check Google Play publishing",
-        )
+        internal_err("store_error", "Failed to check Google Play publishing")
     };
     let Some((config, _)) = crate::pipeline_publish::load_google_play(pool, pipeline_id)
         .await
@@ -1364,8 +1437,7 @@ async fn require_google_play_secret(
     {
         return Ok(());
     }
-    Err(api_err(
-        StatusCode::CONFLICT,
+    Err(conflict(
         "publish_secret_missing",
         format!(
             "Google Play publishing needs the secret {}, which is not set. Add it or turn off \
@@ -1433,7 +1505,7 @@ pub async fn create_build(
     auth: AuthUser,
     Path(project_id): Path<String>,
     Json(req): Json<CreateBuildRequest>,
-) -> Result<(StatusCode, Json<CreateBuildResponse>), (StatusCode, Json<ApiError>)> {
+) -> Result<(StatusCode, Json<CreateBuildResponse>), ApiFailure> {
     let pool = state.db.clone();
 
     crate::project_rbac::require_project_access(
@@ -1444,26 +1516,20 @@ pub async fn create_build(
     )
     .await?;
 
-    let requested_branch = crate::util::trim_opt(req.branch);
-    let mut commit_sha = crate::util::trim_opt(req.commit_sha);
-    let trigger_ref = crate::util::trim_opt(req.trigger_ref);
-    let changelog = crate::util::trim_opt(req.changelog);
+    let requested_branch = trim_opt(req.branch);
+    let mut commit_sha = trim_opt(req.commit_sha);
+    let trigger_ref = trim_opt(req.trigger_ref);
+    let changelog = trim_opt(req.changelog);
     if changelog.as_ref().is_some_and(|value| value.len() > 4_000) {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "Changelog must be 4,000 characters or fewer",
-        ));
+        return Err(invalid_input("Changelog must be 4,000 characters or fewer"));
     }
     let rehearsal = req.rehearsal.unwrap_or(false);
-    let store_notes = crate::util::trim_opt(req.store_notes);
+    let store_notes = trim_opt(req.store_notes);
     if store_notes
         .as_ref()
         .is_some_and(|value| value.chars().count() > 4_000)
     {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
+        return Err(invalid_input(
             "Release notes must be 4,000 characters or fewer",
         ));
     }
@@ -1475,30 +1541,22 @@ pub async fn create_build(
             .fetch_optional(&pool)
             .await
             .map_err(map_store_error("Failed to fetch project"))?
-            .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Project not found"))?;
+            .ok_or_else(|| not_found("not_found", "Project not found"))?;
 
-    let repository_id: Option<String> = project_row.get("repository_id");
-    if repository_id.is_none() {
-        return Err(api_err(
-            StatusCode::CONFLICT,
-            "source_not_configured",
-            "Project is not linked to a source repository. Link a repository before triggering builds.",
-        ));
-    }
+    let repository_id: String = project_row
+        .get::<Option<String>, _>("repository_id")
+        .ok_or_else(|| {
+            conflict(
+                "source_not_configured",
+                "Project is not linked to a source repository. Link a repository before triggering builds.",
+            )
+        })?;
 
-    let default_branch =
-        crate::util::trim_opt(project_row.get::<Option<String>, _>("default_branch"));
-    let branch = requested_branch.or_else(|| {
-        if commit_sha.is_none() {
-            default_branch.clone()
-        } else {
-            None
-        }
-    });
+    let default_branch = trim_opt(project_row.get::<Option<String>, _>("default_branch"));
+    let branch =
+        requested_branch.or_else(|| commit_sha.is_none().then_some(default_branch).flatten());
     if commit_sha.is_none() && branch.is_none() {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
+        return Err(invalid_input(
             "Provide branch or commit_sha, or set a project default_branch before triggering builds.",
         ));
     }
@@ -1515,32 +1573,18 @@ pub async fn create_build(
     .fetch_optional(&pool)
     .await
     .map_err(map_store_error("Failed to fetch pipeline"))?
-    .ok_or_else(|| {
-        api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Pipeline not found in this project",
-        )
-    })?;
+    .ok_or_else(|| not_found("not_found", "Pipeline not found in this project"))?;
 
-    let config_path: String = pipeline_row.get("config_path");
-    let execution_config_json: String = pipeline_row
-        .try_get("execution_config")
-        .unwrap_or_else(|_| "{}".to_string());
-    let execution_config = parse_execution_config(&execution_config_json);
+    let pipeline = PipelineBuildConfig::from_row(&pipeline_row);
     let selected_platforms =
-        validate_selected_platforms(req.platforms, &execution_config.platforms)?;
-    let concurrency_json: String = pipeline_row.get("concurrency");
-    let concurrency: ConcurrencyPolicy =
-        serde_json::from_str(&concurrency_json).unwrap_or_default();
-    let (timeout_minutes, approval_policy) = pipeline_gates(&pipeline_row);
-    let approval_required = approval_policy.applies_to("manual");
+        validate_selected_platforms(req.platforms, &pipeline.execution_config.platforms)?;
+    let approval_required = pipeline.approval_policy.applies_to("manual");
 
-    let builds_android = selected_platforms
+    if selected_platforms
         .as_deref()
-        .unwrap_or(&execution_config.platforms)
-        .contains(&BuildPlatform::Android);
-    if builds_android {
+        .unwrap_or(&pipeline.execution_config.platforms)
+        .contains(&BuildPlatform::Android)
+    {
         require_google_play_secret(&pool, &project_id, &req.pipeline_id).await?;
     }
 
@@ -1549,9 +1593,7 @@ pub async fn create_build(
             crate::integrations::resolve_branch_commit(
                 &pool,
                 &state.encryption_key,
-                repository_id
-                    .as_deref()
-                    .expect("repository linkage checked"),
+                &repository_id,
                 branch.as_deref().expect("branch presence checked"),
             )
             .await?,
@@ -1559,14 +1601,14 @@ pub async fn create_build(
     }
 
     // The request's workflow, else the pipeline's default.
-    let workflow = match crate::util::trim_opt(req.workflow) {
+    let workflow = match trim_opt(req.workflow) {
         Some(name) => Some(crate::pipelines::normalize_workflow_name(&name)?),
-        None => pipeline_row.try_get("workflow").ok().flatten(),
+        None => pipeline.workflow,
     };
     let file = crate::pipelines::check_build_workflow(
         &state,
         &project_id,
-        &config_path,
+        &pipeline.config_path,
         commit_sha.as_deref().expect("commit resolved"),
         workflow.as_deref(),
     )
@@ -1580,40 +1622,29 @@ pub async fn create_build(
         selected_platforms.as_deref(),
     )
     .await
-    .map_err(|message| api_err(StatusCode::BAD_REQUEST, "invalid_signing", message))?;
+    .map_err(|message| bad_request("invalid_signing", message))?;
     let approval_required = binding.approval_required.unwrap_or(approval_required);
 
     let now = now_unix();
     let build_id = Uuid::new_v4().to_string();
 
-    let repo_url = resolve_repository_clone_url(
-        &pool,
-        repository_id
-            .as_deref()
-            .expect("repository linkage checked"),
-    )
-    .await?;
-    if repo_url.is_none() {
-        return Err(api_err(
-            StatusCode::CONFLICT,
-            "source_unresolvable",
-            "Project source repository could not be resolved. Reconnect the source integration and repository mapping.",
-        ));
-    }
+    let repo_url = resolve_repository_clone_url(&pool, &repository_id)
+        .await?
+        .ok_or_else(|| {
+            conflict(
+                "source_unresolvable",
+                "Project source repository could not be resolved. Reconnect the source integration and repository mapping.",
+            )
+        })?;
 
     let mut config_snapshot = create_config_snapshot(
-        &config_path,
-        &execution_config,
-        timeout_minutes,
+        &pipeline.config_path,
+        &pipeline.execution_config,
+        pipeline.timeout_minutes,
         "manual",
         commit_sha.as_deref(),
         branch.as_deref(),
-        (
-            repository_id
-                .as_deref()
-                .expect("repository linkage checked"),
-            repo_url.as_deref().expect("repository URL checked"),
-        ),
+        (&repository_id, &repo_url),
     );
     if let Some(selected_platforms) = selected_platforms {
         config_snapshot["selected_platforms"] = serde_json::json!(selected_platforms);
@@ -1642,42 +1673,33 @@ pub async fn create_build(
             now,
             trigger_type: "manual",
             source_build_id: None,
-            cancel_previous: concurrency.cancel_previous,
+            cancel_previous: pipeline.concurrency.cancel_previous,
             approval_required,
         },
     )
     .await?;
     if !inserted {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "source_changed",
             "The project source changed while this build was being created. Review the source and trigger the build again.",
         ));
     }
 
-    let build_number = fetch_build_number(&pool, &build_id).await?;
     if let Some(notes) = &store_notes {
         save_store_notes(&pool, &build_id, notes).await?;
     }
-
-    // Insert initial build event
-    sqlx::query(
-        "INSERT INTO build_events (id, build_id, from_status, to_status, actor, reason, created_at) \
-         VALUES (?1, ?2, NULL, 'queued', ?3, ?4, ?5)",
-    )
-    .bind(Uuid::new_v4().to_string())
-    .bind(&build_id)
-    .bind(&auth.0.email)
-    .bind(initial_event_reason("build created", approval_required))
-    .bind(now)
-    .execute(&pool)
-    .await
-    .map_err(map_store_error("Failed to record build event"))?;
+    let mut build = load_build_row(&pool, &build_id).await?;
+    build.runner_policy_block_reason =
+        runner_policy_block_reason_for_project(&pool, &project_id).await?;
+    if build.trigger_token_id.is_none() {
+        build.trigger_token_id = auth.0.token_id().map(str::to_owned);
+        build.trigger_token_name = auth.0.token_name().map(str::to_owned);
+    }
 
     let details = serde_json::json!({
         "project_id": project_id,
         "pipeline_id": req.pipeline_id,
-        "build_number": build_number,
+        "build_number": build.build_number,
         "trigger_type": "manual",
         "created_by": auth.0.email,
     })
@@ -1692,64 +1714,24 @@ pub async fn create_build(
     )
     .await;
 
-    if approval_required {
-        announce_pending_approval(
-            &pool,
-            &state.encryption_key,
-            &build_id,
-            Some(&auth.0.user_id),
-        )
-        .await;
-    }
+    record_initial_event_and_notify(
+        &pool,
+        &state.encryption_key,
+        &build_id,
+        Some(&auth.0.email),
+        Some(&auth.0.user_id),
+        "build created",
+        approval_required,
+        now,
+    )
+    .await?;
 
     info!(
         build_id = %build_id,
-        build_number = build_number,
+        build_number = build.build_number,
         project_id = %project_id,
         "build created"
     );
-
-    let runner_policy_block_reason =
-        runner_policy_block_reason_for_project(&pool, &project_id).await?;
-    let build = Build {
-        release_outcome: None,
-        commit_title: None,
-        commit_author: None,
-        version_name: None,
-        version_code: None,
-        superseded_by: None,
-        id: build_id,
-        project_id,
-        pipeline_id: req.pipeline_id,
-        build_number,
-        status: "queued".to_string(),
-        runner_policy_block_reason,
-        trigger_type: "manual".to_string(),
-        trigger_token_id: auth.0.token_id().map(str::to_owned),
-        trigger_token_name: auth.0.token_name().map(str::to_owned),
-        trigger_actor: Some(auth.0.email),
-        trigger_event: None,
-        trigger_ref,
-        commit_sha,
-        branch,
-        changelog,
-        store_notes,
-        source_build_id: None,
-        retry_steps: None,
-        approval: pending_approval(approval_required, now),
-        workflow: snapshot_workflow(&config_snapshot),
-        rehearsal,
-        config_snapshot,
-        runner_id: None,
-        context: None,
-        step_results: None,
-        exit_code: None,
-        queued_at: now,
-        started_at: None,
-        finished_at: None,
-        created_at: now,
-        updated_at: now,
-    };
 
     Ok((StatusCode::CREATED, Json(CreateBuildResponse { build })))
 }
@@ -1764,18 +1746,10 @@ pub async fn list_builds(
 
     let requested_limit = params.limit.unwrap_or(50);
     if requested_limit <= 0 {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "limit must be greater than zero",
-        ));
+        return Err(invalid_input("limit must be greater than zero"));
     }
     if params.offset.is_some_and(|offset| offset < 0) {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            "offset must not be negative",
-        ));
+        return Err(invalid_input("offset must not be negative"));
     }
     let limit = requested_limit.min(200);
     let offset = params.offset.unwrap_or(0);
@@ -1822,7 +1796,7 @@ pub async fn list_builds(
     Ok(Json(ListBuildsResponse { builds, total }))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct ListBuildActorsQuery {
     pub project_id: Option<String>,
     pub q: Option<String>,
@@ -1834,7 +1808,7 @@ async fn query_build_actors(
     pool: &sqlx::SqlitePool,
     params: &ListBuildActorsQuery,
     viewer: Option<&str>,
-) -> Result<Vec<String>, ApiErr> {
+) -> Result<Vec<String>, ApiFailure> {
     let limit = params.limit.unwrap_or(50);
     if limit <= 0 {
         return Err(invalid_input("limit must be greater than zero"));
@@ -1843,11 +1817,13 @@ async fn query_build_actors(
     let mut conditions = vec!["builds.trigger_actor IS NOT NULL".to_string()];
     let mut binds = Vec::new();
     push_viewer_scope(viewer, &mut conditions, &mut binds);
-    if let Some(project_id) = crate::util::trim_opt(params.project_id.clone()) {
-        binds.push(project_id);
-        conditions.push(format!("builds.project_id = ?{}", binds.len()));
-    }
-    if let Some(q) = crate::util::trim_opt(params.q.clone()) {
+    push_eq_filter(
+        "builds.project_id",
+        trim_opt(params.project_id.clone()).as_deref(),
+        &mut conditions,
+        &mut binds,
+    );
+    if let Some(q) = trim_opt(params.q.clone()) {
         if q.chars().count() > 200 {
             return Err(invalid_input("q must be at most 200 characters"));
         }
@@ -1972,7 +1948,7 @@ async fn wait_for_build_change(
     build_id: &str,
     wait: u64,
     since: Option<i64>,
-) -> Result<(), ApiErr> {
+) -> Result<(), ApiFailure> {
     if !(1..=MAX_BUILD_WAIT_SECS).contains(&wait) {
         return Err(invalid_input("wait must be between 1 and 60 seconds"));
     }
@@ -2055,7 +2031,7 @@ pub async fn get_build(
         .fetch_optional(pool)
         .await
         .map_err(map_store_error("Failed to fetch build"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
+        .ok_or_else(|| not_found("not_found", "Build not found"))?;
 
     let project_id: String = build_row.get("project_id");
     let effective = crate::project_rbac::require_project_access(
@@ -2162,7 +2138,7 @@ pub(crate) async fn build_retention(
     let project_id: String = row.get("project_id");
     let policy = crate::retention::load_effective_policy(pool, &project_id).await?;
     let kept = row.get::<Option<i64>, _>("kept_at").is_some();
-    let kept_by_release = row.get::<i64, _>("by_release") != 0;
+    let kept_by_release = row.flag("by_release");
     let kept_by_status = policy.keep_statuses.iter().any(|kept| kept == &status);
     let expires_at = (policy.enabled && !kept && !kept_by_release && !kept_by_status)
         .then_some(policy.max_age_days)
@@ -2183,13 +2159,7 @@ pub async fn cancel_build(
     Path(build_id): Path<String>,
 ) -> ApiResult<CancelBuildResponse> {
     let pool = &state.db;
-
-    let project_id: String = sqlx::query_scalar("SELECT project_id FROM builds WHERE id = ?1")
-        .bind(&build_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(map_store_error("Failed to fetch build"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
+    let project_id = fetch_build_project_id(pool, &build_id).await?;
 
     crate::project_rbac::require_project_access(
         pool,
@@ -2232,7 +2202,7 @@ pub async fn cancel_build(
             to_status: "canceled".to_string(),
             actor: Some(auth.0.email.clone()),
             reason: Some("canceled by user".to_string()),
-            timestamp: crate::util::now_unix(),
+            timestamp: now_unix(),
         });
 
     info!(build_id = %build_id, canceled_by = %auth.0.email, "build canceled");
@@ -2272,16 +2242,12 @@ pub(crate) async fn record_build_approval(
     decision: BuildApprovalState,
     reason: Option<&str>,
     now: i64,
-) -> Result<(&'static str, String), (StatusCode, Json<ApiError>)> {
+) -> Result<(&'static str, String), ApiFailure> {
     let (to_status, event_reason) = match decision {
         BuildApprovalState::Approved => ("queued", "approved"),
         BuildApprovalState::Rejected => ("canceled", "rejected"),
         BuildApprovalState::Pending => {
-            return Err(api_err(
-                StatusCode::BAD_REQUEST,
-                "invalid_input",
-                "Pending is not an approval decision",
-            ));
+            return Err(invalid_input("Pending is not an approval decision"));
         }
     };
     let event_reason = match reason {
@@ -2307,31 +2273,52 @@ pub(crate) async fn record_build_approval(
     .bind(build_id)
     .execute(&mut *tx)
     .await
-    .map_err(crate::util::map_store_error("Failed to record approval"))?;
+    .map_err(map_store_error("Failed to record approval"))?;
     if updated.rows_affected() == 0 {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "not_awaiting_approval",
             "This build is not waiting for approval",
         ));
     }
-    sqlx::query(
-        "INSERT INTO build_events (id, build_id, from_status, to_status, actor, reason, created_at) \
-         VALUES (?1, ?2, 'queued', ?3, ?4, ?5, ?6)",
+    record_build_event(
+        &mut *tx,
+        build_id,
+        Some("queued"),
+        to_status,
+        Some(actor),
+        Some(&event_reason),
+        now,
     )
-    .bind(Uuid::new_v4().to_string())
-    .bind(build_id)
-    .bind(to_status)
-    .bind(actor)
-    .bind(&event_reason)
-    .bind(now)
-    .execute(&mut *tx)
     .await
-    .map_err(crate::util::map_store_error("Failed to record approval"))?;
+    .map_err(map_store_error("Failed to record approval"))?;
     tx.commit()
         .await
-        .map_err(crate::util::map_store_error("Failed to record approval"))?;
+        .map_err(map_store_error("Failed to record approval"))?;
     Ok((to_status, event_reason))
+}
+
+async fn check_env_approver_allowed(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    role: &EffectiveProjectRole,
+    user_id: &str,
+    environment_ids: &[String],
+) -> anyhow::Result<bool> {
+    match crate::environments::check_build_approver(
+        pool,
+        project_id,
+        role,
+        Some(user_id),
+        environment_ids,
+    )
+    .await
+    {
+        Ok(()) => Ok(true),
+        Err(crate::environments::EnvironmentError::Forbidden(_)) => Ok(false),
+        Err(other) => Err(anyhow::anyhow!(
+            "failed to check the track's approvers: {other:?}"
+        )),
+    }
 }
 
 /// Whether this caller may approve or reject the build, by the same rules
@@ -2351,21 +2338,7 @@ pub(crate) async fn may_decide_build_approval(
             ProjectPermission::ApproveBuild,
         ));
     }
-    match crate::environments::check_build_approver(
-        pool,
-        project_id,
-        role,
-        Some(user_id),
-        &environments,
-    )
-    .await
-    {
-        Ok(()) => Ok(true),
-        Err(crate::environments::EnvironmentError::Forbidden(_)) => Ok(false),
-        Err(other) => Err(anyhow::anyhow!(
-            "failed to check the track's approvers: {other:?}"
-        )),
-    }
+    check_env_approver_allowed(pool, project_id, role, user_id, &environments).await
 }
 
 /// Whether a person, by their own role, may decide a build that publishes to
@@ -2379,21 +2352,7 @@ pub(crate) async fn person_may_approve_for_environments(
 ) -> anyhow::Result<bool> {
     let role =
         crate::project_rbac::person_project_role(pool, user_id, instance_role, project_id).await?;
-    match crate::environments::check_build_approver(
-        pool,
-        project_id,
-        &role,
-        Some(user_id),
-        environment_ids,
-    )
-    .await
-    {
-        Ok(()) => Ok(true),
-        Err(crate::environments::EnvironmentError::Forbidden(_)) => Ok(false),
-        Err(other) => Err(anyhow::anyhow!(
-            "failed to check the track's approvers: {other:?}"
-        )),
-    }
+    check_env_approver_allowed(pool, project_id, &role, user_id, environment_ids).await
 }
 
 async fn decide_build_approval(
@@ -2404,24 +2363,17 @@ async fn decide_build_approval(
     decision: BuildApprovalState,
 ) -> ApiResult<BuildApprovalResponse> {
     let pool = &state.db;
-    let reason = crate::util::trim_opt(body.and_then(|Json(body)| body.reason));
+    let reason = trim_opt(body.and_then(|Json(body)| body.reason));
     if reason
         .as_ref()
         .is_some_and(|reason| reason.len() > MAX_APPROVAL_REASON_LENGTH)
     {
-        return Err(api_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_input",
-            format!("Reason must be {MAX_APPROVAL_REASON_LENGTH} characters or fewer"),
-        ));
+        return Err(invalid_input(&format!(
+            "Reason must be {MAX_APPROVAL_REASON_LENGTH} characters or fewer"
+        )));
     }
 
-    let project_id: String = sqlx::query_scalar("SELECT project_id FROM builds WHERE id = ?1")
-        .bind(build_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(map_store_error("Failed to fetch build"))?
-        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
+    let project_id = fetch_build_project_id(pool, build_id).await?;
     let effective = resolve_effective_project_role(
         pool,
         &auth.0.user_id,
@@ -2448,15 +2400,11 @@ async fn decide_build_approval(
         .await
         .map_err(|error| match error {
             crate::environments::EnvironmentError::Forbidden(message) => {
-                api_err(StatusCode::FORBIDDEN, "forbidden", message)
+                forbidden("forbidden", message)
             }
             other => {
                 error!(error = ?other, "failed to check the environment's approvers");
-                api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "store_error",
-                    "Failed to check who may approve this build",
-                )
+                internal_err("store_error", "Failed to check who may approve this build")
             }
         })?;
     }
@@ -2505,13 +2453,8 @@ async fn decide_build_approval(
 
     info!(build_id, decided_by = %auth.0.email, decision = %decision, "build approval decided");
 
-    let row = sqlx::query("SELECT * FROM builds WHERE id = ?1")
-        .bind(build_id)
-        .fetch_one(pool)
-        .await
-        .map_err(map_store_error("Failed to reload build"))?;
     Ok(Json(BuildApprovalResponse {
-        build: row_to_build(&row),
+        build: load_build_row(pool, build_id).await?,
     }))
 }
 
@@ -2520,7 +2463,7 @@ pub async fn rerun_build(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
     Path(build_id): Path<String>,
-) -> Result<(StatusCode, Json<RerunBuildResponse>), (StatusCode, Json<ApiError>)> {
+) -> Result<(StatusCode, Json<RerunBuildResponse>), ApiFailure> {
     let build = queue_rerun(&state, &auth, build_id, None).await?;
     Ok((StatusCode::CREATED, Json(RerunBuildResponse { build })))
 }
@@ -2532,7 +2475,7 @@ pub(crate) async fn queue_rerun(
     auth: &AuthUser,
     build_id: String,
     retry_steps: Option<Vec<String>>,
-) -> Result<Build, (StatusCode, Json<ApiError>)> {
+) -> Result<Build, ApiFailure> {
     let pool = &state.db;
 
     // Fetch source build
@@ -2546,17 +2489,12 @@ pub(crate) async fn queue_rerun(
     .fetch_optional(pool)
     .await
     .map_err(map_store_error("Failed to fetch build"))?
-    .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "not_found", "Build not found"))?;
+    .ok_or_else(|| not_found("not_found", "Build not found"))?;
 
     // Verify source build is terminal
     let source_status: String = source_row.get("status");
-    let is_terminal = matches!(
-        source_status.as_str(),
-        "succeeded" | "failed" | "canceled" | "timed_out" | "expired"
-    );
-    if !is_terminal {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+    if !is_finished_status(&source_status) {
+        return Err(conflict(
             "build_not_terminal",
             "Cannot re-run a build that is still in progress",
         ));
@@ -2566,7 +2504,6 @@ pub(crate) async fn queue_rerun(
     let pipeline_id: String = source_row.get("pipeline_id");
     let source_build_number: i64 = source_row.get("build_number");
 
-    // Check project-level TriggerBuild permission
     crate::project_rbac::require_project_access(
         pool,
         &auth.0,
@@ -2593,32 +2530,20 @@ pub(crate) async fn queue_rerun(
     .bind(&project_id)
     .fetch_optional(pool)
     .await
-    .map_err(crate::util::map_store_error(
-        "Failed to resolve project source",
-    ))?
-    .ok_or_else(|| {
-        api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Project no longer exists",
-        )
-    })?;
+    .map_err(map_store_error("Failed to resolve project source"))?
+    .ok_or_else(|| not_found("not_found", "Project no longer exists"))?;
 
-    let current_repository_id: Option<String> = current_source.get("repository_id");
-    let current_repo_url: Option<String> = current_source.get("repo_url");
-    let Some(current_repository_id) = current_repository_id else {
-        return Err(api_err(
-            StatusCode::CONFLICT,
-            "source_changed",
-            "This build's source is no longer linked to the project. Choose the intended source, then trigger a new build.",
-        ));
-    };
-    let current_repo_url = current_repo_url
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    let current_repository_id: String = current_source
+        .get::<Option<String>, _>("repository_id")
         .ok_or_else(|| {
-            api_err(
-                StatusCode::CONFLICT,
+            conflict(
+                "source_changed",
+                "This build's source is no longer linked to the project. Choose the intended source, then trigger a new build.",
+            )
+        })?;
+    let current_repo_url = trim_opt(current_source.get::<Option<String>, _>("repo_url"))
+        .ok_or_else(|| {
+            conflict(
                 "source_changed",
                 "This build's source can no longer be resolved. Repair the project source, then trigger a new build.",
             )
@@ -2628,8 +2553,7 @@ pub(crate) async fn queue_rerun(
     let raw_config_snapshot: String = source_row.get("config_snapshot");
     let mut config_snapshot: serde_json::Value = serde_json::from_str(&raw_config_snapshot)
         .map_err(|_| {
-            api_err(
-                StatusCode::CONFLICT,
+            conflict(
                 "source_changed",
                 "This build predates reliable source tracking. Trigger a new build from the project's current source.",
             )
@@ -2640,8 +2564,7 @@ pub(crate) async fn queue_rerun(
     match snapshot_repository_id {
         Some(repository_id) if repository_id == current_repository_id => {}
         Some(_) => {
-            return Err(api_err(
-                StatusCode::CONFLICT,
+            return Err(conflict(
                 "source_changed",
                 "The project source changed after this build was created. Trigger a new build from the current source.",
             ));
@@ -2652,15 +2575,13 @@ pub(crate) async fn queue_rerun(
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim);
             if legacy_repo_url != Some(current_repo_url.as_str()) {
-                return Err(api_err(
-                    StatusCode::CONFLICT,
+                return Err(conflict(
                     "source_changed",
                     "The project source changed after this build was created. Trigger a new build from the current source.",
                 ));
             }
             let Some(snapshot) = config_snapshot.as_object_mut() else {
-                return Err(api_err(
-                    StatusCode::CONFLICT,
+                return Err(conflict(
                     "source_changed",
                     "This build predates reliable source tracking. Trigger a new build from the project's current source.",
                 ));
@@ -2679,13 +2600,7 @@ pub(crate) async fn queue_rerun(
             .fetch_optional(pool)
             .await
             .map_err(map_store_error("Failed to fetch pipeline"))?
-            .ok_or_else(|| {
-                api_err(
-                    StatusCode::NOT_FOUND,
-                    "not_found",
-                    "Pipeline no longer exists",
-                )
-            })?;
+            .ok_or_else(|| not_found("not_found", "Pipeline no longer exists"))?;
     let (timeout_minutes, approval_policy) = pipeline_gates(&pipeline_row);
     // `approval_requested_at` outlives the approval state, which is cleared
     // when a pending build ends without a decision.
@@ -2764,48 +2679,47 @@ pub(crate) async fn queue_rerun(
                 build_number,
             ));
         }
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "source_changed",
             "The project source changed while this rerun was being created. Trigger a new build from the current source.",
         ));
     }
 
-    let build_number = fetch_build_number(pool, &new_build_id).await?;
     if let Some(notes) = &store_notes {
         save_store_notes(pool, &new_build_id, notes).await?;
     }
+    let mut build = load_build_row(pool, &new_build_id).await?;
+    build.runner_policy_block_reason =
+        runner_policy_block_reason_for_project(pool, &project_id).await?;
+    if build.trigger_token_id.is_none() {
+        build.trigger_token_id = auth.0.token_id().map(str::to_owned);
+        build.trigger_token_name = auth.0.token_name().map(str::to_owned);
+    }
 
-    // Insert initial build event
-    let reason = initial_event_reason(
-        &match &retry_steps {
-            Some(steps) => format!(
-                "retry of {} from build #{}",
-                steps.join(", "),
-                source_build_number
-            ),
-            None => format!("re-run of build #{}", source_build_number),
-        },
+    let base_reason = match &retry_steps {
+        Some(steps) => format!(
+            "retry of {} from build #{}",
+            steps.join(", "),
+            source_build_number
+        ),
+        None => format!("re-run of build #{}", source_build_number),
+    };
+    record_initial_event_and_notify(
+        pool,
+        &state.encryption_key,
+        &new_build_id,
+        Some(&auth.0.email),
+        Some(&auth.0.user_id),
+        &base_reason,
         approval_required,
-    );
-    sqlx::query(
-        "INSERT INTO build_events (id, build_id, from_status, to_status, actor, reason, created_at) \
-         VALUES (?1, ?2, NULL, 'queued', ?3, ?4, ?5)",
+        now,
     )
-    .bind(Uuid::new_v4().to_string())
-    .bind(&new_build_id)
-    .bind(&auth.0.email)
-    .bind(&reason)
-    .bind(now)
-    .execute(pool)
-    .await
-    .map_err(map_store_error("Failed to record build event"))?;
+    .await?;
 
-    // Audit log
     let details = serde_json::json!({
         "project_id": project_id,
         "pipeline_id": pipeline_id,
-        "build_number": build_number,
+        "build_number": build.build_number,
         "trigger_type": "manual",
         "source_build_id": build_id,
         "retry_steps": retry_steps,
@@ -2826,65 +2740,13 @@ pub(crate) async fn queue_rerun(
     )
     .await;
 
-    if approval_required {
-        announce_pending_approval(
-            pool,
-            &state.encryption_key,
-            &new_build_id,
-            Some(&auth.0.user_id),
-        )
-        .await;
-    }
-
     info!(
         build_id = %new_build_id,
-        build_number = build_number,
+        build_number = build.build_number,
         source_build_id = %build_id,
         project_id = %project_id,
         "build re-run created"
     );
-
-    let runner_policy_block_reason =
-        runner_policy_block_reason_for_project(pool, &project_id).await?;
-    let build = Build {
-        release_outcome: None,
-        commit_title: None,
-        commit_author: None,
-        version_name: None,
-        version_code: None,
-        superseded_by: None,
-        id: new_build_id,
-        project_id,
-        pipeline_id,
-        build_number,
-        status: "queued".to_string(),
-        runner_policy_block_reason,
-        trigger_type: "manual".to_string(),
-        trigger_actor: Some(auth.0.email.clone()),
-        trigger_token_id: auth.0.token_id().map(str::to_owned),
-        trigger_token_name: auth.0.token_name().map(str::to_owned),
-        trigger_event: Some(event_type.to_string()),
-        trigger_ref,
-        commit_sha,
-        branch,
-        changelog,
-        store_notes,
-        source_build_id: Some(build_id),
-        retry_steps,
-        approval: pending_approval(approval_required, now),
-        workflow: snapshot_workflow(&config_snapshot),
-        rehearsal: snapshot_rehearsal(&config_snapshot),
-        config_snapshot,
-        runner_id: None,
-        context: None,
-        step_results: None,
-        exit_code: None,
-        queued_at: now,
-        started_at: None,
-        finished_at: None,
-        created_at: now,
-        updated_at: now,
-    };
 
     Ok(build)
 }
@@ -2961,7 +2823,7 @@ pub async fn trigger_build_from_webhook(
     pool: &sqlx::SqlitePool,
     encryption_key: &[u8],
     trigger: &WebhookBuildTrigger<'_>,
-) -> Result<Vec<Build>, (StatusCode, Json<ApiError>)> {
+) -> Result<Vec<Build>, ApiFailure> {
     let WebhookBuildTrigger {
         webhook_id,
         integration_id,
@@ -3015,7 +2877,7 @@ pub async fn trigger_build_from_webhook(
         HashMap::new();
     // The first pipeline that could not be matched for want of its file;
     // returned after every other pipeline had its chance to build.
-    let mut deferred: Option<(StatusCode, Json<ApiError>)> = None;
+    let mut deferred: Option<ApiFailure> = None;
     let file_event = match (canonical_event.as_str(), tag, branch) {
         (_, Some(tag), _) => Some(TriggerEvent::Tag { tag }),
         ("push", None, Some(branch)) => Some(TriggerEvent::Push { branch }),
@@ -3026,14 +2888,10 @@ pub async fn trigger_build_from_webhook(
     for project_row in &project_rows {
         let project_id: String = project_row.get("id");
         let repository_id: String = project_row.get("repository_id");
-        let runner_policy_block_reason = (project_row.get::<i32, _>("direct_macos_runner_paused")
-            != 0)
+        let runner_policy_block_reason = project_row
+            .flag("direct_macos_runner_paused")
             .then_some(RunnerPolicyBlockReason::InstancePaused);
-        let repo_url = project_row
-            .get::<Option<String>, _>("repo_url")
-            .map(|raw| raw.trim().to_string())
-            .filter(|raw| !raw.is_empty());
-        let Some(repo_url) = repo_url else {
+        let Some(repo_url) = trim_opt(project_row.get::<Option<String>, _>("repo_url")) else {
             warn!(
                 project_id = %project_id,
                 repo_full_name = %repo_full_name,
@@ -3043,7 +2901,6 @@ pub async fn trigger_build_from_webhook(
         };
 
         // ponytail: one pipeline query per linked project; batch when repositories commonly map to many projects.
-        // Find enabled pipelines for this project
         let pipeline_rows = sqlx::query(
             "SELECT id, config_path, execution_config, trigger_config, concurrency, \
                     timeout_minutes, approval_policy, workflow \
@@ -3056,34 +2913,19 @@ pub async fn trigger_build_from_webhook(
 
         for pipeline_row in &pipeline_rows {
             let pipeline_id: String = pipeline_row.get("id");
-            let config_path: String = pipeline_row.get("config_path");
-            let execution_config_json: String = pipeline_row
-                .try_get("execution_config")
-                .unwrap_or_else(|_| "{}".to_string());
-            let execution_config = parse_execution_config(&execution_config_json);
-            let trigger_config_json: String = pipeline_row.get("trigger_config");
-            let concurrency_json: String = pipeline_row.get("concurrency");
-            let concurrency: ConcurrencyPolicy =
-                serde_json::from_str(&concurrency_json).unwrap_or_default();
-            let (timeout_minutes, approval_policy) = pipeline_gates(pipeline_row);
-
-            // Parse and apply trigger config filter
+            let pipeline = PipelineBuildConfig::from_row(pipeline_row);
             let trigger_config: TriggerConfig =
-                serde_json::from_str(&trigger_config_json).unwrap_or_else(|e| {
-                    warn!(error = %e, pipeline_id = %pipeline_id, "invalid trigger_config JSON, using default");
-                    TriggerConfig::default()
-                });
+                serde_json::from_str(&pipeline_row.get::<String, _>("trigger_config"))
+                    .unwrap_or_else(|e| {
+                        warn!(error = %e, pipeline_id = %pipeline_id, "invalid trigger_config JSON, using default");
+                        TriggerConfig::default()
+                    });
 
             // A v2 file's `on` replaces the trigger settings. Without a
             // revision there is no file to read, and the build is skipped
             // below anyway.
-            let workflow: Option<String> = pipeline_row.try_get("workflow").ok().flatten();
             let sha = commit_sha.filter(|sha| !sha.is_empty());
-            if sha.is_some() && file_event.is_none() && workflow.is_some() {
-                // No `on` can match an event that is not a push, pull request
-                // or tag, so the file is not read. A pipeline with a workflow
-                // builds from a v2 file and must not fall back to its trigger
-                // settings.
+            if sha.is_some() && file_event.is_none() && pipeline.workflow.is_some() {
                 debug!(
                     pipeline_id = %pipeline_id,
                     event_type = %event_type,
@@ -3097,20 +2939,23 @@ pub async fn trigger_build_from_webhook(
                 .filter(|_| file_event.is_some())
             {
                 Some(sha) => {
-                    let key = (project_id.clone(), config_path.trim().to_string());
+                    let key = (project_id.clone(), pipeline.config_path.trim().to_string());
                     if !pipeline_files.contains_key(&key) {
-                        let config =
-                            pipeline_file_at(pool, encryption_key, &project_id, &config_path, sha)
-                                .await;
+                        let config = pipeline_file_at(
+                            pool,
+                            encryption_key,
+                            &project_id,
+                            &pipeline.config_path,
+                            sha,
+                        )
+                        .await;
                         pipeline_files.insert(key.clone(), config);
                     }
                     match &pipeline_files[&key] {
-                        Ok(Some(config)) => match &workflow {
+                        Ok(Some(config)) => match &pipeline.workflow {
                             Some(name) => {
                                 vec![(Some(name.clone()), config.triggers(Some(name)).cloned())]
                             }
-                            // No default workflow: every workflow is a
-                            // candidate, matched on its own `on`.
                             None if config.workflow_names().len() > 1 => config
                                 .workflow_names()
                                 .into_iter()
@@ -3120,21 +2965,20 @@ pub async fn trigger_build_from_webhook(
                                 .collect(),
                             None => vec![(None, config.triggers(None).cloned())],
                         },
-                        Ok(None) => vec![(workflow.clone(), None)],
+                        Ok(None) => vec![(pipeline.workflow.clone(), None)],
                         // A pipeline that picks a workflow builds from a v2
                         // file, whose `on` may be far narrower than its
                         // trigger settings. Skip it and fail the delivery
                         // once every other pipeline has had its chance, so
                         // the retry builds it without guessing.
-                        Err(error) if workflow.is_some() => {
+                        Err(error) if pipeline.workflow.is_some() => {
                             warn!(
                                 pipeline_id = %pipeline_id,
                                 error = %error,
                                 "could not read the pipeline file for a pipeline with a workflow; the delivery will be retried"
                             );
                             deferred.get_or_insert_with(|| {
-                                api_err(
-                                    StatusCode::BAD_GATEWAY,
+                                bad_gateway(
                                     "source_unavailable",
                                     format!(
                                         "Could not read the pipeline file to match its triggers: {error}"
@@ -3153,7 +2997,7 @@ pub async fn trigger_build_from_webhook(
                         }
                     }
                 }
-                None => vec![(workflow.clone(), None)],
+                None => vec![(pipeline.workflow.clone(), None)],
             };
 
             for (workflow, file_on) in candidates {
@@ -3222,45 +3066,26 @@ pub async fn trigger_build_from_webhook(
 
                 let build_id = Uuid::new_v4().to_string();
                 let file = sha.and_then(|_| {
-                    let key = (project_id.clone(), config_path.trim().to_string());
+                    let key = (project_id.clone(), pipeline.config_path.trim().to_string());
                     pipeline_files
                         .get(&key)
                         .and_then(|config| config.as_ref().ok())
                         .and_then(Option::as_ref)
                 });
-                // A reference the library cannot satisfy still queues the build, which
-                // then fails with the reason when it asks for signing.
-                let (binding, binding_error) = match workflow_binding(
+                let (config_snapshot, approval_required) = snapshot_for_unattended_build(
                     pool,
                     &project_id,
                     &pipeline_id,
+                    &pipeline,
                     file,
                     workflow.as_deref(),
-                    None,
-                )
-                .await
-                {
-                    Ok(binding) => (binding, None),
-                    Err(message) => (Default::default(), Some(message)),
-                };
-                let approval_required = binding
-                    .approval_required
-                    .unwrap_or_else(|| approval_policy.applies_to(&canonical_event));
-
-                let mut config_snapshot = create_config_snapshot(
-                    &config_path,
-                    &execution_config,
-                    timeout_minutes,
                     "webhook",
+                    &canonical_event,
                     commit_sha,
                     branch,
                     (&repository_id, &repo_url),
-                );
-                set_snapshot_workflow_name(&mut config_snapshot, workflow.as_deref());
-                binding.write_to(&mut config_snapshot);
-                if let Some(message) = &binding_error {
-                    config_snapshot["signing_error"] = serde_json::json!(message);
-                }
+                )
+                .await;
 
                 let snapshot_str = config_snapshot.to_string();
                 let inserted = insert_build_with_retry(
@@ -3280,7 +3105,7 @@ pub async fn trigger_build_from_webhook(
                         now,
                         trigger_type: "webhook",
                         source_build_id: None,
-                        cancel_previous: concurrency.cancel_previous,
+                        cancel_previous: pipeline.concurrency.cancel_previous,
                         approval_required,
                     },
                 )
@@ -3294,74 +3119,29 @@ pub async fn trigger_build_from_webhook(
                     continue;
                 }
 
-                let build_number = fetch_build_number(pool, &build_id).await?;
-
-                // Insert initial build event
-                sqlx::query(
-                "INSERT INTO build_events (id, build_id, from_status, to_status, actor, reason, created_at) \
-                 VALUES (?1, ?2, NULL, 'queued', ?3, ?4, ?5)",
-            )
-            .bind(Uuid::new_v4().to_string())
-            .bind(&build_id)
-            .bind(actor)
-            .bind(initial_event_reason(&format!("webhook: {event_type}"), approval_required))
-            .bind(now)
-            .execute(pool)
-            .await
-            .map_err(map_store_error("Failed to record build event"))?;
-
-                if approval_required {
-                    announce_pending_approval(pool, encryption_key, &build_id, None).await;
-                }
+                let mut build = load_build_row(pool, &build_id).await?;
+                build.runner_policy_block_reason = runner_policy_block_reason;
+                record_initial_event_and_notify(
+                    pool,
+                    encryption_key,
+                    &build_id,
+                    actor,
+                    None,
+                    &format!("webhook: {event_type}"),
+                    approval_required,
+                    now,
+                )
+                .await?;
 
                 info!(
                     build_id = %build_id,
-                    build_number = build_number,
+                    build_number = build.build_number,
                     project_id = %project_id,
                     pipeline_id = %pipeline_id,
                     approval_required,
                     "webhook-triggered build created"
                 );
-
-                created_builds.push(Build {
-                    release_outcome: None,
-                    commit_title: None,
-                    commit_author: None,
-                    version_name: None,
-                    version_code: None,
-                    superseded_by: None,
-                    id: build_id,
-                    project_id: project_id.clone(),
-                    pipeline_id: pipeline_id.clone(),
-                    build_number,
-                    status: "queued".to_string(),
-                    runner_policy_block_reason,
-                    trigger_type: "webhook".to_string(),
-                    trigger_actor: actor.map(String::from),
-                    trigger_token_id: crate::session::current_grant().map(|g| g.id.clone()),
-                    trigger_token_name: crate::session::current_grant().map(|g| g.name.clone()),
-                    trigger_event: Some(event_type.to_string()),
-                    trigger_ref: trigger_ref.map(String::from),
-                    commit_sha: commit_sha.map(String::from),
-                    branch: branch.map(String::from),
-                    changelog: None,
-                    store_notes: None,
-                    source_build_id: None,
-                    retry_steps: None,
-                    approval: pending_approval(approval_required, now),
-                    workflow: snapshot_workflow(&config_snapshot),
-                    rehearsal: false,
-                    config_snapshot,
-                    runner_id: None,
-                    context: None,
-                    step_results: None,
-                    exit_code: None,
-                    queued_at: now,
-                    started_at: None,
-                    finished_at: None,
-                    created_at: now,
-                    updated_at: now,
-                });
+                created_builds.push(build);
             }
         }
     }
@@ -3378,7 +3158,7 @@ pub async fn create_scheduled_build(
     encryption_key: &[u8],
     pipeline_id: &str,
     schedule: &ScheduleTrigger,
-) -> Result<String, (StatusCode, Json<ApiError>)> {
+) -> Result<String, ApiFailure> {
     let row = sqlx::query(
         "SELECT pl.project_id, pl.config_path, pl.execution_config, \
                 pl.concurrency, pl.timeout_minutes, pl.approval_policy, pl.workflow, \
@@ -3390,29 +3170,21 @@ pub async fn create_scheduled_build(
     .fetch_optional(pool)
     .await
     .map_err(map_store_error("Failed to fetch pipeline"))?
-    .ok_or_else(|| {
-        api_err(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Pipeline not found or disabled",
-        )
-    })?;
+    .ok_or_else(|| not_found("not_found", "Pipeline not found or disabled"))?;
 
     let project_id: String = row.get("project_id");
     let repository_id: String = row
         .get::<Option<String>, _>("repository_id")
         .ok_or_else(|| {
-            api_err(
-                StatusCode::CONFLICT,
+            conflict(
                 "source_not_configured",
                 "Project is not linked to a source repository",
             )
         })?;
-    let branch = crate::util::trim_opt(schedule.branch.clone())
-        .or_else(|| crate::util::trim_opt(row.get::<Option<String>, _>("default_branch")))
+    let branch = trim_opt(schedule.branch.clone())
+        .or_else(|| trim_opt(row.get::<Option<String>, _>("default_branch")))
         .ok_or_else(|| {
-            api_err(
-                StatusCode::CONFLICT,
+            conflict(
                 "invalid_input",
                 "The schedule has no branch and the project has no default branch",
             )
@@ -3420,8 +3192,7 @@ pub async fn create_scheduled_build(
     let repo_url = resolve_repository_clone_url(pool, &repository_id)
         .await?
         .ok_or_else(|| {
-            api_err(
-                StatusCode::CONFLICT,
+            conflict(
                 "source_unresolvable",
                 "Project source repository could not be resolved",
             )
@@ -3430,23 +3201,12 @@ pub async fn create_scheduled_build(
         crate::integrations::resolve_branch_commit(pool, encryption_key, &repository_id, &branch)
             .await?;
 
-    let execution_config = parse_execution_config(
-        &row.try_get::<String, _>("execution_config")
-            .unwrap_or_else(|_| "{}".to_string()),
-    );
-    let concurrency: ConcurrencyPolicy =
-        serde_json::from_str(&row.get::<String, _>("concurrency")).unwrap_or_default();
-    let (timeout_minutes, approval_policy) = pipeline_gates(&row);
-    let config_path: String = row.get("config_path");
-    let workflow: Option<String> = row.try_get("workflow").ok().flatten();
-    // The workflow's signing identities and publish settings, as for a
-    // webhook build: a reference the library cannot satisfy still queues
-    // the build, which then fails with the reason when it asks for signing.
+    let pipeline = PipelineBuildConfig::from_row(&row);
     let file = match crate::repository_workflows::load_pipeline_file(
         pool,
         encryption_key,
         &project_id,
-        &config_path,
+        &pipeline.config_path,
         Some(&commit_sha),
     )
     .await
@@ -3454,36 +3214,20 @@ pub async fn create_scheduled_build(
         Ok(Some(crate::repository_workflows::PipelineFile::Parsed { config, .. })) => Some(config),
         _ => None,
     };
-    let (binding, binding_error) = match workflow_binding(
+    let (config_snapshot, approval_required) = snapshot_for_unattended_build(
         pool,
         &project_id,
         pipeline_id,
+        &pipeline,
         file.as_deref(),
-        workflow.as_deref(),
-        None,
-    )
-    .await
-    {
-        Ok(binding) => (binding, None),
-        Err(message) => (Default::default(), Some(message)),
-    };
-    let approval_required = binding
-        .approval_required
-        .unwrap_or_else(|| approval_policy.applies_to("schedule"));
-    let mut config_snapshot = create_config_snapshot(
-        &config_path,
-        &execution_config,
-        timeout_minutes,
+        pipeline.workflow.as_deref(),
+        "schedule",
         "schedule",
         Some(&commit_sha),
         Some(&branch),
         (&repository_id, &repo_url),
-    );
-    set_snapshot_workflow_name(&mut config_snapshot, workflow.as_deref());
-    binding.write_to(&mut config_snapshot);
-    if let Some(message) = &binding_error {
-        config_snapshot["signing_error"] = serde_json::json!(message);
-    }
+    )
+    .await;
 
     let now = now_unix();
     let build_id = Uuid::new_v4().to_string();
@@ -3505,41 +3249,42 @@ pub async fn create_scheduled_build(
             now,
             trigger_type: "schedule",
             source_build_id: None,
-            cancel_previous: concurrency.cancel_previous,
+            cancel_previous: pipeline.concurrency.cancel_previous,
             approval_required,
         },
     )
     .await?;
     if !inserted {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "source_changed",
             "The project source changed while the scheduled build was being created",
         ));
     }
 
-    sqlx::query(
-        "INSERT INTO build_events (id, build_id, from_status, to_status, actor, reason, created_at) \
-         VALUES (?1, ?2, NULL, 'queued', ?3, ?4, ?5)",
+    record_initial_event_and_notify(
+        pool,
+        encryption_key,
+        &build_id,
+        Some(&actor),
+        None,
+        "scheduled",
+        approval_required,
+        now,
     )
-    .bind(Uuid::new_v4().to_string())
-    .bind(&build_id)
-    .bind(&actor)
-    .bind(initial_event_reason("scheduled", approval_required))
-    .bind(now)
-    .execute(pool)
-    .await
-    .map_err(map_store_error("Failed to record build event"))?;
-
-    if approval_required {
-        announce_pending_approval(pool, encryption_key, &build_id, None).await;
-    }
+    .await?;
     Ok(build_id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn exec(pool: &sqlx::SqlitePool, sql: &str) {
+        sqlx::query(sqlx::AssertSqlSafe(sql.to_string()))
+            .execute(pool)
+            .await
+            .unwrap();
+    }
 
     async fn pool(
         trigger_config: &str,
@@ -3572,6 +3317,41 @@ mod tests {
         .await
         .unwrap();
         pool
+    }
+
+    async fn default_pool() -> sqlx::SqlitePool {
+        pool(r#"{"events":["push"]}"#, r#"{"required":false}"#, 60).await
+    }
+
+    async fn claim(pool: &sqlx::SqlitePool, build_id: &str) -> bool {
+        crate::runners::claim_eligible_direct_runner_build(
+            pool,
+            build_id,
+            "run1",
+            "runner:run1",
+            "hash",
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn load_build(pool: &sqlx::SqlitePool, build_id: &str) -> Build {
+        let row = sqlx::query("SELECT * FROM builds WHERE id = ?1")
+            .bind(build_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        row_to_build(&row)
+    }
+
+    async fn cancel_event_reason(pool: &sqlx::SqlitePool, build_id: &str) -> Option<String> {
+        sqlx::query_scalar(
+            "SELECT reason FROM build_events WHERE build_id = ?1 AND to_status = 'canceled'",
+        )
+        .bind(build_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
     }
 
     async fn deliver(
@@ -3611,23 +3391,27 @@ mod tests {
         .unwrap()
     }
 
+    async fn run_build_ids(
+        pool: &sqlx::SqlitePool,
+        where_clause: &str,
+        order_by: &str,
+        binds: &[String],
+    ) -> Vec<String> {
+        let sql = format!("SELECT id FROM builds {where_clause} ORDER BY {order_by}");
+        let mut q = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql));
+        for bind in binds {
+            q = q.bind(bind);
+        }
+        q.fetch_all(pool).await.unwrap()
+    }
+
     #[tokio::test]
     async fn finished_build_keeps_the_runner_that_ran_it() {
-        let pool = pool(r#"{"events":["push"],"branches":["main"]}"#, "{}", 60).await;
+        let pool = pool(PUSH_TO_MAIN, "{}", 60).await;
         let build = deliver(&pool, "d1", Some("main"), None, ChangeSet::Unknown)
             .await
             .remove(0);
-        assert!(
-            crate::runners::claim_eligible_direct_runner_build(
-                &pool,
-                &build.id,
-                "run1",
-                "runner:run1",
-                "hash"
-            )
-            .await
-            .unwrap()
-        );
+        assert!(claim(&pool, &build.id).await);
         for status in [BuildStatus::Running, BuildStatus::Succeeded] {
             transition_build_with_results(
                 &pool,
@@ -3659,9 +3443,8 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let listed = row_to_build(&row);
         assert_eq!(
-            listed
+            row_to_build(&row)
                 .context
                 .and_then(|context| context.runner_name)
                 .as_deref(),
@@ -3678,12 +3461,10 @@ mod tests {
         )
         .await;
 
-        // A branch push is not gated.
         let branch_builds = deliver(&pool, "d1", Some("main"), None, ChangeSet::Unknown).await;
         assert_eq!(branch_builds.len(), 1);
         assert!(branch_builds[0].approval.is_none());
 
-        // An unmatched tag does not build; a matching one waits.
         assert!(
             deliver(&pool, "d2", None, Some("nightly"), ChangeSet::Unknown)
                 .await
@@ -3695,20 +3476,11 @@ mod tests {
         assert_eq!(build.trigger_event.as_deref(), Some("tag_push"));
         assert_eq!(build.trigger_ref.as_deref(), Some("v1.4.0"));
         assert_eq!(
-            build.approval.as_ref().map(|approval| approval.state),
+            build.approval.as_ref().map(|a| a.state),
             Some(BuildApprovalState::Pending)
         );
-
         assert!(
-            !crate::runners::claim_eligible_direct_runner_build(
-                &pool,
-                &build.id,
-                "run1",
-                "runner:run1",
-                "hash"
-            )
-            .await
-            .unwrap(),
+            !claim(&pool, &build.id).await,
             "a runner must not claim a build waiting for approval"
         );
 
@@ -3724,19 +3496,8 @@ mod tests {
         .unwrap();
         assert_eq!(status, "queued");
         assert_eq!(reason, "approved by lead@example.com: ship it");
-        assert!(
-            crate::runners::claim_eligible_direct_runner_build(
-                &pool,
-                &build.id,
-                "run1",
-                "runner:run1",
-                "hash"
-            )
-            .await
-            .unwrap()
-        );
+        assert!(claim(&pool, &build.id).await);
 
-        // A decision is final.
         let (status, _) = record_build_approval(
             &pool,
             &build.id,
@@ -3765,12 +3526,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(status, "canceled");
-        let row = sqlx::query("SELECT * FROM builds WHERE id = ?1")
-            .bind(&builds[0].id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        let build = row_to_build(&row);
+        let build = load_build(&pool, &builds[0].id).await;
         assert_eq!(build.status, "canceled");
         assert_eq!(build.finished_at, Some(100));
         let approval = build.approval.unwrap();
@@ -3787,19 +3543,18 @@ mod tests {
         )
         .await;
         let docs = ["README.md".to_string(), "lib/README.md".to_string()];
+        let code = ["lib/main.dart".to_string()];
         assert!(
             deliver(&pool, "d1", Some("main"), None, ChangeSet::Files(&docs))
                 .await
                 .is_empty()
         );
-        let code = ["lib/main.dart".to_string()];
         assert_eq!(
             deliver(&pool, "d2", Some("main"), None, ChangeSet::Files(&code))
                 .await
                 .len(),
             1
         );
-        // Unknown change sets never suppress a build.
         assert_eq!(
             deliver(&pool, "d3", Some("main"), None, ChangeSet::Unknown)
                 .await
@@ -3811,14 +3566,13 @@ mod tests {
     #[tokio::test]
     async fn a_superseded_build_is_notified() {
         let pool = pool("{}", "{}", 60).await;
-        sqlx::query(
+        exec(
+            &pool,
             "UPDATE pipelines SET concurrency = '{\"cancel_previous\":true}'; \
              INSERT INTO notification_channels (id, name, channel_type, enabled, created_at, updated_at) \
              VALUES ('hook', 'hook', 'webhook', 1, 0, 0)",
         )
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
         let first = deliver(&pool, "d1", Some("main"), None, ChangeSet::Unknown).await;
         deliver(&pool, "d2", Some("main"), None, ChangeSet::Unknown).await;
 
@@ -3849,20 +3603,19 @@ mod tests {
             .unwrap();
         let scheduler = crate::scheduler::Scheduler::new(16);
 
-        let early = crate::background::time_out_overdue_builds(&pool, &scheduler, 1000 + 1199)
-            .await
-            .unwrap();
-        assert!(early.is_empty());
-        let late = crate::background::time_out_overdue_builds(&pool, &scheduler, 1000 + 1200)
-            .await
-            .unwrap();
-        assert_eq!(late, vec![build_id.clone()]);
-        let status: String = sqlx::query_scalar("SELECT status FROM builds WHERE id = ?1")
-            .bind(build_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(status, "timed_out");
+        assert!(
+            crate::background::time_out_overdue_builds(&pool, &scheduler, 1000 + 1199)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            crate::background::time_out_overdue_builds(&pool, &scheduler, 1000 + 1200)
+                .await
+                .unwrap(),
+            vec![build_id.clone()]
+        );
+        assert_eq!(load_build(&pool, build_id).await.status, "timed_out");
     }
 
     #[tokio::test]
@@ -3894,12 +3647,12 @@ mod tests {
         };
 
         assert!(
-            execute_build_insert(&pool, "", &insert("retry1"))
+            execute_build_insert(&pool, &insert("retry1"))
                 .await
                 .unwrap()
         );
         assert!(
-            !execute_build_insert(&pool, "", &insert("retry2"))
+            !execute_build_insert(&pool, &insert("retry2"))
                 .await
                 .unwrap()
         );
@@ -3912,13 +3665,13 @@ mod tests {
             Some("retry1")
         );
 
-        // Once the first retry has finished, the upload can be retried again.
-        sqlx::query("UPDATE builds SET status = 'failed' WHERE id = 'retry1'")
-            .execute(&pool)
-            .await
-            .unwrap();
+        exec(
+            &pool,
+            "UPDATE builds SET status = 'failed' WHERE id = 'retry1'",
+        )
+        .await;
         assert!(
-            execute_build_insert(&pool, "", &insert("retry2"))
+            execute_build_insert(&pool, &insert("retry2"))
                 .await
                 .unwrap()
         );
@@ -3926,36 +3679,18 @@ mod tests {
 
     #[tokio::test]
     async fn manual_build_is_rejected_when_the_play_secret_is_missing() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        for statement in [
-            "CREATE TABLE users (id TEXT PRIMARY KEY)",
-            "CREATE TABLE projects (id TEXT PRIMARY KEY)",
-            "CREATE TABLE pipelines (id TEXT PRIMARY KEY, project_id TEXT)",
-            include_str!("../migrations/042_secrets.sql"),
-            "CREATE TABLE project_store_connections (project_id TEXT, store TEXT, \
-             service_account_secret TEXT, app_identifier TEXT)",
-            include_str!("../migrations/043_pipeline_publish.sql"),
-            "INSERT INTO projects VALUES ('p1')",
-            "INSERT INTO pipelines VALUES ('pl1', 'p1')",
-        ] {
-            sqlx::raw_sql(statement).execute(&pool).await.unwrap();
-        }
+        let pool = pool("{}", "{}", 60).await;
         require_google_play_secret(&pool, "p1", "pl1")
             .await
             .expect("no Google Play settings");
 
-        sqlx::query(
+        exec(
+            &pool,
             "INSERT INTO pipeline_publish_targets (id, pipeline_id, store, enabled, config, created_at, updated_at) \
              VALUES ('t1', 'pl1', 'google_play', 1, \
              '{\"enabled\":true,\"service_account_secret\":\"PLAY\",\"track\":\"internal\"}', 0, 0)",
         )
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
         let (status, Json(error)) = require_google_play_secret(&pool, "p1", "pl1")
             .await
             .unwrap_err();
@@ -3963,36 +3698,26 @@ mod tests {
         assert_eq!(error.code, "publish_secret_missing");
         assert!(error.error.contains("PLAY"));
 
-        sqlx::query(
+        exec(
+            &pool,
             "INSERT INTO secrets (id, scope, name, value_encrypted, created_at, updated_at) \
              VALUES ('s1', 'instance', 'PLAY', 'ciphertext', 0, 0)",
         )
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
         require_google_play_secret(&pool, "p1", "pl1")
             .await
             .expect("secret is set");
     }
 
-    async fn load_build(pool: &sqlx::SqlitePool, build_id: &str) -> Build {
-        let row = sqlx::query("SELECT * FROM builds WHERE id = ?1")
-            .bind(build_id)
-            .fetch_one(pool)
-            .await
-            .unwrap();
-        row_to_build(&row)
-    }
-
     #[tokio::test]
     async fn a_pending_build_that_ends_is_no_longer_waiting_for_approval() {
         let pool = pool("{}", r#"{"required":true,"events":[]}"#, 60).await;
-        sqlx::query("UPDATE pipelines SET concurrency = '{\"cancel_previous\":true}'")
-            .execute(&pool)
-            .await
-            .unwrap();
+        exec(
+            &pool,
+            "UPDATE pipelines SET concurrency = '{\"cancel_previous\":true}'",
+        )
+        .await;
 
-        // User cancel.
         let canceled = deliver(&pool, "d1", Some("main"), None, ChangeSet::Unknown).await;
         transition_build(&pool, &canceled[0].id, BuildStatus::Canceled, None, None)
             .await
@@ -4001,7 +3726,6 @@ mod tests {
         assert_eq!(build.status, "canceled");
         assert!(build.approval.is_none());
 
-        // Superseded by a newer push to the same branch.
         let first = deliver(&pool, "d2", Some("main"), None, ChangeSet::Unknown).await;
         let second = deliver(&pool, "d3", Some("main"), None, ChangeSet::Unknown).await;
         let superseded = load_build(&pool, &first[0].id).await;
@@ -4013,18 +3737,16 @@ mod tests {
         assert_eq!(replaced_by.id, second[0].id);
         assert_eq!(replaced_by.build_number, second[0].build_number);
         assert_eq!(
-            second[0].approval.as_ref().map(|approval| approval.state),
+            second[0].approval.as_ref().map(|a| a.state),
             Some(BuildApprovalState::Pending)
         );
 
-        // Failed outside the build lifecycle, as the credential preflight does.
         sqlx::query("UPDATE builds SET status = 'failed' WHERE id = ?1")
             .bind(&second[0].id)
             .execute(&pool)
             .await
             .unwrap();
         assert!(load_build(&pool, &second[0].id).await.approval.is_none());
-        // The request time stays, so a rerun of a gated build stays gated.
         let requested_at: Option<i64> =
             sqlx::query_scalar("SELECT approval_requested_at FROM builds WHERE id = ?1")
                 .bind(&second[0].id)
@@ -4044,64 +3766,53 @@ mod tests {
         let requested_at = builds[0].approval.as_ref().unwrap().requested_at;
         let week = 7 * 24 * 3600;
 
-        let early =
+        assert!(
             crate::background::expire_pending_approvals(&pool, &scheduler, requested_at + week - 1)
                 .await
-                .unwrap();
-        assert!(early.is_empty());
-        let late =
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
             crate::background::expire_pending_approvals(&pool, &scheduler, requested_at + week)
                 .await
-                .unwrap();
-        assert_eq!(late, vec![build_id.clone()]);
+                .unwrap(),
+            vec![build_id.clone()]
+        );
         let build = load_build(&pool, build_id).await;
         assert_eq!(build.status, "canceled");
         assert!(build.approval.is_none());
-        let reason: Option<String> = sqlx::query_scalar(
-            "SELECT reason FROM build_events WHERE build_id = ?1 AND to_status = 'canceled'",
-        )
-        .bind(build_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
         assert_eq!(
-            reason.as_deref(),
+            cancel_event_reason(&pool, build_id).await.as_deref(),
             Some("approval request expired after 7 days")
         );
         let event = events.recv().await.unwrap();
-        assert_eq!(event.build_id, *build_id);
-        assert_eq!(event.to_status, "canceled");
+        assert_eq!(
+            (event.build_id.as_str(), event.to_status.as_str()),
+            (build_id.as_str(), "canceled")
+        );
 
-        // A pipeline can shorten the window.
-        sqlx::query(
+        exec(
+            &pool,
             "UPDATE pipelines SET approval_policy = '{\"required\":true,\"expires_after_hours\":2}'",
         )
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
         let builds = deliver(&pool, "d2", Some("main"), None, ChangeSet::Unknown).await;
         let requested_at = builds[0].approval.as_ref().unwrap().requested_at;
-        let expired =
+        assert_eq!(
             crate::background::expire_pending_approvals(&pool, &scheduler, requested_at + 7200)
                 .await
-                .unwrap();
-        assert_eq!(expired, vec![builds[0].id.clone()]);
-        let reason: Option<String> = sqlx::query_scalar(
-            "SELECT reason FROM build_events WHERE build_id = ?1 AND to_status = 'canceled'",
-        )
-        .bind(&builds[0].id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+                .unwrap(),
+            vec![builds[0].id.clone()]
+        );
         assert_eq!(
-            reason.as_deref(),
+            cancel_event_reason(&pool, &builds[0].id).await.as_deref(),
             Some("approval request expired after 2 hours")
         );
     }
 
     #[tokio::test]
     async fn build_search_matches_number_branch_commit_pipeline_and_project() {
-        let pool = pool(r#"{"events":["push"]}"#, r#"{"required":false}"#, 60).await;
+        let pool = default_pool().await;
         for (id, number, branch, sha) in [
             ("b1", 12, Some("feature/stripe_v3"), Some("ABC1234def")),
             ("b2", 120, Some("main"), Some("0f0f0f0")),
@@ -4120,66 +3831,34 @@ mod tests {
             .unwrap();
         }
 
-        async fn matches(pool: &sqlx::SqlitePool, query: &str) -> Vec<String> {
+        for (query, expected) in [
+            ("#12", &["b1"][..]),
+            ("120", &["b2"]),
+            ("STRIPE", &["b1"]),
+            ("abc123", &["b1"]),
+            ("1234", &[]),
+            ("stripe_v", &["b1"]),
+            ("stripe%v", &[]),
+            ("relea", &["b1", "b2", "b3"]),
+            ("app", &["b1", "b2", "b3"]),
+        ] {
             let mut binds = Vec::new();
-            let condition = build_search_condition(query, &mut binds);
-            let sql = format!("SELECT id FROM builds WHERE {condition} ORDER BY id");
-            let mut q = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql));
-            for bind in &binds {
-                q = q.bind(bind);
-            }
-            q.fetch_all(pool).await.unwrap()
-        }
-
-        assert_eq!(matches(&pool, "#12").await, ["b1"]);
-        assert_eq!(matches(&pool, "120").await, ["b2"]);
-        assert_eq!(matches(&pool, "STRIPE").await, ["b1"]);
-        assert_eq!(matches(&pool, "abc123").await, ["b1"]);
-        assert!(matches(&pool, "1234").await.is_empty());
-        // `_` is literal, not a single-character wildcard.
-        assert_eq!(matches(&pool, "stripe_v").await, ["b1"]);
-        assert!(matches(&pool, "stripe%v").await.is_empty());
-        // Pipeline and project names match every build in them.
-        assert_eq!(matches(&pool, "relea").await, ["b1", "b2", "b3"]);
-        assert_eq!(matches(&pool, "app").await, ["b1", "b2", "b3"]);
-    }
-
-    fn list_params() -> ListBuildsQuery {
-        ListBuildsQuery {
-            project_id: None,
-            pipeline_id: None,
-            status: None,
-            branch: None,
-            workflow: None,
-            trigger: None,
-            actor: None,
-            commit_sha: None,
-            mine: None,
-            created_after: None,
-            created_before: None,
-            q: None,
-            limit: None,
-            offset: None,
-            sort: None,
-            direction: None,
+            let cond = build_search_condition(query, &mut binds);
+            assert_eq!(
+                run_build_ids(&pool, &format!("WHERE {cond}"), "id", &binds).await,
+                expected,
+                "query={query}"
+            );
         }
     }
 
     async fn insert_filter_builds(pool: &sqlx::SqlitePool) {
-        sqlx::query(
-            "INSERT INTO projects (id, name, created_by, created_at, updated_at) \
-             VALUES ('p2', 'Other', 'u1', 0, 0)",
+        exec(
+            pool,
+            "INSERT INTO projects (id, name, created_by, created_at, updated_at) VALUES ('p2', 'Other', 'u1', 0, 0); \
+             INSERT INTO pipelines (id, project_id, name, created_at, updated_at) VALUES ('pl2', 'p2', 'nightly', 0, 0)",
         )
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO pipelines (id, project_id, name, created_at, updated_at) \
-             VALUES ('pl2', 'p2', 'nightly', 0, 0)",
-        )
-        .execute(pool)
-        .await
-        .unwrap();
+        .await;
         for (id, project, pipeline, number, trigger_type, event, actor, created_at) in [
             (
                 "push",
@@ -4276,83 +3955,50 @@ mod tests {
         viewer: Option<&str>,
     ) -> Vec<String> {
         let (conditions, binds) = build_list_conditions(params, viewer).unwrap();
-        let sql = format!(
-            "SELECT id FROM builds {} ORDER BY created_at",
-            where_sql(&conditions)
-        );
-        let mut q = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql));
-        for bind in &binds {
-            q = q.bind(bind);
-        }
-        q.fetch_all(pool).await.unwrap()
+        run_build_ids(pool, &where_sql(&conditions), "created_at", &binds).await
     }
 
     #[tokio::test]
     async fn mine_lists_own_builds_and_pinned_apps() {
-        let pool = pool(r#"{"events":["push"]}"#, r#"{"required":false}"#, 60).await;
+        let pool = default_pool().await;
         insert_filter_builds(&pool).await;
-        let mine = |user_id: &str, email: &str| {
-            let (mut conditions, mut binds) = build_list_conditions(&list_params(), None).unwrap();
-            push_mine_scope(user_id, email, &mut conditions, &mut binds);
-            (conditions, binds)
-        };
-        let run = |(conditions, binds): (Vec<String>, Vec<String>)| {
-            let pool = pool.clone();
-            async move {
-                let sql = format!(
-                    "SELECT id FROM builds {} ORDER BY created_at",
-                    where_sql(&conditions)
-                );
-                let mut q = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql));
-                for bind in &binds {
-                    q = q.bind(bind);
-                }
-                q.fetch_all(&pool).await.unwrap()
-            }
+        let query_mine = || async {
+            let (mut conditions, mut binds) =
+                build_list_conditions(&ListBuildsQuery::default(), None).unwrap();
+            push_mine_scope("u1", "lead@example.com", &mut conditions, &mut binds);
+            run_build_ids(&pool, &where_sql(&conditions), "created_at", &binds).await
         };
 
-        assert_eq!(
-            run(mine("u1", "lead@example.com")).await,
-            ["manual", "rerun"]
-        );
-        sqlx::query(
-            "INSERT INTO user_favorite_projects (user_id, project_id, created_at) \
-             VALUES ('u1', 'p2', 0)",
+        assert_eq!(query_mine().await, ["manual", "rerun"]);
+        exec(
+            &pool,
+            "INSERT INTO user_favorite_projects (user_id, project_id, created_at) VALUES ('u1', 'p2', 0)",
         )
-        .execute(&pool)
-        .await
-        .unwrap();
-        assert_eq!(
-            run(mine("u1", "lead@example.com")).await,
-            ["manual", "rerun", "nightly", "hidden"]
-        );
+        .await;
+        assert_eq!(query_mine().await, ["manual", "rerun", "nightly", "hidden"]);
     }
 
     #[tokio::test]
     async fn builds_filter_by_trigger_kind() {
-        let pool = pool(r#"{"events":["push"]}"#, r#"{"required":false}"#, 60).await;
+        let pool = default_pool().await;
         insert_filter_builds(&pool).await;
         let by = |trigger: &str| ListBuildsQuery {
             trigger: Some(trigger.to_string()),
-            ..list_params()
+            ..Default::default()
         };
 
-        assert_eq!(listed(&pool, &by("push"), None).await, ["push", "hidden"]);
-        assert_eq!(listed(&pool, &by("pull_request"), None).await, ["pr"]);
-        assert_eq!(listed(&pool, &by("tag_push"), None).await, ["tag"]);
-        // A rerun is manual whatever its event says.
-        assert_eq!(
-            listed(&pool, &by("manual"), None).await,
-            ["manual", "rerun"]
-        );
-        assert_eq!(listed(&pool, &by("schedule"), None).await, ["nightly"]);
-        assert_eq!(
-            listed(&pool, &by("schedule, pull_request,schedule"), None).await,
-            ["pr", "nightly"]
-        );
-        assert!(listed(&pool, &by(" , "), None).await.is_empty());
+        for (trigger, expected) in [
+            ("push", &["push", "hidden"][..]),
+            ("pull_request", &["pr"]),
+            ("tag_push", &["tag"]),
+            ("manual", &["manual", "rerun"]),
+            ("schedule", &["nightly"]),
+            ("schedule, pull_request,schedule", &["pr", "nightly"]),
+            (" , ", &[]),
+        ] {
+            assert_eq!(listed(&pool, &by(trigger), None).await, expected);
+        }
 
-        // GitLab builds store GitLab's event names.
         for (id, number, event) in [
             ("gl-push", 8, "Push Hook"),
             ("gl-mr", 9, "Merge Request Hook"),
@@ -4384,61 +4030,71 @@ mod tests {
 
     #[tokio::test]
     async fn builds_filter_by_actor_and_creation_time() {
-        let pool = pool(r#"{"events":["push"]}"#, r#"{"required":false}"#, 60).await;
+        let pool = default_pool().await;
         insert_filter_builds(&pool).await;
+        exec(
+            &pool,
+            "UPDATE builds SET commit_sha = 'ABCDEF1234567890' WHERE id = 'push'",
+        )
+        .await;
 
-        let actor = ListBuildsQuery {
-            actor: Some(" octocat ".to_string()),
-            ..list_params()
-        };
-        assert_eq!(listed(&pool, &actor, None).await, ["push", "tag"]);
-
-        // `created_after` is inclusive and `created_before` exclusive.
-        let window = ListBuildsQuery {
-            created_after: Some(200),
-            created_before: Some(500),
-            ..list_params()
-        };
-        assert_eq!(listed(&pool, &window, None).await, ["pr", "tag", "manual"]);
-
-        let combined = ListBuildsQuery {
-            trigger: Some("push,tag_push".to_string()),
-            actor: Some("octocat".to_string()),
-            created_after: Some(150),
-            ..list_params()
-        };
-        assert_eq!(listed(&pool, &combined, None).await, ["tag"]);
-
-        sqlx::query("UPDATE builds SET commit_sha = 'ABCDEF1234567890' WHERE id = 'push'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let by_commit = ListBuildsQuery {
-            commit_sha: Some("abcdef1".to_string()),
-            ..list_params()
-        };
-        assert_eq!(listed(&pool, &by_commit, None).await, ["push"]);
-        for short_or_not_hex in ["abcdef", "abcdefg"] {
-            let query = ListBuildsQuery {
-                commit_sha: Some(short_or_not_hex.to_string()),
-                ..list_params()
-            };
-            assert!(build_list_conditions(&query, None).is_err());
+        for (query, expected) in [
+            (
+                ListBuildsQuery {
+                    actor: Some(" octocat ".to_string()),
+                    ..Default::default()
+                },
+                &["push", "tag"][..],
+            ),
+            (
+                ListBuildsQuery {
+                    created_after: Some(200),
+                    created_before: Some(500),
+                    ..Default::default()
+                },
+                &["pr", "tag", "manual"],
+            ),
+            (
+                ListBuildsQuery {
+                    trigger: Some("push,tag_push".to_string()),
+                    actor: Some("octocat".to_string()),
+                    created_after: Some(150),
+                    ..Default::default()
+                },
+                &["tag"],
+            ),
+            (
+                ListBuildsQuery {
+                    commit_sha: Some("abcdef1".to_string()),
+                    ..Default::default()
+                },
+                &["push"],
+            ),
+        ] {
+            assert_eq!(listed(&pool, &query, None).await, expected);
         }
 
         for invalid in [
             ListBuildsQuery {
+                commit_sha: Some("abcdef".to_string()),
+                ..Default::default()
+            },
+            ListBuildsQuery {
+                commit_sha: Some("abcdefg".to_string()),
+                ..Default::default()
+            },
+            ListBuildsQuery {
                 created_after: Some(500),
                 created_before: Some(500),
-                ..list_params()
+                ..Default::default()
             },
             ListBuildsQuery {
                 created_before: Some(-1),
-                ..list_params()
+                ..Default::default()
             },
             ListBuildsQuery {
                 actor: Some("a".repeat(321)),
-                ..list_params()
+                ..Default::default()
             },
         ] {
             let error = build_list_conditions(&invalid, None).unwrap_err();
@@ -4448,39 +4104,43 @@ mod tests {
 
     #[tokio::test]
     async fn filters_and_actors_stay_inside_the_viewers_projects() {
-        let pool = pool(r#"{"events":["push"]}"#, r#"{"required":false}"#, 60).await;
+        let pool = default_pool().await;
         insert_filter_builds(&pool).await;
-        sqlx::query(
+        exec(
+            &pool,
             "INSERT INTO users (id, email, oidc_subject, role, created_at, updated_at) \
-             VALUES ('u2', 'dev@example.com', 'sub2', 'developer', 0, 0)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO project_members (id, project_id, user_id, role, created_by, created_at, updated_at) \
+             VALUES ('u2', 'dev@example.com', 'sub2', 'developer', 0, 0); \
+             INSERT INTO project_members (id, project_id, user_id, role, created_by, created_at, updated_at) \
              VALUES ('m1', 'p1', 'u2', 'developer', 'u1', 0, 0)",
         )
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
 
-        let push = ListBuildsQuery {
-            trigger: Some("push".to_string()),
-            ..list_params()
-        };
-        assert_eq!(listed(&pool, &push, Some("u2")).await, ["push"]);
-        let stranger = ListBuildsQuery {
-            actor: Some("stranger".to_string()),
-            ..list_params()
-        };
-        assert!(listed(&pool, &stranger, Some("u2")).await.is_empty());
+        assert_eq!(
+            listed(
+                &pool,
+                &ListBuildsQuery {
+                    trigger: Some("push".to_string()),
+                    ..Default::default()
+                },
+                Some("u2")
+            )
+            .await,
+            ["push"]
+        );
+        assert!(
+            listed(
+                &pool,
+                &ListBuildsQuery {
+                    actor: Some("stranger".to_string()),
+                    ..Default::default()
+                },
+                Some("u2")
+            )
+            .await
+            .is_empty()
+        );
 
-        let all = ListBuildActorsQuery {
-            project_id: None,
-            q: None,
-            limit: None,
-        };
+        let all = ListBuildActorsQuery::default();
         assert_eq!(
             query_build_actors(&pool, &all, None).await.unwrap(),
             ["stranger", "lead@example.com", "octocat", "hubot"]
@@ -4500,7 +4160,6 @@ mod tests {
         );
     }
 
-    /// The query plan of the handler's real page query for `params`.
     async fn page_plan(pool: &sqlx::SqlitePool, params: &ListBuildsQuery) -> Vec<String> {
         let (conditions, binds) = build_list_conditions(params, None).unwrap();
         let order_by = build_order_clause(None, None).unwrap();
@@ -4512,49 +4171,46 @@ mod tests {
         for bind in &binds {
             query = query.bind(bind);
         }
-        let rows = query
+        query
             .bind(20_i64)
             .bind(0_i64)
             .fetch_all(pool)
             .await
-            .unwrap();
-        rows.iter().map(|row| row.get("detail")).collect()
+            .unwrap()
+            .iter()
+            .map(|row| row.get("detail"))
+            .collect()
     }
 
     #[tokio::test]
     async fn builds_pages_read_an_index_in_page_order() {
-        let pool = pool(r#"{"events":["push"]}"#, r#"{"required":false}"#, 60).await;
+        let pool = default_pool().await;
         for (params, index) in [
-            (list_params(), "idx_builds_created_at"),
+            (ListBuildsQuery::default(), "idx_builds_created_at"),
             (
                 ListBuildsQuery {
                     trigger: Some("manual".to_string()),
-                    ..list_params()
+                    ..Default::default()
                 },
                 "idx_builds_trigger_type",
             ),
             (
                 ListBuildsQuery {
                     actor: Some("octocat".to_string()),
-                    ..list_params()
+                    ..Default::default()
                 },
                 "idx_builds_trigger_actor",
             ),
         ] {
             let plan = page_plan(&pool, &params).await;
+            assert!(plan.iter().any(|d| d.contains(index)), "{index}: {plan:?}");
             assert!(
-                plan.iter().any(|detail| detail.contains(index)),
-                "{index}: {plan:?}"
-            );
-            assert!(
-                !plan.iter().any(|detail| detail.contains("TEMP B-TREE")),
+                !plan.iter().any(|d| d.contains("TEMP B-TREE")),
                 "{index} sorts the whole set: {plan:?}"
             );
         }
     }
 
-    /// A local repository with the given files committed on `main`, linked
-    /// to project `p1` through a local Git source. Returns the commit.
     fn commit_files(repo: &std::path::Path, files: &[(&str, &str)]) -> String {
         let git = |args: &[&str]| {
             let output = std::process::Command::new("git")
@@ -4628,6 +4284,39 @@ mod tests {
         changes: ChangeSet<'a>,
     }
 
+    impl<'a> Revision<'a> {
+        fn push(branch: &'a str) -> Self {
+            Self::push_changes(branch, ChangeSet::Unknown)
+        }
+        fn push_changes(branch: &'a str, changes: ChangeSet<'a>) -> Self {
+            Self {
+                event_type: "push",
+                branch: Some(branch),
+                tag: None,
+                target_branch: None,
+                changes,
+            }
+        }
+        fn tag(tag: &'a str) -> Self {
+            Self {
+                event_type: "push",
+                branch: None,
+                tag: Some(tag),
+                target_branch: None,
+                changes: ChangeSet::Unknown,
+            }
+        }
+        fn pr(branch: &'a str, target_branch: Option<&'a str>) -> Self {
+            Self {
+                event_type: "pull_request",
+                branch: Some(branch),
+                tag: None,
+                target_branch,
+                changes: ChangeSet::Unknown,
+            }
+        }
+    }
+
     /// Pipelines that build `revision` of `commit`, sorted.
     async fn built(pool: &sqlx::SqlitePool, commit: &str, revision: Revision<'_>) -> Vec<String> {
         let webhook_id = Uuid::new_v4().to_string();
@@ -4658,19 +4347,13 @@ mod tests {
         )
         .await
         .unwrap();
-        let mut pipelines = builds
+        let mut pipelines: Vec<String> = builds
             .iter()
-            .map(|build| {
-                let workflow = build
-                    .config_snapshot
-                    .get("workflow")
-                    .and_then(|v| v.as_str());
-                match workflow {
-                    Some(workflow) => format!("{}:{workflow}", build.pipeline_id),
-                    None => build.pipeline_id.clone(),
-                }
+            .map(|build| match snapshot_workflow(&build.config_snapshot) {
+                Some(workflow) => format!("{}:{workflow}", build.pipeline_id),
+                None => build.pipeline_id.clone(),
             })
-            .collect::<Vec<_>>();
+            .collect();
         pipelines.sort();
         pipelines
     }
@@ -4683,65 +4366,35 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         let commit = commit_files(repo.path(), &[(".oore.yaml", V2_FILE)]);
         let pool = local_pool(repo.path()).await;
-        // The UI triggers say nothing about pull requests or tags; the file
-        // decides for pipelines that pick a workflow.
         add_pipeline(&pool, "adhoc", Some("adhoc"), PUSH_TO_MAIN).await;
         add_pipeline(&pool, "release", Some("release"), PUSH_TO_MAIN).await;
-        // No default workflow: every workflow whose `on` matches builds.
         add_pipeline(&pool, "fanout", None, PUSH_TO_MAIN).await;
 
-        let pull_request = |target_branch| Revision {
-            event_type: "pull_request",
-            branch: Some("feature/login"),
-            tag: None,
-            target_branch,
-            changes: ChangeSet::Unknown,
-        };
-        assert_eq!(
-            built(&pool, &commit, pull_request(Some("main"))).await,
-            ["adhoc:adhoc", "fanout:adhoc"]
-        );
-        assert!(
-            built(&pool, &commit, pull_request(Some("develop")))
-                .await
-                .is_empty()
-        );
-
-        let tag = |tag| Revision {
-            event_type: "push",
-            branch: None,
-            tag: Some(tag),
-            target_branch: None,
-            changes: ChangeSet::Unknown,
-        };
-        assert_eq!(
-            built(&pool, &commit, tag("v1.2.0")).await,
-            ["fanout:release", "release:release"]
-        );
-        assert!(built(&pool, &commit, tag("nightly")).await.is_empty());
-
-        fn push<'a>(branch: &'a str, changed: &'a [String]) -> Revision<'a> {
-            Revision {
-                event_type: "push",
-                branch: Some(branch),
-                tag: None,
-                target_branch: None,
-                changes: ChangeSet::Files(changed),
-            }
-        }
         let lib = ["lib/main.dart".to_string()];
         let docs = ["README.md".to_string()];
-        assert_eq!(
-            built(&pool, &commit, push("main", &lib)).await,
-            ["fanout:release", "release:release"]
-        );
-        // `on.paths` filters the release workflow.
-        assert!(built(&pool, &commit, push("main", &docs)).await.is_empty());
-        assert!(
-            built(&pool, &commit, push("feature/x", &lib))
-                .await
-                .is_empty()
-        );
+        for (revision, expected) in [
+            (
+                Revision::pr("feature/login", Some("main")),
+                &["adhoc:adhoc", "fanout:adhoc"][..],
+            ),
+            (Revision::pr("feature/login", Some("develop")), &[]),
+            (
+                Revision::tag("v1.2.0"),
+                &["fanout:release", "release:release"],
+            ),
+            (Revision::tag("nightly"), &[]),
+            (
+                Revision::push_changes("main", ChangeSet::Files(&lib)),
+                &["fanout:release", "release:release"],
+            ),
+            (Revision::push_changes("main", ChangeSet::Files(&docs)), &[]),
+            (
+                Revision::push_changes("feature/x", ChangeSet::Files(&lib)),
+                &[],
+            ),
+        ] {
+            assert_eq!(built(&pool, &commit, revision).await, expected);
+        }
     }
 
     #[tokio::test]
@@ -4756,61 +4409,49 @@ mod tests {
         );
         let pool = local_pool(repo.path()).await;
         add_pipeline(&pool, "pl1", None, PUSH_TO_MAIN).await;
-        let push = Revision {
-            event_type: "push",
-            branch: Some("main"),
-            tag: None,
-            target_branch: None,
-            changes: ChangeSet::Unknown,
-        };
-        assert_eq!(built(&pool, &commit, push).await, ["pl1:adhoc"]);
-        let tag = Revision {
-            event_type: "push",
-            branch: None,
-            tag: Some("v2.0.0"),
-            target_branch: None,
-            changes: ChangeSet::Unknown,
-        };
-        assert_eq!(built(&pool, &commit, tag).await, ["pl1:release"]);
+        assert_eq!(
+            built(&pool, &commit, Revision::push("main")).await,
+            ["pl1:adhoc"]
+        );
+        assert_eq!(
+            built(&pool, &commit, Revision::tag("v2.0.0")).await,
+            ["pl1:release"]
+        );
     }
 
     #[tokio::test]
     async fn v1_and_missing_files_keep_the_trigger_settings() {
         let repo = tempfile::tempdir().unwrap();
-        let without_file = commit_files(repo.path(), &[("README.md", "app")]);
-        let v1 = commit_files(
-            repo.path(),
-            &[(".oore.yaml", "version: 1\nplatforms: [android]\n")],
-        );
-        let v2_without_on = commit_files(
-            repo.path(),
-            &[(
-                ".oore.yaml",
-                "version: 2\ntargets:\n  android:\n    build: flutter build apk\n",
-            )],
-        );
-        let invalid = commit_files(repo.path(), &[(".oore.yaml", "version: 2\nnope: 1\n")]);
+        let commits = [
+            commit_files(repo.path(), &[("README.md", "app")]),
+            commit_files(
+                repo.path(),
+                &[(".oore.yaml", "version: 1\nplatforms: [android]\n")],
+            ),
+            commit_files(
+                repo.path(),
+                &[(
+                    ".oore.yaml",
+                    "version: 2\ntargets:\n  android:\n    build: flutter build apk\n",
+                )],
+            ),
+            commit_files(repo.path(), &[(".oore.yaml", "version: 2\nnope: 1\n")]),
+        ];
         let pool = local_pool(repo.path()).await;
         add_pipeline(&pool, "pl1", None, PUSH_TO_MAIN).await;
 
-        for commit in [&without_file, &v1, &v2_without_on, &invalid] {
-            let push = |branch| Revision {
-                event_type: "push",
-                branch: Some(branch),
-                tag: None,
-                target_branch: None,
-                changes: ChangeSet::Unknown,
-            };
-            assert_eq!(built(&pool, commit, push("main")).await, ["pl1"]);
-            assert!(built(&pool, commit, push("develop")).await.is_empty());
-            let pull_request = Revision {
-                event_type: "pull_request",
-                branch: Some("main"),
-                tag: None,
-                target_branch: Some("main"),
-                changes: ChangeSet::Unknown,
-            };
-            assert!(built(&pool, commit, pull_request).await.is_empty());
+        for commit in &commits {
+            assert_eq!(built(&pool, commit, Revision::push("main")).await, ["pl1"]);
+            assert!(
+                built(&pool, commit, Revision::push("develop"))
+                    .await
+                    .is_empty()
+            );
+            assert!(
+                built(&pool, commit, Revision::pr("main", Some("main")))
+                    .await
+                    .is_empty()
+            );
         }
     }
 
@@ -4827,25 +4468,16 @@ mod tests {
         );
         let pool = local_pool(repo.path()).await;
         add_pipeline(&pool, "pl1", None, PUSH_TO_MAIN).await;
-        sqlx::query("UPDATE pipelines SET config_path = '.oore/release.yaml'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let push = Revision {
-            event_type: "push",
-            branch: Some("main"),
-            tag: None,
-            target_branch: None,
-            changes: ChangeSet::Unknown,
-        };
-        assert!(built(&pool, &commit, push).await.is_empty());
-        let tag = Revision {
-            event_type: "push",
-            branch: None,
-            tag: Some("v3"),
-            target_branch: None,
-            changes: ChangeSet::Unknown,
-        };
-        assert_eq!(built(&pool, &commit, tag).await, ["pl1"]);
+        exec(
+            &pool,
+            "UPDATE pipelines SET config_path = '.oore/release.yaml'",
+        )
+        .await;
+        assert!(
+            built(&pool, &commit, Revision::push("main"))
+                .await
+                .is_empty()
+        );
+        assert_eq!(built(&pool, &commit, Revision::tag("v3")).await, ["pl1"]);
     }
 }

@@ -1,14 +1,15 @@
 import { demoApi } from './api'
-import { HttpResponse } from 'msw'
 import * as z from 'zod'
 import { getDemoPersonaFromRequest } from '../personas'
-import { requireDemoInstancePermission } from '../authorization'
 import { demoState } from '../state'
 import {
   demoDelay,
   demoError,
   demoNotFound,
+  instanceOnly,
   issueDemoToken,
+  json,
+  matchesQuery,
   paginate,
   parseBody,
 } from './helpers'
@@ -29,11 +30,8 @@ const createApiTokenSchema = z.object({
     .optional(),
 })
 
-function tokenStatus(token: (typeof demoState.apiTokens)[number]) {
-  if (token.is_revoked) return 'revoked'
-  if (token.is_expired) return 'expired'
-  return 'active'
-}
+const tokenStatus = (t: (typeof demoState.apiTokens)[number]) =>
+  t.is_revoked ? 'revoked' : t.is_expired ? 'expired' : 'active'
 
 export const apiTokenHandlers = [
   demoApi.listApiTokens(async ({ request }) => {
@@ -46,127 +44,110 @@ export const apiTokenHandlers = [
         403,
       )
     }
-
-    const visibleTokens =
+    const visible =
       persona.role === 'owner' || persona.role === 'admin'
         ? demoState.apiTokens
-        : demoState.apiTokens.filter(
-            (token) => token.created_by === persona.userId,
-          )
-    const url = new URL(request.url)
-    const query = url.searchParams.get('q')?.toLowerCase()
-    const sort = url.searchParams.get('sort') ?? 'created_at'
-    const direction = url.searchParams.get('direction') === 'asc' ? 1 : -1
-    const tokens = visibleTokens
-      .filter((token) =>
-        query
-          ? [
-              token.name,
-              token.prefix,
-              token.role,
-              token.created_by_email,
-              tokenStatus(token),
-            ].some((value) => value.toLowerCase().includes(query))
-          : true,
+        : demoState.apiTokens.filter((t) => t.created_by === persona.userId)
+    const sp = new URL(request.url).searchParams
+    const query = sp.get('q')
+    const sort = sp.get('sort') ?? 'created_at'
+    const dir = sp.get('direction') === 'asc' ? 1 : -1
+    const tokens = visible
+      .filter((t) =>
+        matchesQuery(query, [
+          t.name,
+          t.prefix,
+          t.role,
+          t.created_by_email,
+          tokenStatus(t),
+        ]),
       )
-      .slice()
-      .sort((left, right) => {
-        const result =
+      .sort((l, r) => {
+        const cmp =
           sort === 'name'
-            ? left.name.localeCompare(right.name)
+            ? l.name.localeCompare(r.name)
             : sort === 'role'
-              ? left.role.localeCompare(right.role)
+              ? l.role.localeCompare(r.role)
               : sort === 'status'
-                ? tokenStatus(left).localeCompare(tokenStatus(right))
+                ? tokenStatus(l).localeCompare(tokenStatus(r))
                 : sort === 'last_used_at'
-                  ? (left.last_used_at ?? 0) - (right.last_used_at ?? 0)
-                  : left.created_at - right.created_at
-        return direction * result
+                  ? (l.last_used_at ?? 0) - (r.last_used_at ?? 0)
+                  : l.created_at - r.created_at
+        return dir * cmp
       })
-    const page = paginate(tokens, url.searchParams, 20, 100)
-    return HttpResponse.json({
-      tokens: page.items,
-      total: page.total,
-    })
+    const page = paginate(tokens, sp, 20, 100)
+    return json({ tokens: page.items, total: page.total })
   }),
 
-  demoApi.createApiToken(async ({ request }) => {
-    await demoDelay(200)
-    const forbidden = requireDemoInstancePermission(request, 'api_tokens:write')
-    if (forbidden) return forbidden
-    const persona = getDemoPersonaFromRequest(request)
-    const body = await parseBody(request, createApiTokenSchema)
-    const serviceAccount = body.service_account_id
-      ? demoState.users.find(
-          (user) =>
-            user.id === body.service_account_id && user.kind === 'service',
+  demoApi.createApiToken(
+    instanceOnly('api_tokens:write', 200, async ({ request }) => {
+      const persona = getDemoPersonaFromRequest(request)
+      const body = await parseBody(request, createApiTokenSchema)
+      const svc = body.service_account_id
+        ? demoState.users.find(
+            (u) => u.id === body.service_account_id && u.kind === 'service',
+          )
+        : undefined
+      if (body.service_account_id && !svc) {
+        return demoError(
+          'Service account not found',
+          'service_account_not_found',
+          404,
         )
-      : undefined
-    if (body.service_account_id && !serviceAccount) {
-      return demoError(
-        'Service account not found',
-        'service_account_not_found',
-        404,
-      )
-    }
-    if (
-      persona.role === 'developer' &&
-      body.role !== 'developer' &&
-      body.role !== 'qa_viewer'
-    ) {
-      return demoError(
-        'You cannot create a token with a higher role.',
-        'forbidden',
-        403,
-      )
-    }
-    const token = issueDemoToken({
-      id: `token-demo-new-${Date.now()}`,
-      name: body.name,
-      role: body.role,
-      createdBy: serviceAccount?.id ?? persona.userId,
-      createdByEmail: serviceAccount?.display_name ?? persona.email,
-      serviceAccount: Boolean(serviceAccount),
-      issuedByEmail: serviceAccount ? persona.email : undefined,
-      expiresAt: body.expires_at ?? null,
-      abilities: body.abilities,
-      approvalAbilities: body.approval_abilities ?? [],
-      projectIds: body.project_ids,
-    })
-    return HttpResponse.json({
-      id: token.id,
-      name: token.name,
-      prefix: token.prefix,
-      role: token.role,
-      created_at: token.created_at,
-      expires_at: token.expires_at,
-      abilities: token.abilities,
-      approval_abilities: token.approval_abilities,
-      project_ids: token.project_ids,
-      token: `oore_demo_${crypto.randomUUID().replaceAll('-', '')}`,
-    })
-  }),
+      }
+      if (
+        persona.role === 'developer' &&
+        body.role !== 'developer' &&
+        body.role !== 'qa_viewer'
+      ) {
+        return demoError(
+          'You cannot create a token with a higher role.',
+          'forbidden',
+          403,
+        )
+      }
+      const token = issueDemoToken({
+        id: `token-demo-new-${Date.now()}`,
+        name: body.name,
+        role: body.role,
+        createdBy: svc?.id ?? persona.userId,
+        createdByEmail: svc?.display_name ?? persona.email,
+        serviceAccount: Boolean(svc),
+        issuedByEmail: svc ? persona.email : undefined,
+        expiresAt: body.expires_at ?? null,
+        abilities: body.abilities,
+        approvalAbilities: body.approval_abilities ?? [],
+        projectIds: body.project_ids,
+      })
+      return json({
+        id: token.id,
+        name: token.name,
+        prefix: token.prefix,
+        role: token.role,
+        created_at: token.created_at,
+        expires_at: token.expires_at,
+        abilities: token.abilities,
+        approval_abilities: token.approval_abilities,
+        project_ids: token.project_ids,
+        token: `oore_demo_${crypto.randomUUID().replaceAll('-', '')}`,
+      })
+    }),
+  ),
 
-  demoApi.revokeApiToken(async ({ params, request }) => {
-    await demoDelay(150)
-    const forbidden = requireDemoInstancePermission(
-      request,
-      'api_tokens:delete',
-    )
-    if (forbidden) return forbidden
-    const persona = getDemoPersonaFromRequest(request)
-    const token = demoState.apiTokens.find(
-      (candidate) => candidate.id === params.token_id,
-    )
-    if (!token) return demoNotFound('Token')
-    if (persona.role === 'developer' && token.created_by !== persona.userId) {
-      return demoError(
-        'You do not have permission to revoke this token.',
-        'forbidden',
-        403,
-      )
-    }
-    token.is_revoked = true
-    return HttpResponse.json({ revoked: true })
-  }),
+  demoApi.revokeApiToken(
+    instanceOnly('api_tokens:delete', 150, ({ params, request }) => {
+      const persona = getDemoPersonaFromRequest(request)
+      const token = demoState.apiTokens.find((c) => c.id === params.token_id)
+      if (!token) return demoNotFound('Token')
+      if (persona.role === 'developer' && token.created_by !== persona.userId) {
+        return demoError(
+          'You do not have permission to revoke this token.',
+          'forbidden',
+          403,
+        )
+      }
+      token.is_revoked = true
+      return json({ revoked: true })
+    }),
+  ),
 ]

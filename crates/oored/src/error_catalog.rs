@@ -681,20 +681,43 @@ mod tests {
                 }
             }
             // `util::limit_reached_response("code", ..)` always answers 429.
-            let mut rest = text.as_str();
-            while let Some(start) = rest.find("limit_reached_response(") {
-                rest = &rest[start + "limit_reached_response(".len()..];
-                let Some(after) = rest.trim_start().strip_prefix('"') else {
-                    continue;
-                };
-                let Some(end) = after.find('"') else { continue };
-                let code = &after[..end];
-                if !code.is_empty()
-                    && code
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-                {
-                    codes.entry(code.to_string()).or_default().insert(429);
+            // Fixed-status helpers from `crate::util` whose first argument is the error code.
+            for (callee, status) in [
+                ("bad_request(", 400),
+                ("log_bad_request(", 400),
+                ("unauthorized(", 401),
+                ("forbidden(", 403),
+                ("not_found(", 404),
+                ("conflict(", 409),
+                ("limit_reached_response(", 429),
+                ("internal_err(", 500),
+                ("log_internal_err(", 500),
+                ("bad_gateway(", 502),
+                ("log_bad_gateway(", 502),
+            ] {
+                let mut offset = 0;
+                while let Some(pos) = text[offset..].find(callee) {
+                    let abs = offset + pos;
+                    offset = abs + callee.len();
+                    let prev = abs.checked_sub(1).and_then(|i| text.as_bytes().get(i));
+                    if prev.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_') {
+                        continue;
+                    }
+                    if prev == Some(&b':') && !text[..abs].ends_with("util::") {
+                        continue;
+                    }
+                    let Some(after) = text[offset..].trim_start().strip_prefix('"') else {
+                        continue;
+                    };
+                    let Some(end) = after.find('"') else { continue };
+                    let code = &after[..end];
+                    if !code.is_empty()
+                        && code
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                    {
+                        codes.entry(code.to_string()).or_default().insert(status);
+                    }
                 }
             }
         }

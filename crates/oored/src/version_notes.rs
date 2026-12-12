@@ -16,15 +16,16 @@
 //! The same module also fills in a build's own Changes (its commit list)
 //! for every trigger, not only for builds started from the web.
 
+use crate::util::ApiFailure;
+use crate::util::{bad_request, conflict};
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use oore_contract::{
-    ApiError, AppStoreReleaseNote, ReleaseNotesDraftResponse, ReleaseNotesLocale,
-    ReleaseNotesSource, RepositoryReleaseNotes, UpdateVersionReleaseNotesRequest,
-    VersionReleaseNotes,
+    AppStoreReleaseNote, ReleaseNotesDraftResponse, ReleaseNotesLocale, ReleaseNotesSource,
+    RepositoryReleaseNotes, UpdateVersionReleaseNotesRequest, VersionReleaseNotes,
 };
 use sqlx::{Row, SqlitePool};
 use tracing::warn;
@@ -36,7 +37,6 @@ use crate::project_rbac::{ProjectPermission, require_project_permission};
 use crate::releases::project_role;
 use crate::util::{api_err, map_store_error as store_err, now_unix};
 
-type ApiFailure = (StatusCode, Json<ApiError>);
 use crate::util::ApiResult;
 
 /// The longest notes any store takes (App Store Connect's "What's New").
@@ -638,7 +638,7 @@ pub async fn get_release_notes(
 }
 
 fn validate(request: &UpdateVersionReleaseNotesRequest) -> Result<(), ApiFailure> {
-    let invalid = |message: String| api_err(StatusCode::BAD_REQUEST, "invalid_input", message);
+    let invalid = |message: String| bad_request("invalid_input", message);
     if request.text.trim().chars().count() > MAX_NOTES_CHARS {
         return Err(invalid(format!(
             "Release notes must be {MAX_NOTES_CHARS} characters or fewer"
@@ -710,8 +710,7 @@ pub async fn update_release_notes(
         .map_err(store_err("Failed to load the release notes"))?
         && saved.source == ReleaseNotesSource::Repository
     {
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "notes_in_repository",
             format!(
                 "These notes come from {} in the repository. Change them there and build again.",

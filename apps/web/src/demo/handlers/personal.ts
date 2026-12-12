@@ -1,14 +1,14 @@
-import { demoApi } from './api'
 import { HttpResponse } from 'msw'
 import type {
   InboxItem,
   NotificationPreferences,
   ReleaseState,
 } from '@oore/client/models'
+import { demoApi } from './api'
 import { getDemoPersonaFromRequest, getDemoProjectRole } from '../personas'
 import { demoState } from '../state'
 import { ago } from '../seed'
-import { demoDelay } from './helpers'
+import { demoDelay, json } from './helpers'
 
 const DAY = 86_400
 const RELEASE_WORDS = new Map<ReleaseState, string>([
@@ -22,139 +22,129 @@ const RELEASE_WORDS = new Map<ReleaseState, string>([
   ['complete', 'is live'],
   ['failed', 'failed'],
 ])
-
-function releasePlace(store: string, track: string) {
-  if (store !== 'app_store') return `Google Play · ${track}`
-  return track === 'testflight' ? 'TestFlight' : 'App Store'
+const DEFAULT_PREFS: NotificationPreferences = {
+  my_builds: 'failed',
+  approvals: true,
+  followed_releases: true,
+  email: false,
+  browser: true,
+  weekly_digest: false,
 }
-
-function preferencesFor(userId: string): NotificationPreferences {
-  return (
-    demoState.notificationPreferences.get(userId) ?? {
-      my_builds: 'failed',
-      approvals: true,
-      followed_releases: true,
-      email: false,
-      browser: true,
-      weekly_digest: false,
-    }
-  )
-}
-
-function projectName(projectId: string) {
-  return (
-    demoState.projects.find((project) => project.id === projectId)?.name ??
-    'App'
-  )
-}
+const projectName = (id: string) =>
+  demoState.projects.find((p) => p.id === id)?.name ?? 'App'
+const prefsResponse = (
+  email: string,
+  preferences: NotificationPreferences,
+) => ({
+  preferences,
+  email_available: demoState.notificationChannels.some(
+    (c) => c.channel_type === 'email' && c.enabled,
+  ),
+  email_address: email,
+})
 
 function inboxFor(request: Request): Array<InboxItem> {
   const persona = getDemoPersonaFromRequest(request)
   const since = ago(7 * DAY)
   const items: Array<InboxItem> = []
-  for (const build of demoState.builds) {
-    const role = getDemoProjectRole(persona, build.project_id)
+  for (const b of demoState.builds) {
+    const role = getDemoProjectRole(persona, b.project_id)
     if (!role) continue
-    if (build.approval?.state === 'pending' && role === 'maintainer') {
+    const base = {
+      detail: b.branch ?? '',
+      project_id: b.project_id,
+      project_name: projectName(b.project_id),
+      build_id: b.id,
+    }
+    if (b.approval?.state === 'pending' && role === 'maintainer') {
       items.push({
-        id: `approval:${build.id}`,
+        ...base,
+        id: `approval:${b.id}`,
         kind: 'approval',
-        title: `Build #${build.build_number} waits for your approval`,
-        detail: build.branch ?? '',
-        project_id: build.project_id,
-        project_name: projectName(build.project_id),
-        build_id: build.id,
-        at: build.approval.requested_at ?? build.created_at,
+        title: `Build #${b.build_number} waits for your approval`,
+        at: b.approval.requested_at ?? b.created_at,
       })
     }
     if (
-      (build.status === 'failed' || build.status === 'timed_out') &&
-      build.trigger_actor === persona.email &&
-      (build.finished_at ?? build.updated_at) >= since
+      (b.status === 'failed' || b.status === 'timed_out') &&
+      b.trigger_actor === persona.email &&
+      (b.finished_at ?? b.updated_at) >= since
     ) {
       items.push({
-        id: `failed:${build.id}`,
+        ...base,
+        id: `failed:${b.id}`,
         kind: 'failed_build',
-        title: `Your build #${build.build_number} failed`,
-        detail: build.branch ?? '',
-        project_id: build.project_id,
-        project_name: projectName(build.project_id),
-        build_id: build.id,
-        at: build.finished_at ?? build.updated_at,
+        title: `Your build #${b.build_number} failed`,
+        at: b.finished_at ?? b.updated_at,
       })
     }
   }
   const pinned = new Set(demoState.favoriteProjects[persona.userId] ?? [])
-  for (const release of demoState.releases) {
-    if (!pinned.has(release.project_id)) continue
-    for (const entry of demoState.releaseHistory[release.id] ?? []) {
-      const words = RELEASE_WORDS.get(entry.to_state)
-      if (entry.at < since || !words) continue
-      const name = projectName(release.project_id)
+  for (const r of demoState.releases) {
+    if (!pinned.has(r.project_id)) continue
+    const name = projectName(r.project_id)
+    for (const e of demoState.releaseHistory[r.id] ?? []) {
+      const words = RELEASE_WORDS.get(e.to_state)
+      if (e.at < since || !words) continue
       items.push({
-        id: `release:${entry.id}`,
+        id: `release:${e.id}`,
         kind: 'release',
-        title: `${name} ${release.version_name ?? 'release'} ${words}`,
-        detail: releasePlace(release.store, release.track),
-        project_id: release.project_id,
+        title: `${name} ${r.version_name ?? 'release'} ${words}`,
+        detail:
+          r.store !== 'app_store'
+            ? `Google Play · ${r.track}`
+            : r.track === 'testflight'
+              ? 'TestFlight'
+              : 'App Store',
+        project_id: r.project_id,
         project_name: name,
-        build_id: release.build_id ?? undefined,
-        release_id: release.id,
-        at: entry.at,
+        build_id: r.build_id ?? undefined,
+        release_id: r.id,
+        at: e.at,
       })
     }
   }
-  return items.sort((left, right) => right.at - left.at).slice(0, 50)
+  return items.sort((a, b) => b.at - a.at).slice(0, 50)
 }
 
 export const personalHandlers = [
   demoApi.getNotificationPreferences(async ({ request }) => {
     await demoDelay(100)
-    const persona = getDemoPersonaFromRequest(request)
-    return HttpResponse.json({
-      preferences: preferencesFor(persona.userId),
-      email_available: demoState.notificationChannels.some(
-        (channel) => channel.channel_type === 'email' && channel.enabled,
+    const p = getDemoPersonaFromRequest(request)
+    return json(
+      prefsResponse(
+        p.email,
+        demoState.notificationPreferences.get(p.userId) ?? DEFAULT_PREFS,
       ),
-      email_address: persona.email,
-    })
+    )
   }),
 
   demoApi.updateNotificationPreferences(async ({ request }) => {
     await demoDelay(150)
-    const persona = getDemoPersonaFromRequest(request)
+    const p = getDemoPersonaFromRequest(request)
     const body: NotificationPreferences = await request.json()
-    demoState.notificationPreferences.set(persona.userId, body)
-    return HttpResponse.json({
-      preferences: body,
-      email_available: demoState.notificationChannels.some(
-        (channel) => channel.channel_type === 'email' && channel.enabled,
-      ),
-      email_address: persona.email,
-    })
+    demoState.notificationPreferences.set(p.userId, body)
+    return json(prefsResponse(p.email, body))
   }),
 
   demoApi.getInbox(async ({ request }) => {
     await demoDelay(120)
-    return HttpResponse.json({ items: inboxFor(request) })
+    return json({ items: inboxFor(request) })
   }),
 
-  demoApi.addProjectFavorite(async ({ params, request }) => {
-    await demoDelay(100)
-    const persona = getDemoPersonaFromRequest(request)
-    const projectId = String(params.project_id)
-    const pinned = demoState.favoriteProjects[persona.userId] ?? []
-    if (!pinned.includes(projectId)) pinned.push(projectId)
-    demoState.favoriteProjects[persona.userId] = pinned
-    return new HttpResponse(null, { status: 204 })
-  }),
-
-  demoApi.removeProjectFavorite(async ({ params, request }) => {
-    await demoDelay(100)
-    const persona = getDemoPersonaFromRequest(request)
-    demoState.favoriteProjects[persona.userId] = (
-      demoState.favoriteProjects[persona.userId] ?? []
-    ).filter((id) => id !== String(params.project_id))
-    return new HttpResponse(null, { status: 204 })
-  }),
+  ...(['addProjectFavorite', 'removeProjectFavorite'] as const).map((op) =>
+    demoApi[op](async ({ params, request }) => {
+      await demoDelay(100)
+      const { userId } = getDemoPersonaFromRequest(request)
+      const pid = String(params.project_id)
+      const list = demoState.favoriteProjects[userId] ?? []
+      demoState.favoriteProjects[userId] =
+        op === 'addProjectFavorite'
+          ? list.includes(pid)
+            ? list
+            : [...list, pid]
+          : list.filter((id) => id !== pid)
+      return new HttpResponse(null, { status: 204 })
+    }),
+  ),
 ]

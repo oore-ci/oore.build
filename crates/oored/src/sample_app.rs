@@ -5,6 +5,8 @@
 //! like any local repository. The first build then shows a green build and
 //! an install page in minutes.
 
+use crate::util::ApiFailure;
+use crate::util::{conflict, forbidden, internal_err};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,12 +14,12 @@ use std::time::Duration;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use oore_contract::{ApiError, CreateProjectRequest, CreateProjectResponse, RuntimeMode};
+use oore_contract::{CreateProjectRequest, CreateProjectResponse, RuntimeMode};
 use tracing::warn;
 
 use crate::AppState;
 use crate::extractors::AuthUser;
-use crate::util::{api_err, map_store_error, resolve_oored_data_dir};
+use crate::util::{map_store_error, resolve_oored_data_dir};
 
 /// `flutter create` without `pub get` takes seconds; a first run of a new
 /// Flutter install can take longer while it sets itself up.
@@ -25,7 +27,7 @@ const CREATE_TIMEOUT: Duration = Duration::from_secs(180);
 
 const SAMPLE_PROJECT_NAME: &str = "oore_sample";
 
-type ApiResult<T> = Result<T, (StatusCode, Json<ApiError>)>;
+type ApiResult<T> = Result<T, ApiFailure>;
 
 async fn run(program: &str, args: &[&str], dir: &Path) -> Result<(), String> {
     let mut command = tokio::process::Command::new(program);
@@ -120,20 +122,17 @@ pub async fn create_sample_project(
         .await
         .map_err(map_store_error("Failed to determine runtime mode"))?;
     if mode != RuntimeMode::Local {
-        return Err(api_err(
-            StatusCode::FORBIDDEN,
+        return Err(forbidden(
             "mode_restricted",
             "The sample app is a local repository, so it is only available in Local Only mode",
         ));
     }
 
-    let dir = sample_dir()
-        .map_err(|message| api_err(StatusCode::INTERNAL_SERVER_ERROR, "sample_failed", message))?;
+    let dir = sample_dir().map_err(|message| internal_err("sample_failed", message))?;
     if let Err(message) = write_sample(&dir).await {
         warn!(dir = %dir.display(), %message, "could not create the sample app");
         let _ = tokio::fs::remove_dir_all(&dir).await;
-        return Err(api_err(
-            StatusCode::CONFLICT,
+        return Err(conflict(
             "sample_failed",
             format!("Oore could not create the sample app: {message}. Add your own app instead."),
         ));

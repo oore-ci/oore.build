@@ -24,172 +24,131 @@ export interface DemoPromotion extends Omit<
   decided_by?: string
 }
 
-export const demoEnvironments: Array<DemoEnvironment> = [
-  {
-    id: ENVIRONMENT_IDS.shopInternal,
-    project_id: PROJECT_IDS.flutterShop,
-    key: 'internal',
-    name: 'Internal',
-    position: 0,
-    store: 'google_play',
-    track: 'internal',
-    approval_required: false,
-    approvers: { users: [] },
-    rollout_policy: { steps: [1], interval_hours: 24, approval: 'none' },
-    promotable: true,
-    created_at: ago(86400 * 30),
-    updated_at: ago(86400 * 30),
-  },
-  {
-    // Play stages rollouts only on production and open testing, so a closed
-    // track environment is always a full release.
-    id: ENVIRONMENT_IDS.shopQa,
-    project_id: PROJECT_IDS.flutterShop,
-    key: 'qa',
-    name: 'QA',
-    position: 1,
-    store: 'google_play',
-    track: 'closed',
-    approval_required: true,
-    approvers: {
-      users: [{ user_id: USER_IDS.admin, email: 'demo+admin@oore.build' }],
-    },
-    rollout_policy: { steps: [1], interval_hours: 24, approval: 'none' },
-    promotable: true,
-    created_at: ago(86400 * 21),
-    updated_at: ago(86400 * 21),
-  },
-  {
-    id: ENVIRONMENT_IDS.shopBeta,
-    project_id: PROJECT_IDS.flutterShop,
-    key: 'beta',
-    name: 'Beta',
-    position: 2,
-    store: 'google_play',
-    track: 'open',
-    approval_required: true,
-    approvers: {
-      users: [{ user_id: USER_IDS.admin, email: 'demo+admin@oore.build' }],
-    },
-    rollout_policy: {
-      steps: [0.5, 1],
-      interval_hours: 12,
-      crash_rate_threshold: 0.02,
-      approval: 'none',
-    },
-    promotable: true,
-    created_at: ago(86400 * 30),
-    updated_at: ago(86400 * 30),
-  },
-  {
-    id: ENVIRONMENT_IDS.shopProduction,
-    project_id: PROJECT_IDS.flutterShop,
-    key: 'production',
-    name: 'Production',
-    position: 3,
-    store: 'google_play',
-    track: 'production',
-    approval_required: true,
-    approvers: { users: [] },
-    rollout_policy: {
-      steps: [0.01, 0.05, 0.2, 0.5, 1],
-      interval_hours: 24,
-      crash_rate_threshold: 0.02,
-      approval: 'none',
-    },
-    promotable: true,
-    created_at: ago(86400 * 30),
-    updated_at: ago(86400 * 30),
-  },
-  {
-    id: ENVIRONMENT_IDS.shopTestflight,
-    project_id: PROJECT_IDS.flutterShop,
-    key: 'testflight',
-    name: 'TestFlight',
-    position: 4,
-    store: 'app_store',
-    track: 'Internal',
-    approval_required: false,
-    approvers: { users: [] },
-    rollout_policy: { steps: [1], interval_hours: 24, approval: 'none' },
-    promotable: true,
-    created_at: ago(86400 * 20),
-    updated_at: ago(86400 * 20),
-  },
-  {
-    id: ENVIRONMENT_IDS.shopAppStore,
-    project_id: PROJECT_IDS.flutterShop,
-    key: 'app-store',
-    name: 'App Store',
-    position: 5,
-    store: 'app_store',
-    track: 'app_store',
-    approval_required: true,
-    approvers: { users: [] },
-    rollout_policy: {
-      steps: [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1],
-      interval_hours: 24,
-      approval: 'none',
-    },
-    submit_for_review: true,
-    promotable: true,
-    created_at: ago(86400 * 20),
-    updated_at: ago(86400 * 20),
-  },
-]
+const D = 86400
+const E = ENVIRONMENT_IDS
+const ADMIN = [{ user_id: USER_IDS.admin, email: 'demo+admin@oore.build' }]
+const FULL = { steps: [1], interval_hours: 24, approval: 'none' as const }
 
-export const demoPromotions: Array<DemoPromotion> = [
-  {
-    id: 'promo-demo-003',
-    project_id: PROJECT_IDS.flutterShop,
-    build_id: BUILD_IDS.succeeded7,
-    build_number: 145,
-    version_name: '2.5.0',
-    version_code: 145,
-    environment_id: ENVIRONMENT_IDS.shopQa,
-    source_release_id: RELEASE_IDS.shopInternalNext,
-    source_track: 'internal',
-    state: 'pending',
-    reason: 'Order tracking passed internal QA',
-    requested_by: USER_IDS.developer,
-    created_at: ago(1800),
-    updated_at: ago(1800),
-  },
-  {
-    id: 'promo-demo-002',
-    project_id: PROJECT_IDS.flutterShop,
-    build_id: BUILD_IDS.succeeded1,
-    build_number: 141,
-    version_name: '2.4.0',
-    version_code: 141,
-    environment_id: ENVIRONMENT_IDS.shopProduction,
-    source_release_id: RELEASE_IDS.shopBeta,
-    source_track: 'open',
-    release_id: RELEASE_IDS.shopProduction,
-    state: 'completed',
-    reason: 'Beta crash rate stayed under 0.3%',
-    requested_by: USER_IDS.developer,
-    decided_by: USER_IDS.owner,
-    decided_at: ago(86400 * 2 + 3600),
-    created_at: ago(86400 * 2 + 7200),
-    updated_at: ago(86400 * 2 + 3600),
-  },
-  {
-    id: 'promo-demo-001',
-    project_id: PROJECT_IDS.flutterShop,
-    build_id: BUILD_IDS.succeeded1,
-    build_number: 141,
-    version_name: '2.4.0',
-    version_code: 141,
-    environment_id: ENVIRONMENT_IDS.shopBeta,
-    source_release_id: RELEASE_IDS.shopInternal,
-    source_track: 'internal',
-    release_id: RELEASE_IDS.shopBeta,
-    state: 'completed',
-    requested_by: USER_IDS.owner,
-    decided_by: USER_IDS.owner,
-    decided_at: ago(86400 * 4),
-    created_at: ago(86400 * 4 + 600),
-    updated_at: ago(86400 * 4),
-  },
-]
+const ENV_EXTRA = new Map<string, Partial<DemoEnvironment>>([
+  [E.shopQa, { approval_required: true, approvers: { users: ADMIN } }],
+  [
+    E.shopBeta,
+    {
+      approval_required: true,
+      approvers: { users: ADMIN },
+      rollout_policy: {
+        steps: [0.5, 1],
+        interval_hours: 12,
+        crash_rate_threshold: 0.02,
+        approval: 'none',
+      },
+    },
+  ],
+  [
+    E.shopProduction,
+    {
+      approval_required: true,
+      rollout_policy: {
+        steps: [0.01, 0.05, 0.2, 0.5, 1],
+        interval_hours: 24,
+        crash_rate_threshold: 0.02,
+        approval: 'none',
+      },
+    },
+  ],
+  [
+    E.shopAppStore,
+    {
+      approval_required: true,
+      rollout_policy: {
+        steps: [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1],
+        interval_hours: 24,
+        approval: 'none',
+      },
+      submit_for_review: true,
+    },
+  ],
+])
+
+export const demoEnvironments: Array<DemoEnvironment> = `
+${E.shopInternal}|internal|Internal|google_play|internal|30
+${E.shopQa}|qa|QA|google_play|closed|21
+${E.shopBeta}|beta|Beta|google_play|open|30
+${E.shopProduction}|production|Production|google_play|production|30
+${E.shopTestflight}|testflight|TestFlight|app_store|Internal|20
+${E.shopAppStore}|app-store|App Store|app_store|app_store|20
+`
+  .trim()
+  .split('\n')
+  .map((line, position) => {
+    const [id, key, name, rawStore, track, days] = line.split('|')
+    const ts = ago(D * Number(days))
+    return {
+      id,
+      project_id: PROJECT_IDS.flutterShop,
+      key,
+      name,
+      position,
+      store: rawStore === 'app_store' ? 'app_store' : 'google_play',
+      track,
+      approval_required: false,
+      approvers: { users: [] },
+      rollout_policy: FULL,
+      promotable: true,
+      created_at: ts,
+      updated_at: ts,
+      ...ENV_EXTRA.get(id),
+    }
+  })
+
+const P_STATES = new Map<string, DemoPromotion['state']>([
+  ['pending', 'pending'],
+  ['completed', 'completed'],
+])
+
+export const demoPromotions: Array<DemoPromotion> = `
+promo-demo-003|${BUILD_IDS.succeeded7}|145|2.5.0|${E.shopQa}|${RELEASE_IDS.shopInternalNext}|internal||pending|1800|1800|${USER_IDS.developer}|||Order tracking passed internal QA
+promo-demo-002|${BUILD_IDS.succeeded1}|141|2.4.0|${E.shopProduction}|${RELEASE_IDS.shopBeta}|open|${RELEASE_IDS.shopProduction}|completed|${D * 2 + 7200}|${D * 2 + 3600}|${USER_IDS.developer}|${USER_IDS.owner}|${D * 2 + 3600}|Beta crash rate stayed under 0.3%
+promo-demo-001|${BUILD_IDS.succeeded1}|141|2.4.0|${E.shopBeta}|${RELEASE_IDS.shopInternal}|internal|${RELEASE_IDS.shopBeta}|completed|${D * 4 + 600}|${D * 4}|${USER_IDS.owner}|${USER_IDS.owner}|${D * 4}|
+`
+  .trim()
+  .split('\n')
+  .map((line) => {
+    const [
+      id,
+      build_id,
+      num,
+      version_name,
+      environment_id,
+      source_release_id,
+      source_track,
+      release_id,
+      state,
+      created,
+      updated,
+      requested_by,
+      decided_by,
+      decided_at,
+      reason,
+    ] = line.split('|')
+    const item: DemoPromotion = {
+      id,
+      project_id: PROJECT_IDS.flutterShop,
+      build_id,
+      build_number: Number(num),
+      version_name,
+      version_code: Number(num),
+      environment_id,
+      source_release_id,
+      source_track,
+      state: P_STATES.get(state) ?? 'pending',
+      created_at: ago(Number(created)),
+      updated_at: ago(Number(updated)),
+    }
+    if (release_id) item.release_id = release_id
+    if (reason) item.reason = reason
+    if (requested_by) item.requested_by = requested_by
+    if (decided_by) item.decided_by = decided_by
+    if (decided_at) item.decided_at = ago(Number(decided_at))
+    return item
+  })

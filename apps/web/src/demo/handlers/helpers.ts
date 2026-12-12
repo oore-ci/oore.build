@@ -7,26 +7,40 @@ import type {
   TokenAbility,
   UserRole,
 } from '@oore/client/models'
-import { requireDemoProjectPermission } from '../authorization'
+import {
+  requireDemoInstancePermission,
+  requireDemoProjectPermission,
+} from '../authorization'
 import { getDemoPersonaFromRequest, getDemoProjectRole } from '../personas'
 import { ago } from '../seed'
 import { demoState } from '../state'
 
-export function nowEpoch(): number {
-  return Math.floor(Date.now() / 1000)
+export interface DemoCtx {
+  params: Record<string, string | ReadonlyArray<string> | undefined>
+  request: Request
 }
 
-export function demoDelay(ms: number): Promise<void> {
-  return 'window' in globalThis ? delay(ms) : Promise.resolve()
-}
+export const nowEpoch = (): number => Math.floor(Date.now() / 1000)
 
-export function demoError(error: string, code: string, status = 400): Response {
-  return HttpResponse.json({ error, code }, { status })
-}
+export const demoDelay = (ms: number): Promise<void> =>
+  'window' in globalThis ? delay(ms) : Promise.resolve()
 
-export function demoNotFound(entity: string, code = 'not_found'): Response {
-  return demoError(`${entity} not found`, code, 404)
-}
+export const json = (
+  body: Parameters<typeof HttpResponse.json>[0],
+  status?: number,
+): Response => HttpResponse.json(body, status ? { status } : undefined)
+
+export const uid = (prefix: string): string =>
+  `${prefix}-${crypto.randomUUID().slice(0, 8)}`
+
+export const demoError = (
+  error: string,
+  code: string,
+  status = 400,
+): Response => json({ error, code }, status)
+
+export const demoNotFound = (entity: string, code = 'not_found'): Response =>
+  demoError(`${entity} not found`, code, 404)
 
 export function paginate<Item>(
   items: Array<Item>,
@@ -47,21 +61,24 @@ export function paginate<Item>(
   }
 }
 
-export function pipelineProjectId(pipelineId: string): string | null {
-  return (
-    demoState.pipelines.find((pipeline) => pipeline.id === pipelineId)
-      ?.project_id ?? null
-  )
+export const matchesQuery = (
+  query: string | null | undefined,
+  fields: Array<string | null | undefined>,
+): boolean => {
+  const q = query?.trim().toLowerCase()
+  return !q || fields.some((v) => v?.toLowerCase().includes(q))
 }
 
-export function requireProjectRead(
+export const pipelineProjectId = (pipelineId: string): string | null =>
+  demoState.pipelines.find((p) => p.id === pipelineId)?.project_id ?? null
+
+export const requireProjectRead = (
   request: Request,
   projectId: string,
-): Response | null {
-  return getDemoProjectRole(getDemoPersonaFromRequest(request), projectId)
+): Response | null =>
+  getDemoProjectRole(getDemoPersonaFromRequest(request), projectId)
     ? null
     : demoNotFound('Project')
-}
 
 export function requirePipelinePermission(
   request: Request,
@@ -69,18 +86,23 @@ export function requirePipelinePermission(
   permission: string,
 ): Response | null {
   const projectId = pipelineProjectId(pipelineId)
-  if (!projectId) return demoNotFound('Pipeline')
-  return requireDemoProjectPermission(request, projectId, permission)
+  return projectId
+    ? requireDemoProjectPermission(request, projectId, permission)
+    : demoNotFound('Pipeline')
 }
 
 export function findVisibleBuild(
   request: Request,
   buildId: string,
 ): Build | null {
-  const build = demoState.builds.find((candidate) => candidate.id === buildId)
+  const build = demoState.builds.find((c) => c.id === buildId)
   if (!build) return null
-  const persona = getDemoPersonaFromRequest(request)
-  return getDemoProjectRole(persona, build.project_id) ? build : null
+  return getDemoProjectRole(
+    getDemoPersonaFromRequest(request),
+    build.project_id,
+  )
+    ? build
+    : null
 }
 
 export function requireBuildPermission(
@@ -88,7 +110,7 @@ export function requireBuildPermission(
   buildId: string,
   permission: string,
 ): { build: Build } | { denied: Response } {
-  const build = demoState.builds.find((candidate) => candidate.id === buildId)
+  const build = demoState.builds.find((c) => c.id === buildId)
   if (!build) return { denied: demoNotFound('Build') }
   const denied = requireDemoProjectPermission(
     request,
@@ -98,16 +120,81 @@ export function requireBuildPermission(
   return denied ? { denied } : { build }
 }
 
-export function nextBuildNumber(projectId: string, floor = 0): number {
-  return (
-    Math.max(
-      floor,
-      ...demoState.builds
-        .filter((candidate) => candidate.project_id === projectId)
-        .map((candidate) => candidate.build_number),
-    ) + 1
-  )
-}
+export const instanceOnly =
+  (
+    permission: string,
+    ms: number,
+    fn: (ctx: DemoCtx) => Response | Promise<Response>,
+  ) =>
+  async (ctx: DemoCtx): Promise<Response> => {
+    await demoDelay(ms)
+    return requireDemoInstancePermission(ctx.request, permission) ?? fn(ctx)
+  }
+
+export const projectOnly =
+  (
+    permission: string,
+    ms: number,
+    fn: (ctx: DemoCtx, projectId: string) => Response | Promise<Response>,
+  ) =>
+  async (ctx: DemoCtx): Promise<Response> => {
+    await demoDelay(ms)
+    const projectId = String(ctx.params.project_id)
+    return (
+      requireDemoProjectPermission(ctx.request, projectId, permission) ??
+      fn(ctx, projectId)
+    )
+  }
+
+export const projectRead =
+  (
+    ms: number,
+    fn: (ctx: DemoCtx, projectId: string) => Response | Promise<Response>,
+  ) =>
+  async (ctx: DemoCtx): Promise<Response> => {
+    await demoDelay(ms)
+    const projectId = String(ctx.params.project_id)
+    return requireProjectRead(ctx.request, projectId) ?? fn(ctx, projectId)
+  }
+
+export const pipelineOnly =
+  (
+    permission: string,
+    ms: number,
+    fn: (ctx: DemoCtx, pipelineId: string) => Response | Promise<Response>,
+  ) =>
+  async (ctx: DemoCtx): Promise<Response> => {
+    await demoDelay(ms)
+    const pipelineId = String(ctx.params.pipeline_id)
+    return (
+      requirePipelinePermission(ctx.request, pipelineId, permission) ??
+      fn(ctx, pipelineId)
+    )
+  }
+
+export const buildOnly =
+  (
+    permission: string,
+    ms: number,
+    fn: (ctx: DemoCtx, build: Build) => Response | Promise<Response>,
+  ) =>
+  async (ctx: DemoCtx): Promise<Response> => {
+    await demoDelay(ms)
+    const access = requireBuildPermission(
+      ctx.request,
+      String(ctx.params.build_id),
+      permission,
+    )
+    return 'denied' in access ? access.denied : fn(ctx, access.build)
+  }
+
+export const nextBuildNumber = (projectId: string, floor = 0): number =>
+  Math.max(
+    floor,
+    ...demoState.builds
+      .filter((c) => c.project_id === projectId)
+      .map((c) => c.build_number),
+  ) + 1
 
 export async function parseBody<Schema extends z.ZodType>(
   request: Request,
@@ -116,29 +203,40 @@ export async function parseBody<Schema extends z.ZodType>(
   return schema.parse(await request.json())
 }
 
+export async function safeParseBody<Schema extends z.ZodType>(
+  request: Request,
+  schema: Schema,
+  code = 'invalid_input',
+  message?: string,
+): Promise<{ data: z.output<Schema> } | { error: Response }> {
+  const parsed = schema.safeParse(await request.json())
+  return parsed.success
+    ? { data: parsed.data }
+    : { error: demoError(message ?? parsed.error.issues[0].message, code) }
+}
+
 export function findRepository(
   repositoryId: string,
 ): IntegrationRepository | undefined {
-  for (const repositories of Object.values(demoState.repositories)) {
-    const repository = repositories?.find(({ id }) => id === repositoryId)
-    if (repository) return repository
+  for (const repos of Object.values(demoState.repositories)) {
+    const repo = repos?.find(({ id }) => id === repositoryId)
+    if (repo) return repo
   }
   return undefined
 }
 
 export function deleteBuildsFor(predicate: (build: Build) => boolean): void {
-  const buildIds = new Set<string>()
   const kept: Array<Build> = []
   for (const build of demoState.builds) {
-    if (predicate(build)) buildIds.add(build.id)
-    else kept.push(build)
+    if (predicate(build)) {
+      delete demoState.buildEvents[build.id]
+      delete demoState.buildLogs[build.id]
+      delete demoState.artifacts[build.id]
+    } else {
+      kept.push(build)
+    }
   }
   demoState.builds = kept
-  for (const buildId of buildIds) {
-    delete demoState.buildEvents[buildId]
-    delete demoState.buildLogs[buildId]
-    delete demoState.artifacts[buildId]
-  }
 }
 
 const ALL_ABILITIES: Array<TokenAbility> = [
@@ -149,12 +247,10 @@ const ALL_ABILITIES: Array<TokenAbility> = [
   'manage',
 ]
 
-/** What each role may give a token, as the daemon decides it. */
 export function grantableAbilities(role: UserRole): Array<TokenAbility> {
   if (role === 'owner' || role === 'admin') return ALL_ABILITIES
-  if (role === 'developer') {
+  if (role === 'developer')
     return ['read', 'build', 'release_operate', 'manage']
-  }
   return ['read']
 }
 
@@ -162,13 +258,14 @@ export function checkAbilityEscalation(
   abilities: ReadonlyArray<TokenAbility> | undefined,
   allowed: ReadonlyArray<TokenAbility>,
 ): Response | null {
-  const extra = abilities?.find((ability) => !allowed.includes(ability))
-  if (!extra) return null
-  return demoError(
-    `Your role cannot give the '${extra}' ability, because it does not hold it`,
-    'ability_escalation',
-    403,
-  )
+  const extra = abilities?.find((a) => !allowed.includes(a))
+  return extra
+    ? demoError(
+        `Your role cannot give the '${extra}' ability, because it does not hold it`,
+        'ability_escalation',
+        403,
+      )
+    : null
 }
 
 export interface IssueDemoTokenInput {
@@ -208,15 +305,13 @@ export function issueDemoToken(input: IssueDemoTokenInput): ApiTokenSummary {
     abilities_chosen: true,
     project_ids: [...(input.projectIds ?? [])],
   }
-  if (input.serviceAccount !== undefined) {
+  if (input.serviceAccount !== undefined)
     token.service_account = input.serviceAccount
-  }
-  if (input.issuedByEmail !== undefined) {
+  if (input.issuedByEmail !== undefined)
     token.issued_by_email = input.issuedByEmail
-  }
   if (input.approvalAbilities !== undefined) {
-    token.approval_abilities = input.approvalAbilities.filter((ability) =>
-      abilities.includes(ability),
+    token.approval_abilities = input.approvalAbilities.filter((a) =>
+      abilities.includes(a),
     )
   }
   demoState.apiTokens.unshift(token)
